@@ -33,6 +33,18 @@ Open `meeting-cli/whisper_json/meeting.json`. Each labeled segment's
 `speaker.id` corresponds to a turn's `speaker_id`. The turn's `segment_ids`
 identify the segments grouped together.
 
+## Export and validate a transcript
+
+Run the [export and validation example](export_validate_example.sh) from the repository root:
+
+```sh
+uv run sh examples/export_validate_example.sh
+```
+
+The script validates a one-segment transcript and prints its WebVTT export (both
+commands exit 0). It then removes the required `language` field and checks that
+validation exits 1. The example exits 0 when all three commands behave as expected.
+
 ## New Scripts (Created)
 
 ### 1. complete_workflow.py (625 lines, 24KB)
