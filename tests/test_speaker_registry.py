@@ -342,3 +342,15 @@ def test_finite_scale_and_exact_cosine_boundary(scale):
         assert registry.match_speaker(np.ones(2), space=space, threshold=1).similarity == 1
         assert registry.match_speaker(np.array([1, 1.0001]), space=space, threshold=1) is None
         assert registry.rank_speakers(-values, space=space)[0].similarity == -1
+
+
+def test_exact_top_tie_abstains_without_hiding_candidates(tmp_path):
+    with SpeakerRegistry(tmp_path / "voices.db") as registry:
+        first = registry.register_speaker("One", sample())
+        second = registry.register_speaker("Two", sample())
+        ranking = registry.rank_speakers(sample(), limit=2)
+        assert {item.speaker.id for item in ranking} == {first, second}
+        assert ranking[0].similarity == ranking[1].similarity == 1
+        assert registry.match_speaker(sample(), threshold=0) is None
+        assert registry.delete_speaker(second)
+        assert registry.match_speaker(sample(), threshold=1).speaker.id == first

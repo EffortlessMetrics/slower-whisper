@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from importlib.metadata import version
 from typing import Any
@@ -130,3 +132,25 @@ def prepare(
     if space.dimension != len(vector):
         raise ValueError("Embedding dimension differs from its declared space")
     return vector, space
+
+
+def extend_centroid(
+    direction: np.ndarray, length: float, sample: np.ndarray
+) -> tuple[np.ndarray, float]:
+    """Give each unit sample equal weight, using the registry's stored float32 direction."""
+    total = direction.astype(np.float64) * length + sample
+    return unit_vector(total), float(np.linalg.norm(total))
+
+
+def cosine_scorer(query: np.ndarray) -> Callable[[np.ndarray], float]:
+    """Compare a prepared query with float32 directions in its own space."""
+    vector = query.astype(np.float64)
+    energy = float(vector @ vector)
+
+    def score(template: np.ndarray) -> float:
+        # Stored unit vectors are only approximately unit length.
+        target = template.astype(np.float64)
+        scale = math.sqrt(energy * float(target @ target))
+        return min(1.0, max(-1.0, float(vector @ target) / scale))
+
+    return score

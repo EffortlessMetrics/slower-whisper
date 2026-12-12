@@ -36,6 +36,10 @@ def _single(data: Document) -> BenchmarkResult:
     if not isinstance(raw, dict):
         raise ValueError("Missing retained result")
     result = BenchmarkResult.from_dict(raw)
+    if result.track == "speaker_identity" and "benchmark_result" in data:
+        from transcription.benchmark.voice_report import verify_evaluation
+
+        verify_evaluation(data)
     if "aggregate_scores" in data:
         # Retain the detailed summary format without trusting two different scores.
         expected = {f"avg_{m.name}": m.value for m in result.metrics}
@@ -103,6 +107,11 @@ def _compare(first: BenchmarkResult, second: BenchmarkResult) -> list[str]:
         f"After  {right.run_id}    {right.measurement}    {right.config_hash}",
     ]
     same = left.config_hash == right.config_hash
+    if first.track == "speaker_identity":
+        lines.append(
+            f"Development threshold {first.config.get('development_threshold')} → "
+            f"{second.config.get('development_threshold')}"
+        )
     if not same:
         lines.append("Configuration differs. Showing raw changes only.")
     before = {m.name: m for m in first.metrics}

@@ -34,6 +34,8 @@ The tool also fails if no metric can be compared. Its exit status indicates whet
 
 ## Focused evaluations
 
+- [Open-set speaker evaluation](SPEAKER_IDENTITY.md#evaluate-a-threshold-locally) compares temporary profiles with separate development and test recordings. Replay the saved score distributions without a registry or model.
+
 - [Speaker summary comparison](../benchmarks/SPEAKER_ANALYTICS_MVP.md) measures preference between two renderings. The default judge is local lexical overlap.
 - [Enrichment performance](../benchmarks/INTERPRETING_RESULTS.md) reports one measurement per configuration. Match cases by feature mode, duration and requested device. For repeated cases, maintain the same order within each group. Different repetition counts are rejected.
 - [Summary evaluation](../benchmarks/EVALUATION.md#summary-evaluation-eval_summariespy) requires authorized provider access. Add `--show-failures` when both reports have failure analyses. The comparison displays counts without printing meeting IDs or transcript text. Read the retained reports for the analysis sample size and model.
