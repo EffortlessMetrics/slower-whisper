@@ -37,6 +37,25 @@ def _batch(count: int = 2) -> Transcript:
     )
 
 
+def test_direct_router_and_application_share_the_same_two_endpoints():
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
+
+    from transcription import service_runtime_transcribe, service_transcribe
+
+    mounted = FastAPI()
+    mounted.include_router(service_transcribe.router)
+    for application in (mounted, app):
+        paths = application.openapi()["paths"]
+        assert "/transcribe" in paths and "/transcribe/stream" in paths
+        assert "deprecated" not in paths["/transcribe"]["post"]
+        assert paths["/transcribe/stream"]["post"]["deprecated"]
+    assert service_transcribe.transcribe_audio is service_runtime_transcribe.transcribe_audio
+    assert [r.path for r in service_transcribe.sse_router.routes if isinstance(r, APIRoute)] == [
+        "/transcribe/stream"
+    ]
+
+
 def test_openapi_describes_a_deprecated_batch_transport():
     operation = app.openapi()["paths"]["/transcribe/stream"]["post"]
     assert operation["deprecated"]

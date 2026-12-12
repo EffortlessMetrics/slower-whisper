@@ -1,9 +1,4 @@
-"""REST transcription through the process-owned ASR runtime.
-
-The legacy ``service_transcribe`` module remains the authority for the public
-file-orchestration patch points and for the separate SSE endpoint. This module
-owns only the batch REST transaction that must reuse the service runtime.
-"""
+"""REST transcription through the process-owned ASR runtime."""
 
 from __future__ import annotations
 
@@ -17,7 +12,6 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import service_transcribe as _legacy_transcribe
 from .config import TranscriptionConfig, WhisperTask, validate_compute_type
 from .exceptions import (
     ASRInferenceError,
@@ -133,6 +127,10 @@ async def transcribe_audio(
     ] = None,
 ) -> JSONResponse:
     """Transcribe one uploaded file through the service-owned runtime."""
+    # Resolve the public file operations at request time. The composing
+    # module also exports this endpoint for direct router users.
+    from . import service_transcribe as uploads
+
     if task is not None and task not in {"transcribe", "translate"}:
         raise HTTPException(
             status_code=400,
@@ -208,7 +206,7 @@ async def transcribe_audio(
         tmpdir_path = Path(tmpdir)
         audio_path = tmpdir_path / f"audio_{secrets.token_hex(16)}{audio_suffix}"
         try:
-            await _legacy_transcribe.save_upload_file_streaming(
+            await uploads.save_upload_file_streaming(
                 audio,
                 audio_path,
                 max_bytes=MAX_AUDIO_SIZE_MB * 1024 * 1024,
@@ -222,11 +220,11 @@ async def transcribe_audio(
                 ) from error
             raise
 
-        await run_in_threadpool(_legacy_transcribe.validate_audio_format, audio_path)
+        await run_in_threadpool(uploads.validate_audio_format, audio_path)
 
         try:
             transcript = await runtime.transcribe_file(
-                _legacy_transcribe.transcribe_file,
+                uploads.transcribe_file,
                 audio_path=audio_path,
                 root=tmpdir_path,
                 config=config,

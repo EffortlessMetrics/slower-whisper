@@ -1,6 +1,6 @@
 # Streaming API Reference
 
-Use `/stream` for live mono PCM. Use [`POST /transcribe/stream`](#rest-sse-api) for a complete audio file with progress events. The file route can run batch diarization. The live route produces text and sample intervals. It rejects live diarization, prosody and emotion because it cannot attribute ongoing speech to a speaker or enrich it reliably.
+Use `/stream` for live mono PCM. Use [`POST /transcribe`](API_SERVICE.md#transcribe-audio) for an uploaded file with optional batch diarization. [Batch SSE](#rest-sse-api) is experimental and deprecated. The live route produces text and sample intervals. It rejects live diarization, prosody and emotion because it cannot attribute ongoing speech to a speaker or enrich it reliably.
 
 ## Quick start
 
@@ -59,6 +59,8 @@ Connect to `ws://127.0.0.1:8000/stream`. Each WebSocket **text frame** contains 
 Use 16 kHz, one channel, signed 16-bit little-endian samples. Strip file headers. Network boundaries may split a sample. The service carries the last byte into the next chunk and rejects a dangling byte at EOF. `max_gap_sec` controls the silence required to end an utterance. Its default is 1 second and its supported range is 0.1 through 10 seconds. Use `ffmpeg -i input.wav -ar 16000 -ac 1 -f s16le speech.pcm` to convert an existing recording.
 
 ### Event envelope specification
+
+The shipped [schema catalog](../transcription/schemas/stream_event.schema.json) defines `#StableWebSocketEvent` for this route and `#StableWebSocketConfig` for the `START_SESSION` config. The root schema also describes Python component events outside the mounted service. Check `GET /stream/config` for the supported subset.
 
 Every server frame carries `type`, `event_id`, `stream_id`, `ts_server` (Unix milliseconds), `schema_version` and `payload`. Audio revisions add `segment_id`, `ts_audio_start` and `ts_audio_end` in seconds. This is a representative finalized utterance.
 
@@ -204,6 +206,8 @@ SLOWER_WHISPER_TEST_REAL=1 uv run pytest -q -m smoke tests/test_smoke_streaming_
 
 ## REST SSE API
 
+**Experimental and deprecated.** This compatibility endpoint finishes the complete batch, including requested speaker assignment, before sending the first segment. It loads its own model for the request and can use more memory alongside the process runtime. Prefer [batch JSON](API_SERVICE.md#transcribe-audio) for new file clients. Use [WebSocket streaming](#websocket-api) for live audio.
+
 ### Endpoint
 
 ```
@@ -237,67 +241,18 @@ curl --fail --no-buffer -H 'Accept: text/event-stream' \
 | `overlap_threshold` | float | null | Minimum overlap ratio for speaker assignment (0.0-1.0) |
 | `word_timestamps` | bool | false | Include word-level timestamps |
 
-### Response Format
+### Response format
 
-The response is a Server-Sent Events (SSE) stream with the following event types:
+The HTTP response uses `Content-Type: text/event-stream` and `X-Transcription-Mode: batch`. Read each `data:` line as JSON and use the `type` field to distinguish messages. A blank line separates messages. This abbreviated response illustrates one segment.
 
-#### Event: `segment`
+```text
+data: {"event_id":1,"stream_id":"sse-example","type":"FINALIZED","ts_server":1770000000000,"segment_id":"seg-0","ts_audio_start":0.0,"ts_audio_end":1.2,"payload":{"segment":{"id":0,"start":0.0,"end":1.2,"text":"Good morning."}}}
 
-Emitted when a new segment is transcribed.
-
-```
-event: segment
-data: {"id": 0, "start": 0.0, "end": 2.5, "text": "Hello world", "speaker": null, "tone": null, "audio_state": null}
+data: {"event_id":2,"stream_id":"sse-example","type":"SESSION_ENDED","ts_server":1770000000001,"payload":{"total_segments":1,"file_name":"meeting.wav","language":"en","stats":{"segments_finalized":1,"segments_partial":0}}}
 ```
 
-#### Event: `segment_update`
+- `FINALIZED` occurs once per completed segment. Read `payload.segment`, including speaker labels and words when available. There are no partial, progress or speaker-update messages.
+- `SESSION_ENDED` completes a successful response and includes counts and metadata. Silence can end with zero segments.
+- `ERROR` after the HTTP headers is terminal. Check `payload.code`. Treat a connection loss before the terminal message as an incomplete response.
 
-Emitted when a segment is updated (e.g., with speaker information after diarization).
-
-```
-event: segment_update
-data: {"id": 0, "start": 0.0, "end": 2.5, "text": "Hello world", "speaker": "SPEAKER_00", "tone": null, "audio_state": null}
-```
-
-#### Event: `progress`
-
-Emitted periodically with transcription progress.
-
-```
-event: progress
-data: {"percent": 45}
-```
-
-With diarization:
-
-```
-event: progress
-data: {"percent": 100, "stage": "diarization"}
-```
-
-#### Event: `done`
-
-Emitted when transcription is complete.
-
-```
-event: done
-data: {"total_segments": 10, "language": "en", "file_name": "audio.wav", "speakers": ["SPEAKER_00", "SPEAKER_01"], "meta": {}}
-```
-
-#### Event: `error`
-
-Emitted on error.
-
-```
-event: error
-data: {"code": "transcription_error", "message": "Transcription failed"}
-```
-
-### Response Headers
-
-```
-Content-Type: text/event-stream
-Cache-Control: no-cache
-Connection: keep-alive
-X-Accel-Buffering: no
-```
+Invalid requests may fail with an HTTP error before any messages. The HTTP result stream has no replay or reconnect protocol. See the [batch stream tests](../tests/test_sse_batch_contract.py) for ordering and cancellation behavior.
