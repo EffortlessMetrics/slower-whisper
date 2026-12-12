@@ -65,6 +65,46 @@ def test_conversion_leaves_last_complete_file_until_replace(tmp_path, monkeypatc
     assert set(tmp_path.iterdir()) == {src, dst}
 
 
+def test_only_raw_inputs_require_a_converter(project, monkeypatch):
+    probe = Mock(side_effect=audio_io.FFmpegNotFoundError("no converter"))
+    monkeypatch.setattr(audio_io, "check_ffmpeg_installation", probe)
+    engine = Mock()
+    engine.transcribe_file.side_effect = lambda path: Transcript(path.name, "en", [])
+    factory = Mock(return_value=engine)
+    monkeypatch.setattr(pipeline, "TranscriptionEngine", factory)
+    cfg = AppConfig(paths=project, asr=AsrConfig(device="cpu"), skip_existing_json=True)
+
+    assert pipeline.run_pipeline(cfg).total_files == 0
+    factory.assert_not_called()
+    tone(project.norm_dir / "ready.wav")
+    assert pipeline.run_pipeline(cfg).processed == 1
+    assert pipeline.run_pipeline(cfg).skipped == 1
+    factory.assert_called_once_with(cfg.asr)
+    engine.close.assert_called_once_with()
+    probe.assert_not_called()
+
+    tone(project.raw_dir / "new.wav")
+    with pytest.raises(audio_io.FFmpegNotFoundError):
+        pipeline.run_pipeline(cfg)
+    probe.assert_called_once_with()
+    factory.assert_called_once_with(cfg.asr)
+
+
+def test_direct_normalization_rejects_duplicate_destinations_before_work(project, monkeypatch):
+    probe = Mock()
+    monkeypatch.setattr(audio_io, "check_ffmpeg_installation", probe)
+    previous = project.norm_dir / "talk.wav"
+    original = tone(previous, sample=12)
+    for name in ("talk.wav", "Talk.mp3", "unrelated.wav"):
+        tone(project.raw_dir / name)
+    with pytest.raises(TranscriptionError, match="same normalized WAV") as caught:
+        audio_io.normalize_all(project)
+    assert "talk.wav" in str(caught.value) and "Talk.mp3" in str(caught.value)
+    assert list(project.norm_dir.iterdir()) == [previous]
+    assert previous.read_bytes() == original
+    probe.assert_not_called()
+
+
 def broken_refresh(project):
     old = project.norm_dir / "meeting.wav"
     tone(old)

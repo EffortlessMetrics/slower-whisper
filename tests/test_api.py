@@ -803,17 +803,31 @@ class TestSaveTranscript:
         assert data["file"] == "test.wav"
 
     def test_save_permission_error(self, simple_transcript: Transcript, tmp_path: Path) -> None:
-        """Test save_transcript handles permission errors."""
-        # Create read-only directory
-        readonly_dir = tmp_path / "readonly"
-        readonly_dir.mkdir()
-        readonly_dir.chmod(0o444)
+        """A denied atomic replacement leaves the original file and no staging file."""
+        target = tmp_path / "output.json"
+        target.write_bytes(b"previous transcript")
+        denied = PermissionError("replacement denied")
+        with (
+            patch("transcription._file_io.os.replace", side_effect=denied),
+            pytest.raises(TranscriptionError, match="Failed to save transcript") as caught,
+        ):
+            save_transcript(simple_transcript, target)
 
-        try:
-            with pytest.raises(TranscriptionError, match="Failed to save transcript"):
-                save_transcript(simple_transcript, readonly_dir / "output.json")
-        finally:
-            readonly_dir.chmod(0o755)
+        assert caught.value.__cause__ is denied
+        assert target.read_bytes() == b"previous transcript"
+        assert list(tmp_path.iterdir()) == [target]
+
+    def test_save_parent_error(self, simple_transcript: Transcript, tmp_path: Path) -> None:
+        """Report inaccessible parents through the same API as write errors."""
+        target = tmp_path / "new" / "output.json"
+        denied = PermissionError("cannot create parent")
+        with (
+            patch.object(Path, "mkdir", side_effect=denied),
+            pytest.raises(TranscriptionError, match="Failed to save transcript") as caught,
+        ):
+            save_transcript(simple_transcript, target)
+        assert caught.value.__cause__ is denied
+        assert not target.parent.exists()
 
 
 # ============================================================================

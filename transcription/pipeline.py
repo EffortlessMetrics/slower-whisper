@@ -142,7 +142,8 @@ def run_pipeline(
 
     audio_io.ensure_dirs(paths)
     raw_sources = raw_sources_by_stem(paths)
-    failures = audio_io.normalize_all(paths) or {}
+    # Already normalized projects and empty batches have no conversion work.
+    failures = (audio_io.normalize_all(paths) or {}) if raw_sources else {}
 
     # Include failed destinations even when no WAV was created. A failed
     # refresh may have left an earlier WAV, which must not enter inference.
