@@ -238,3 +238,68 @@ def test_output_cannot_overwrite_an_input(tmp_path, target):
     original = (tmp_path / target).read_bytes()
     assert utility.main(["--samples", str(selection), "--output-json", str(tmp_path / target)]) == 1
     assert (tmp_path / target).read_bytes() == original
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_tie_margin_is_inclusive_for_both_presentations(reverse):
+    words = [f"word{i}" for i in range(50)]
+    reference = " ".join(words)
+    for matches, winner in ((4, "tie"), (5, "baseline" if reverse else "enriched")):
+        summaries = [" ".join(words[:3]), " ".join(words[:matches])]
+        if reverse:
+            summaries.reverse()
+        assert utility.judge_pair(reference, *summaries) == winner
+
+
+@pytest.mark.parametrize("stored", ["absent", "partial", "stale"])
+def test_unlabeled_or_stale_turns_cannot_drop_a_correction(tmp_path, provider, stored):
+    calls, replies = provider
+    replies.extend(["base", "extra", "tie"])
+    path = tmp_path / "correction.json"
+    first = "We can move delivery to Tuesday."
+    last = "Actually, cancel the delivery."
+    transcript = {
+        "schema_version": 2,
+        "file": "example.wav",
+        "segments": [
+            {"id": 0, "start": 0, "end": 1, "speaker": {"id": "a"}, "text": first},
+            {"id": 1, "start": 1, "end": 2, "text": last},
+        ],
+    }
+    if stored != "absent":
+        transcript["turns"] = [
+            {
+                "id": "turn_0",
+                "speaker_id": "a",
+                "segment_ids": [0] if stored == "partial" else [0, 1],
+                "start": 0,
+                "end": 2,
+                "text": first,
+            }
+        ]
+    path.write_text(json.dumps(transcript))
+    report = utility.run_eval([utility.Sample(str(path), last)], llm_model="writer")
+    assert report["total"] == 1
+    for _, _, prompt in calls[:2]:
+        text = prompt["conversation"]
+        assert text.count(first) == text.count(last) == 1
+        assert text.index(first) < text.index(last)
+
+
+def test_complete_typed_turns_use_the_enriched_rendering(provider):
+    from transcription.benchmark.speaker_utility import SpeakerComparison
+    from transcription.models import Segment, Transcript, Turn
+
+    calls, replies = provider
+    replies.extend(["base", "extra", "tie"])
+    text = "Can we ship today?"
+    transcript = Transcript(
+        file_name="question.wav",
+        language="en",
+        segments=[Segment(id=0, start=0, end=1, text=text, speaker={"id": "a"})],
+        turns=[Turn(id="turn_0", speaker_id="a", segment_ids=[0], start=0, end=1, text=text)],
+    )
+    SpeakerComparison("writer", None).compare(
+        utility.Sample("unused", "A asks about shipping."), transcript, 0
+    )
+    assert "question_count=1" in calls[1][2]["conversation"]

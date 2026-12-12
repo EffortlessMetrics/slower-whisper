@@ -15,6 +15,8 @@ With no model arguments the evaluator makes no provider calls, even when credent
 - The plain input uses the conversation renderer with audio cues and metadata disabled.
 - The enriched input uses the turn view including turn metadata and available audio cues. Model-based generation also receives the speaker statistics as a separate field.
 
+If saved or rebuilt turns omit a segment or change the text, both renderings use the original segments in order. This keeps unlabeled corrections and handoffs in both candidates.
+
 The lexical judge measures the fraction of distinct lowercased, whitespace-separated reference tokens found in each candidate. Differences of at most 0.02 count as ties. The five bundled cases currently favor the enriched prefix in all five comparisons. This score measures token overlap. It cannot assess factual accuracy, attribution or whether extra context helps a summary model.
 
 ## Optional OpenAI evaluation

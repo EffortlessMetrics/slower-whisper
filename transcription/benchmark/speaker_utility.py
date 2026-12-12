@@ -10,6 +10,7 @@ from typing import Any
 from ..llm_utils import render_conversation_for_llm, to_speaker_summary, to_turn_view
 from ..models import Transcript
 from ..speaker_stats import compute_speaker_stats
+from ..turn_helpers import turn_to_dict
 from ..turns import build_turns
 from ..turns_enrich import enrich_turns_metadata
 from .diagnostics import common_runtime
@@ -54,9 +55,15 @@ def _prefix(text: str) -> str:
     return " ".join(words[:PREFIX_WORDS]) + (" ..." if len(words) > PREFIX_WORDS else "")
 
 
-def _overlap_score(reference: str, candidate: str) -> float:
-    tokens = set(reference.lower().split())
-    return len(tokens.intersection(candidate.lower().split())) / len(tokens)
+def _complete_turns(transcript: Transcript) -> bool:
+    """A saved or rebuilt turn view must cover the ordered, current utterances."""
+    turns = [turn_to_dict(turn) for turn in transcript.turns or []]
+    ids = [key for turn in turns for key in turn.get("segment_ids") or []]
+    if ids != [segment.id for segment in transcript.segments]:
+        return False
+    utterances = " ".join(segment.text for segment in transcript.segments)
+    rendered = " ".join(turn.get("text") or "" for turn in turns)
+    return utterances.split() == rendered.split()
 
 
 def _summarize(text: str, summary: str | None, model: EvaluationModel | None) -> str:
@@ -78,8 +85,12 @@ def _judge(
     if not all(text.strip() for text in (reference, baseline, enriched)):
         raise ValueError("Missing reference or candidate")
     if model is None:
-        delta = _overlap_score(reference, enriched) - _overlap_score(reference, baseline)
-        if abs(delta) <= TIE_MARGIN:
+        tokens = set(reference.lower().split())
+        # Both candidates use the same denominator. Subtract whole counts first.
+        delta = len(tokens.intersection(enriched.lower().split())) - len(
+            tokens.intersection(baseline.lower().split())
+        )
+        if abs(delta) / len(tokens) <= TIE_MARGIN:
             return "tie"
         return "enriched" if delta > 0 else "baseline"
 
@@ -166,6 +177,10 @@ class SpeakerComparison:
 
         if not transcript.turns:
             transcript = build_turns(transcript)
+        if not _complete_turns(transcript):
+            # Turn building intentionally skips unattributed segments. Both
+            # renderers must fall back to segments to keep the same content.
+            transcript.turns = []
         enrich_turns_metadata(transcript)
         compute_speaker_stats(transcript)
         plain = render_conversation_for_llm(
