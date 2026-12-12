@@ -639,3 +639,32 @@ class TestDirectoryStructure:
 
         if missing:
             pytest.fail("Missing manifest.json in:\n" + "\n".join(missing))
+
+
+def test_asr_gate_keeps_the_recording_selection_and_original_receipt(monkeypatch):
+    """Check the checked-in reference without loading a model or trusting caller paths."""
+    from transcription.benchmark.inputs import identify_inputs
+    from transcription.benchmark.results import BenchmarkResult
+    from transcription.benchmark_cli import BaselineFile
+    from transcription.benchmarks import iter_smoke_asr
+
+    monkeypatch.setenv("SLOWER_WHISPER_BENCHMARK_FIXTURES", str(PROJECT_ROOT / "benchmarks"))
+    baseline = BaselineFile.from_dict(
+        load_json_file(PROJECT_ROOT / "benchmarks/baselines/asr/smoke.json")
+    )
+    baseline.verify()
+    result = BenchmarkResult.from_dict(baseline.source_result)
+    receipt = result.receipt
+    assert receipt == baseline.receipt
+    assert receipt.git_commit and receipt.build_id
+    assert (receipt.model, receipt.device, receipt.compute_type) == ("base", "cpu", "int8")
+    assert (receipt.evidence, receipt.measurement) == ("synthetic_smoke", "measured")
+    samples = list(iter_smoke_asr())
+    assert result.samples_evaluated == len(samples) == 3
+    assert (receipt.dataset_digest, receipt.manifest_digest) == identify_inputs(
+        "asr", "smoke", samples
+    )
+    assert {name: metric.threshold for name, metric in baseline.metrics.items()} == {
+        "wer": 0.10,
+        "cer": 0.05,
+    }
