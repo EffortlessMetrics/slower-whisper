@@ -1,523 +1,325 @@
-#!/usr/bin/env python3
-"""
-Audio Enrichment Performance Benchmarking Script.
+"""Reproducible audio enrichment measurements on synthetic mono PCM."""
 
-This script measures the performance of the audio enrichment pipeline across
-different configurations, audio durations, and hardware setups (CPU/GPU).
-
-Usage:
-    python benchmark_audio_enrich.py --all
-    python benchmark_audio_enrich.py --duration 60 --config full
-    python benchmark_audio_enrich.py --duration 300 --config prosody --device cpu
-    python benchmark_audio_enrich.py --quick  # Quick test with small durations
-"""
+from __future__ import annotations
 
 import argparse
-import json
 import logging
+import os
 import sys
-import time
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import numpy as np
-import psutil
-import torch
+from transcription.benchmark.enrichment import FEATURES, MemoryMonitor, measure
+from transcription.benchmark.inputs import file_digest
+from transcription.benchmark.results import BenchmarkResult as Result
+from transcription.benchmark.results import utc_now, write_document
+from transcription.enrichment_config import validate_workers
+from transcription.exceptions import ConfigurationError
+from transcription.models import Segment, Transcript
 
-from benchmarks.test_audio_generator import generate_test_audio_file
-from transcription.audio_enrichment import enrich_segment_audio
-from transcription.models import Segment
+__all__ = [
+    "AudioEnrichmentBenchmark",
+    "BenchmarkConfig",
+    "BenchmarkResult",
+    "MemoryMonitor",
+    "main",
+]
+Device = Literal["cpu", "cuda"]
+SAMPLE_RATE = 16000
+DESCRIPTIONS = {
+    "prosody": "Prosody only",
+    "emotion": "Dimensional emotion",
+    "full": "Prosody and dimensional emotion",
+    "categorical": "Prosody, dimensional and categorical emotion",
+}
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-logger = logging.getLogger(__name__)
 
-
-@dataclass
+@dataclass(frozen=True)
 class BenchmarkConfig:
-    """Configuration for a benchmark run."""
-
     duration_seconds: float
-    config_mode: str  # 'prosody', 'emotion', 'full', 'categorical'
-    device: str  # 'cpu' or 'cuda'
+    config_mode: str
+    device: str
     description: str
 
 
-@dataclass
+@dataclass(frozen=True)
 class BenchmarkResult:
-    """Results from a single benchmark run."""
+    """Project the retained result onto the original CSV and JSON columns."""
 
     config: BenchmarkConfig
-    execution_time_seconds: float
-    peak_memory_mb: float
-    avg_memory_mb: float
+    execution_time_seconds: float | None
+    peak_memory_mb: float | None
+    avg_memory_mb: float | None
     segments_processed: int
-    segments_per_second: float
-    time_per_segment_ms: float
+    segments_per_second: float | None
+    time_per_segment_ms: float | None
     prosody_time_ms: float | None
     emotion_time_ms: float | None
     success_count: int
     failure_count: int
     timestamp: str
     system_info: dict[str, Any]
+    benchmark_result: Result
+
+    @classmethod
+    def from_result(cls, result: Result) -> BenchmarkResult:
+        if result.track != "enrichment" or result.config.get("evaluator") != "audio_enrichment":
+            raise ValueError("Expected an audio enrichment result")
+        settings = result.config["settings"]
+        mode = settings["config_mode"]
+        config = BenchmarkConfig(
+            settings["duration_seconds"], mode, settings["requested_device"], DESCRIPTIONS[mode]
+        )
+        values = {metric.name: metric.value for metric in result.metrics}
+        return cls(
+            config,
+            values["execution_time_seconds"],
+            values.get("peak_memory_mb"),
+            values.get("avg_memory_mb"),
+            result.samples_evaluated + result.samples_failed,
+            values["segments_per_second"],
+            values["time_per_segment_ms"],
+            None,
+            None,
+            result.samples_evaluated,
+            result.samples_failed,
+            result.timestamp,
+            result.system_info,
+            result,
+        )
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert result to dictionary for serialization."""
-        result = asdict(self)
-        result["config"] = asdict(self.config)
-        return result
+        data = asdict(self)
+        data["benchmark_result"] = self.benchmark_result.to_dict()
+        return data
 
 
-class MemoryMonitor:
-    """Monitor memory usage during execution."""
-
-    def __init__(self):
-        self.process = psutil.Process()
-        self.baseline_mb = self._get_memory_mb()
-        self.peak_mb = self.baseline_mb
-        self.samples = []
-
-    def _get_memory_mb(self) -> float:
-        """Get current memory usage in MB."""
-        return self.process.memory_info().rss / 1024 / 1024
-
-    def sample(self):
-        """Take a memory sample."""
-        current_mb = self._get_memory_mb()
-        self.samples.append(current_mb)
-        self.peak_mb = max(self.peak_mb, current_mb)
-
-    def get_peak_delta_mb(self) -> float:
-        """Get peak memory increase from baseline."""
-        return self.peak_mb - self.baseline_mb
-
-    def get_avg_delta_mb(self) -> float:
-        """Get average memory increase from baseline."""
-        if not self.samples:
-            return 0.0
-        return np.mean(self.samples) - self.baseline_mb
+def _system_info() -> dict[str, Any]:
+    info: dict[str, Any] = {
+        "python_version": sys.version.split()[0],
+        "cpu_count_logical": os.cpu_count(),
+    }
+    for name in ("numpy", "soundfile", "librosa", "praat-parselmouth", "torch", "transformers"):
+        try:
+            info[f"{name}_version"] = version(name)
+        except PackageNotFoundError:
+            pass
+    try:
+        psutil = import_module("psutil")
+        info.update(
+            cpu_count=psutil.cpu_count(logical=False),
+            total_ram_gb=psutil.virtual_memory().total / 2**30,
+        )
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        pass
+    return info
 
 
 class AudioEnrichmentBenchmark:
-    """Main benchmarking class for audio enrichment."""
+    """Generate once per length, then measure the same inputs across configurations."""
 
-    # Test durations in seconds
-    DURATIONS = {
+    DURATIONS: dict[str, list[float]] = {
         "quick": [10, 30],
         "standard": [10, 60, 300, 1800],
         "full": [10, 60, 300, 1800, 3600],
     }
-
-    # Configuration modes
     CONFIGS = {
-        "prosody": {
-            "enable_prosody": True,
-            "enable_emotion": False,
-            "enable_categorical_emotion": False,
-            "description": "Prosody only (pitch, energy, rate, pauses)",
-        },
-        "emotion": {
-            "enable_prosody": False,
-            "enable_emotion": True,
-            "enable_categorical_emotion": False,
-            "description": "Emotion only (dimensional: valence, arousal, dominance)",
-        },
-        "full": {
-            "enable_prosody": True,
-            "enable_emotion": True,
-            "enable_categorical_emotion": False,
-            "description": "Prosody + dimensional emotion",
-        },
-        "categorical": {
-            "enable_prosody": True,
-            "enable_emotion": True,
-            "enable_categorical_emotion": True,
-            "description": "Full feature set (prosody + dimensional + categorical emotion)",
-        },
+        mode: {
+            "description": DESCRIPTIONS[mode],
+            "enable_prosody": "prosody" in features,
+            "enable_emotion": "emotion_dimensional" in features,
+            "enable_categorical_emotion": "emotion_categorical" in features,
+        }
+        for mode, features in FEATURES.items()
     }
 
-    def __init__(self, output_dir: Path = None):
-        """Initialize benchmark suite."""
+    def __init__(
+        self, output_dir: Path | None = None, *, max_workers: int = 1, seed: int = 0
+    ) -> None:
+        validate_workers(max_workers)
+        if seed < 0:
+            raise ValueError("Seed cannot be negative")
         self.output_dir = output_dir or Path(__file__).parent / "results"
         self.output_dir.mkdir(exist_ok=True, parents=True)
-        self.test_audio_dir = Path(__file__).parent / "test_audio"
-        self.test_audio_dir.mkdir(exist_ok=True, parents=True)
-
-        logger.info(f"Benchmark output directory: {self.output_dir}")
-        logger.info(f"Test audio directory: {self.test_audio_dir}")
+        self.test_audio_dir = self.output_dir / "test_audio"
+        self._prepared: dict[Path, str] = {}
+        self.max_workers = max_workers
+        self.seed = seed
+        self._info = _system_info()
 
     def get_system_info(self) -> dict[str, Any]:
-        """Collect system information."""
-        cuda_device = None
-        if torch.cuda.is_available():
-            try:
-                cuda_device = torch.cuda.get_device_name(0)
-            except Exception:
-                cuda_device = "CUDA available but device name unknown"
-
-        return {
-            "cpu_count": psutil.cpu_count(logical=False),
-            "cpu_count_logical": psutil.cpu_count(logical=True),
-            "total_ram_gb": psutil.virtual_memory().total / 1024 / 1024 / 1024,
-            "cuda_available": torch.cuda.is_available(),
-            "cuda_device": cuda_device,
-            "python_version": sys.version.split()[0],
-            "torch_version": torch.__version__,
-        }
+        return self._info.copy()
 
     def prepare_test_audio(self, duration_seconds: float) -> Path:
-        """
-        Generate or retrieve test audio file for given duration.
+        from benchmarks.test_audio_generator import frame_count, generate_test_audio_file
 
-        Args:
-            duration_seconds: Duration of test audio to generate
-
-        Returns:
-            Path to test audio file
-        """
-        audio_path = self.test_audio_dir / f"test_audio_{int(duration_seconds)}s.wav"
-
-        if not audio_path.exists():
-            logger.info(f"Generating test audio: {duration_seconds}s")
-            generate_test_audio_file(
-                output_path=audio_path,
-                duration_seconds=duration_seconds,
-                sample_rate=16000,
-                add_speech_characteristics=True,
-            )
-        else:
-            logger.info(f"Using existing test audio: {audio_path}")
-
-        return audio_path
+        frames = frame_count(duration_seconds, SAMPLE_RATE)
+        path = self.test_audio_dir / f"test_audio_{frames}frames_seed{self.seed}.wav"
+        if path not in self._prepared or file_digest(path) != self._prepared[path]:
+            generate_test_audio_file(path, frames / SAMPLE_RATE, SAMPLE_RATE, seed=self.seed)
+            digest = file_digest(path)
+            if not digest:
+                raise ValueError("Missing generated audio")
+            self._prepared[path] = digest
+        return path
 
     def create_test_segments(
         self, duration_seconds: float, segment_duration: float = 5.0
     ) -> list[Segment]:
-        """
-        Create test segments for the given audio duration.
+        from benchmarks.test_audio_generator import frame_count
 
-        Args:
-            duration_seconds: Total duration of audio
-            segment_duration: Duration of each segment
-
-        Returns:
-            List of Segment objects
-        """
-        segments = []
-        num_segments = int(duration_seconds / segment_duration)
-
-        for i in range(num_segments):
-            start = i * segment_duration
-            end = min((i + 1) * segment_duration, duration_seconds)
-
-            segments.append(
-                Segment(
-                    id=i,
-                    start=start,
-                    end=end,
-                    text=f"Test segment {i + 1} with some sample text for syllable counting.",
-                )
+        frames = frame_count(duration_seconds, SAMPLE_RATE)
+        step = frame_count(segment_duration, SAMPLE_RATE)
+        return [
+            Segment(
+                id=i,
+                start=start / SAMPLE_RATE,
+                end=min(start + step, frames) / SAMPLE_RATE,
+                text=f"Test segment {i + 1} with some sample text for syllable counting.",
             )
-
-        return segments
+            for i, start in enumerate(range(0, frames, step))
+        ]
 
     def run_single_benchmark(
-        self, duration_seconds: float, config_mode: str, device: str = "cpu"
+        self, duration_seconds: float, config_mode: str, device: Device = "cpu"
     ) -> BenchmarkResult:
-        """
-        Run a single benchmark with specified configuration.
-
-        Args:
-            duration_seconds: Duration of test audio
-            config_mode: Configuration mode ('prosody', 'emotion', 'full', 'categorical')
-            device: Device to use ('cpu' or 'cuda')
-
-        Returns:
-            BenchmarkResult object
-        """
-        if config_mode not in self.CONFIGS:
-            raise ValueError(f"Invalid config mode: {config_mode}")
-
-        config = BenchmarkConfig(
-            duration_seconds=duration_seconds,
-            config_mode=config_mode,
-            device=device,
-            description=self.CONFIGS[config_mode]["description"],
+        if config_mode not in self.CONFIGS or device not in ("cpu", "cuda"):
+            raise ValueError("Unknown enrichment mode or device")
+        if config_mode == "prosody" and device != "cpu":
+            raise ValueError("Prosody runs on CPU")
+        path = self.prepare_test_audio(duration_seconds)
+        transcript = Transcript(
+            file_name=path.name, language="en", segments=self.create_test_segments(duration_seconds)
         )
-
-        logger.info(f"\n{'=' * 80}")
-        logger.info(f"Running benchmark: {duration_seconds}s, {config_mode}, {device}")
-        logger.info(f"{'=' * 80}")
-
-        # Set device for torch models
-        original_device = None
-        if "CUDA_VISIBLE_DEVICES" in sys.modules:
-            import os
-
-            original_device = os.environ.get("CUDA_VISIBLE_DEVICES")
-
-        if device == "cpu":
-            import os
-
-            os.environ["CUDA_VISIBLE_DEVICES"] = ""
-
-        try:
-            # Prepare test audio
-            audio_path = self.prepare_test_audio(duration_seconds)
-
-            # Create test segments (5-second segments)
-            segments = self.create_test_segments(duration_seconds, segment_duration=5.0)
-            logger.info(f"Created {len(segments)} test segments")
-
-            # Get configuration parameters
-            config_params = {
-                "enable_prosody": self.CONFIGS[config_mode]["enable_prosody"],
-                "enable_emotion": self.CONFIGS[config_mode]["enable_emotion"],
-                "enable_categorical_emotion": self.CONFIGS[config_mode][
-                    "enable_categorical_emotion"
-                ],
-            }
-
-            # Initialize memory monitor
-            memory_monitor = MemoryMonitor()
-
-            # Run benchmark
-            success_count = 0
-            failure_count = 0
-            prosody_times = []
-            emotion_times = []
-
-            start_time = time.time()
-
-            for i, segment in enumerate(segments):
-                memory_monitor.sample()
-
-                try:
-                    seg_start = time.time()
-
-                    # Time prosody extraction separately
-                    if config_params["enable_prosody"]:
-                        prosody_start = time.time()
-
-                    # Enrich segment
-                    audio_state = enrich_segment_audio(
-                        wav_path=audio_path, segment=segment, **config_params
-                    )
-
-                    if config_params["enable_prosody"]:
-                        prosody_times.append((time.time() - prosody_start) * 1000)
-
-                    # Check if emotion was extracted
-                    if config_params["enable_emotion"] and audio_state.get("emotion"):
-                        emotion_times.append((time.time() - seg_start) * 1000)
-
-                    # Check for errors
-                    errors = audio_state.get("extraction_status", {}).get("errors", [])
-                    if errors:
-                        failure_count += 1
-                    else:
-                        success_count += 1
-
-                except Exception as e:
-                    logger.error(f"Failed to process segment {i}: {e}")
-                    failure_count += 1
-
-                # Progress update every 10 segments
-                if (i + 1) % 10 == 0:
-                    logger.info(f"Processed {i + 1}/{len(segments)} segments...")
-
-            execution_time = time.time() - start_time
-
-            # Calculate metrics
-            segments_per_second = len(segments) / execution_time if execution_time > 0 else 0
-            time_per_segment = (execution_time / len(segments)) * 1000 if segments else 0
-
-            result = BenchmarkResult(
-                config=config,
-                execution_time_seconds=execution_time,
-                peak_memory_mb=memory_monitor.get_peak_delta_mb(),
-                avg_memory_mb=memory_monitor.get_avg_delta_mb(),
-                segments_processed=len(segments),
-                segments_per_second=segments_per_second,
-                time_per_segment_ms=time_per_segment,
-                prosody_time_ms=np.mean(prosody_times) if prosody_times else None,
-                emotion_time_ms=np.mean(emotion_times) if emotion_times else None,
-                success_count=success_count,
-                failure_count=failure_count,
-                timestamp=datetime.now().isoformat(),
-                system_info=self.get_system_info(),
+        result = measure(
+            path,
+            transcript,
+            mode=config_mode,
+            device=device,
+            max_workers=self.max_workers,
+            sample_rate=SAMPLE_RATE,
+            seed=self.seed,
+        )
+        result.system_info = self.get_system_info()
+        if result.errors:
+            logging.error(
+                "%s on %s failed for %d segments. %s",
+                config_mode,
+                device,
+                result.samples_failed,
+                result.errors[0],
             )
-
-            # Log results
-            logger.info("\nResults:")
-            logger.info(f"  Total time: {execution_time:.2f}s")
-            logger.info(f"  Segments/sec: {segments_per_second:.2f}")
-            logger.info(f"  Time/segment: {time_per_segment:.2f}ms")
-            logger.info(f"  Peak memory: {result.peak_memory_mb:.2f}MB")
-            logger.info(f"  Success: {success_count}/{len(segments)}")
-
-            return result
-
-        finally:
-            # Restore original device setting
-            if original_device is not None:
-                import os
-
-                os.environ["CUDA_VISIBLE_DEVICES"] = original_device
+        return BenchmarkResult.from_result(result)
 
     def run_benchmark_suite(
         self,
         duration_preset: str = "standard",
-        config_modes: list[str] = None,
-        devices: list[str] = None,
+        config_modes: list[str] | None = None,
+        devices: list[Device] | None = None,
+        *,
+        duration_seconds: float | None = None,
     ) -> list[BenchmarkResult]:
-        """
-        Run a full benchmark suite.
-
-        Args:
-            duration_preset: Preset for durations ('quick', 'standard', 'full')
-            config_modes: List of config modes to test (default: all)
-            devices: List of devices to test (default: ['cpu'] or ['cpu', 'cuda'])
-
-        Returns:
-            List of BenchmarkResult objects
-        """
         if duration_preset not in self.DURATIONS:
-            raise ValueError(f"Invalid duration preset: {duration_preset}")
-
-        durations = self.DURATIONS[duration_preset]
-
-        if config_modes is None:
-            config_modes = list(self.CONFIGS.keys())
-
-        if devices is None:
-            devices = ["cpu"]
-            if torch.cuda.is_available():
-                devices.append("cuda")
-
-        results = []
-        total_benchmarks = len(durations) * len(config_modes) * len(devices)
-        current = 0
-
-        logger.info(f"\n{'#' * 80}")
-        logger.info(f"Starting benchmark suite: {total_benchmarks} total benchmarks")
-        logger.info(f"Durations: {durations}")
-        logger.info(f"Configs: {config_modes}")
-        logger.info(f"Devices: {devices}")
-        logger.info(f"{'#' * 80}\n")
-
-        for duration in durations:
-            for config_mode in config_modes:
-                for device in devices:
-                    current += 1
-                    logger.info(f"\n[{current}/{total_benchmarks}] Starting benchmark...")
-
-                    try:
-                        result = self.run_single_benchmark(duration, config_mode, device)
-                        results.append(result)
-                    except Exception as e:
-                        logger.error(f"Benchmark failed: {e}", exc_info=True)
-
-        return results
-
-    def save_results(self, results: list[BenchmarkResult], filename: str = None):
-        """Save benchmark results to JSON file."""
-        if filename is None:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filename = f"benchmark_results_{timestamp}.json"
-
-        output_path = self.output_dir / filename
-
-        data = {
-            "benchmark_info": {
-                "timestamp": datetime.now().isoformat(),
-                "total_runs": len(results),
-                "system_info": self.get_system_info(),
-            },
-            "results": [r.to_dict() for r in results],
-        }
-
-        with open(output_path, "w") as f:
-            json.dump(data, f, indent=2)
-
-        logger.info(f"\nResults saved to: {output_path}")
-        return output_path
-
-
-def parse_args():
-    """Parse command line arguments."""
-    parser = argparse.ArgumentParser(description="Benchmark audio enrichment pipeline performance")
-
-    parser.add_argument("--duration", type=float, help="Single duration to test (in seconds)")
-
-    parser.add_argument(
-        "--preset",
-        choices=["quick", "standard", "full"],
-        default="standard",
-        help="Duration preset to use (default: standard)",
-    )
-
-    parser.add_argument(
-        "--config",
-        choices=["prosody", "emotion", "full", "categorical"],
-        help="Single config mode to test",
-    )
-
-    parser.add_argument(
-        "--device", choices=["cpu", "cuda"], help="Device to use (default: both if CUDA available)"
-    )
-
-    parser.add_argument("--quick", action="store_true", help="Run quick benchmark (10s, 30s only)")
-
-    parser.add_argument("--all", action="store_true", help="Run all configurations and durations")
-
-    parser.add_argument("--output-dir", type=Path, help="Output directory for results")
-
-    parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
-
-    return parser.parse_args()
-
-
-def main():
-    """Main entry point."""
-    args = parse_args()
-
-    if args.verbose:
-        logging.getLogger().setLevel(logging.DEBUG)
-
-    # Create benchmark instance
-    benchmark = AudioEnrichmentBenchmark(output_dir=args.output_dir)
-
-    # Determine what to run
-    if args.duration and args.config:
-        # Single benchmark
-        device = args.device or "cpu"
-        result = benchmark.run_single_benchmark(args.duration, args.config, device)
-        results = [result]
-    else:
-        # Benchmark suite
-        preset = "quick" if args.quick else args.preset
-        config_modes = [args.config] if args.config else None
-        devices = [args.device] if args.device else None
-
-        results = benchmark.run_benchmark_suite(
-            duration_preset=preset, config_modes=config_modes, devices=devices
+            raise ValueError("Invalid duration preset")
+        durations = (
+            self.DURATIONS[duration_preset] if duration_seconds is None else [duration_seconds]
         )
+        modes = list(self.CONFIGS) if config_modes is None else config_modes
+        if devices is None:
+            from transcription.device import resolve_device
 
-    # Save results
-    output_path = benchmark.save_results(results)
+            devices = ["cpu"]
+            if (
+                any(mode != "prosody" for mode in modes)
+                and resolve_device("auto", backend="torch").device == "cuda"
+            ):
+                devices.append("cuda")
+        runs = [
+            self.run_single_benchmark(duration, mode, device)
+            for duration in durations
+            for mode in modes
+            for device in devices
+            if mode != "prosody" or device == "cpu"
+        ]
+        if not runs:
+            raise ValueError("Empty selection. Prosody requires CPU.")
+        return runs
 
-    # Generate reports
+    def save_results(self, results: list[BenchmarkResult], filename: str | None = None) -> Path:
+        if not results:
+            raise ValueError("Cannot save an empty suite")
+        first = results[0].benchmark_result.receipt
+        assert first is not None
+        path = self.output_dir / (filename or f"benchmark_results_{first.run_id}.json")
+        write_document(
+            path,
+            {
+                "benchmark_info": {
+                    "format_version": 2,
+                    "timestamp": utc_now(),
+                    "total_runs": len(results),
+                    "system_info": self.get_system_info(),
+                },
+                "results": [r.to_dict() for r in results],
+            },
+        )
+        return path
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    length = parser.add_mutually_exclusive_group()
+    length.add_argument(
+        "--duration", type=float, help="Audio duration in seconds for each selected configuration"
+    )
+    length.add_argument(
+        "--preset", choices=list(AudioEnrichmentBenchmark.DURATIONS), default="standard"
+    )
+    length.add_argument(
+        "--quick", action="store_const", const="quick", dest="preset", help="10 and 30 seconds"
+    )
+    length.add_argument(
+        "--all", action="store_const", const="full", dest="preset", help="Full duration preset"
+    )
+    parser.add_argument("--config", choices=list(FEATURES), help="Default runs all modes")
+    parser.add_argument(
+        "--device", choices=("cpu", "cuda"), help="Emotion device. Prosody runs on CPU."
+    )
+    parser.add_argument("--max-workers", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--verbose", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
     from benchmarks.results_reporter import generate_reports
 
-    generate_reports(output_path)
-
-    logger.info("\nBenchmark complete!")
+    args = parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)
+    try:
+        runner = AudioEnrichmentBenchmark(
+            args.output_dir, max_workers=args.max_workers, seed=args.seed
+        )
+        results = runner.run_benchmark_suite(
+            args.preset,
+            [args.config] if args.config else None,
+            [args.device] if args.device else None,
+            duration_seconds=args.duration,
+        )
+        path = runner.save_results(results)
+        generate_reports(path)
+    except (OSError, ValueError, ImportError, RuntimeError, ConfigurationError) as error:
+        print(f"Benchmark failed. {error}", file=sys.stderr)
+        return 1
+    print(f"Saved {len(results)} runs to {path}")
+    return 1 if any(row.failure_count for row in results) else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

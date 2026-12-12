@@ -308,8 +308,11 @@ class _MeasurementPlan:
     device: str | None
     dimensional_model: str | None
     categorical_model: str | None
+    sources: EmotionSources | None = None
 
     def identify_models(self) -> EmotionSources | None:
+        if self.sources is not None:
+            return self.sources
         if not self.dimensional and not self.categorical:
             return None
         return identify_emotion_sources(
@@ -340,7 +343,7 @@ class _MeasurementPlan:
                         device=self.device,
                         dimensional_model_name=self.dimensional_model,
                         categorical_model_name=self.categorical_model,
-                        sources=cache.sources if cache else None,
+                        sources=cache.sources if cache else self.sources,
                     )
                 _add_emotion(result, segment, self.dimensional, self.categorical, recognizer)
             if cache and result.cache_key is not None:
@@ -363,6 +366,7 @@ def enrich_transcript_audio(
     device: str | None = None,
     dimensional_model_name: str | None = None,
     categorical_model_name: str | None = None,
+    _emotion_sources: EmotionSources | None = None,
 ) -> Transcript:
     """
     Enrich an entire transcript with audio features for all segments.
@@ -412,6 +416,14 @@ def enrich_transcript_audio(
         [audio: neutral]
     """
     validate_workers(max_workers)
+    if _emotion_sources is not None and (
+        device != _emotion_sources.device
+        or enable_emotion != (_emotion_sources.dimensional is not None)
+        or enable_categorical_emotion != (_emotion_sources.categorical is not None)
+        or dimensional_model_name is not None
+        or categorical_model_name is not None
+    ):
+        raise ConfigurationError("Pinned emotion inputs must match the requested device and heads")
     if not isinstance(use_cache, bool):
         raise ConfigurationError("use_cache must be a boolean")
     if not transcript.segments:
@@ -449,6 +461,7 @@ def enrich_transcript_audio(
             device,
             dimensional_model_name,
             categorical_model_name,
+            _emotion_sources,
         )
         with open_cache(
             enabled=use_cache, acoustic=plan.prosody, resolve_models=plan.identify_models

@@ -242,7 +242,7 @@ Versioned checklists and older plans record historical work. Use the [current in
 |----------|-------------|
 | [benchmarks/README.md](../benchmarks/README.md) | Benchmarking guide and overview |
 | [benchmarks/INTERPRETING_RESULTS.md](../benchmarks/INTERPRETING_RESULTS.md) | How to read benchmark data |
-| [benchmarks/BASELINE_RESULTS.md](../benchmarks/BASELINE_RESULTS.md) | Performance baselines |
+| [benchmarks/BASELINE_RESULTS.md](../benchmarks/BASELINE_RESULTS.md) | Historical enrichment measurements and their limits |
 
 ### Dataset Setup Guides
 

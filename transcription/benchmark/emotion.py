@@ -51,6 +51,21 @@ def _score(value: Any) -> float:
     return number
 
 
+def observed_head(sources: EmotionSources, head: str) -> dict[str, str]:
+    """Describe a checkpoint only after the corresponding inference succeeded."""
+    source = sources.categorical if head == "categorical" else sources.dimensional
+    if source is None:
+        raise ValueError("Missing model identity")
+    mixed = sources.device == "cuda" and os.getenv("SLOWER_WHISPER_EMOTION_AUTOMIXED", "1") == "1"
+    return {
+        "backend": "transformers",
+        "device": sources.device,
+        "model": source.name if source.revision else "local-checkpoint",
+        "model_revision": source.fingerprint,
+        "compute_type": "float16-autocast" if mixed else "float32",
+    }
+
+
 @dataclass
 class EmotionSession:
     """Identify requested heads lazily, then keep their snapshots fixed for this run."""
@@ -89,20 +104,7 @@ class EmotionSession:
 
     def _observed(self, head: str) -> None:
         assert self._sources is not None
-        source = self._sources.categorical if head == "categorical" else self._sources.dimensional
-        if source is None:
-            raise ValueError("Missing model identity")
-        mixed = (
-            self._sources.device == "cuda"
-            and os.getenv("SLOWER_WHISPER_EMOTION_AUTOMIXED", "1") == "1"
-        )
-        self.components[head] = {
-            "backend": "transformers",
-            "device": self._sources.device,
-            "model": source.name if source.revision else "local-checkpoint",
-            "model_revision": source.fingerprint,
-            "compute_type": "float16-autocast" if mixed else "float32",
-        }
+        self.components[head] = observed_head(self._sources, head)
 
     def predict(self, sample: EvalSample) -> dict[str, dict[str, Any]]:
         reference = sample.reference_emotions[0] if sample.reference_emotions else None
