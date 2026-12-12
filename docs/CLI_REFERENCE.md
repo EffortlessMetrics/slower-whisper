@@ -143,6 +143,7 @@ slower-whisper enrich --help
 | `--root PATH` | `.` | Project root |
 | `--dry-run` | Off | List planned work, skips, failures and estimated audio duration without writing outputs |
 | `--config FILE` | `None` | Enrichment config JSON (merged with env + CLI) |
+| `--max-workers N` | `1` | Limit [concurrent segment reads and prosody calculations](PERFORMANCE.md#segment-enrichment) to 1–32. Emotion inference stays serial |
 | `--skip-existing / --no-skip-existing` | `True` | Reuse complete audio features and fill missing requested annotations |
 | `--enable-prosody / --no-enable-prosody` | `True` | Extract prosody features |
 | `--enable-emotion / --no-enable-emotion` | `True` | Extract dimensional emotion |

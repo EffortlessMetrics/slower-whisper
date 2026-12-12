@@ -224,6 +224,7 @@ def _apply_enrichment(
             enable_emotion=config.enable_emotion,
             enable_categorical_emotion=config.enable_categorical_emotion,
             compute_baseline=True,
+            max_workers=config.max_workers,
             device=config.device,
             dimensional_model_name=config.dimensional_model_name,
             categorical_model_name=config.categorical_model_name,

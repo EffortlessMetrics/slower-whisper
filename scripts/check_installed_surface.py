@@ -155,6 +155,8 @@ def exercise(
             options = ["-p", "pytest_asyncio.plugin"]
         elif profile in ("emotion", "full", "enrich"):
             tests = ["test_emotion_checkpoints.py"]
+        if profile in ("enrich-prosody", "full", "enrich"):
+            tests.append("test_enrichment_parallel.py")
         if tests:
             # Install tooling only after first use. Limit discovery and imports to this clean directory.
             install("pytest")

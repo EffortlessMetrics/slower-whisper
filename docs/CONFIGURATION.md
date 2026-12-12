@@ -34,7 +34,8 @@ This guide covers how to configure slower-whisper for transcription (Stage 1) an
 
 | Option | Type | Default | CLI Flag | Env Variable | Description |
 |--------|------|---------|----------|--------------|-------------|
-| `skip_existing` | bool | `true` | `--skip-existing` | `SLOWER_WHISPER_ENRICH_SKIP_EXISTING` | Skip enriched segments |
+| `max_workers` | int | `1` | `--max-workers` | `SLOWER_WHISPER_ENRICH_MAX_WORKERS` | Concurrent segment reads and prosody measurements, 1 to 32 |
+| `skip_existing` | bool | `true` | `--skip-existing` | `SLOWER_WHISPER_ENRICH_SKIP_EXISTING` | Reuse existing audio features and fill missing annotations |
 | `enable_prosody` | bool | `true` | `--enable-prosody` | `SLOWER_WHISPER_ENRICH_ENABLE_PROSODY` | Extract pitch/energy/rate |
 | `enable_emotion` | bool | `true` | `--enable-emotion` | `SLOWER_WHISPER_ENRICH_ENABLE_EMOTION` | Extract valence/arousal |
 | `enable_categorical_emotion` | bool | `false` | `--enable-categorical-emotion` | `SLOWER_WHISPER_ENRICH_ENABLE_CATEGORICAL_EMOTION` | Extract emotion categories |
@@ -276,7 +277,8 @@ Environment variables override defaults but are overridden by config files and C
 
 | Variable | Type | Example | Notes |
 |----------|------|---------|-------|
-| `SLOWER_WHISPER_ENRICH_SKIP_EXISTING` | bool | `true`, `1`, `yes` | Skip enriched segments |
+| `SLOWER_WHISPER_ENRICH_MAX_WORKERS` | int | `2` | [Segment concurrency](PERFORMANCE.md#segment-enrichment) from 1 to 32, default 1 |
+| `SLOWER_WHISPER_ENRICH_SKIP_EXISTING` | bool | `true`, `1`, `yes` | Reuse existing audio features and fill missing annotations |
 | `SLOWER_WHISPER_ENRICH_ENABLE_PROSODY` | bool | `true`, `false` | Enable prosody extraction |
 | `SLOWER_WHISPER_ENRICH_ENABLE_EMOTION` | bool | `true`, `false` | Enable emotion extraction |
 | `SLOWER_WHISPER_ENRICH_ENABLE_CATEGORICAL_EMOTION` | bool | `true`, `false` | Enable categorical emotion (slower) |

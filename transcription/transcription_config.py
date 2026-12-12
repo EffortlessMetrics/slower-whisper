@@ -608,7 +608,8 @@ class TranscriptionConfig:
                 "_source_fields",
                 set(),
             )
-            config = _merge_configs(config, file_config)
+            if file_config._source_fields:
+                config = _merge_configs(config, file_config)
 
         # Step 4: Override with explicit keyword arguments (only if not None)
         # Filter out None values to distinguish between "not set" and "set to None"
