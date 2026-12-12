@@ -141,28 +141,40 @@ Runs everything in fast mode, plus:
 
 ## Test Tiers
 
-Tests are organized into tiers that run at different stages. The `ci-success` gate only blocks on Fast + Smoke + Integration + BDD + Docs.
+[CI](../.github/workflows/ci.yml) runs the following checks on pull requests
+and main. A failure in any required suite fails `CI Success`. The installed
+package and public contracts also have their [own workflows](INSTALLED_PRODUCT.md).
 
-| Tier | When | What | Blocks merge? |
-|------|------|------|---------------|
-| **Fast** | Every PR | Unit tests, lint, type-check, format | Yes |
-| **Smoke** | Every PR | Real tiny model ASR + compat + pipeline + writers + streaming envelope | Yes |
-| **Heavy** | Every PR (soft) / main (hard) | Emotion models (`continue-on-error` on PRs, hard fail on main) | No (informational on PR) |
-| **Nightly** | Weekly schedule / manual | Diarization (real pyannote), benchmark gate | No (alerts) |
-| **Release** | Tag push | All of the above | PyPI publish |
+| Check | What runs | Where to look |
+| --- | --- | --- |
+| Source | Lint, formatting, mypy, docs, wheel import, coverage on Python 3.12 and 3.13 | Each job reports separately |
+| Non-heavy suite | Python 3.12, no coverage, excluding slow, heavy and GPU-only tests | [Repository tests](../.github/workflows/repository-tests.yml) |
+| Model smoke | Tiny CPU ASR and pipeline checks | Smoke tests |
+| Integration and BDD | Integration tests, library scenarios, HTTP smoke and functional scenarios | Four JUnit XML files across `integration-results`, `bdd-library-results` and `bdd-api-results` |
+| Heavy models | Strict collection, conditional speaker runs, emotion inference on main and manual runs | Integration, BDD and heavy model checks |
 
-### Heavy tests
+The non-heavy suite runs once per CI run. The incremental ASR, surface
+parity and WebSocket workflows still run their targeted tests and independent
+installs. Their full-suite jobs call the same shared suite on manual dispatch.
+A skipped manual-only job on a pull request is expected. Check that the
+non-heavy suite under CI itself passed.
 
-Heavy tests (emotion models) run on every PR with `continue-on-error: true` so they don't block merges. On the `main` branch, heavy test failures are treated as hard failures.
+Integration, BDD and model checks use one locked development installation.
+Each test command runs in a fresh process. A failed command still allows
+the other behavior checks and report uploads to run. Both HTTP groups are
+required. Look at the JUnit files for per-test failures and skips.
 
-### Diarization nightly
+### Model checks
 
-The `diarization-nightly` job runs real pyannote diarization (not the stub backend) on committed smoke fixtures. It only triggers on schedule or manual dispatch because it requires the `HF_TOKEN` secret for pyannote model access. The job:
+Every PR must collect the heavy selection with strict markers and configuration.
+Main and manual runs execute it. Changes to speaker identity also run the CPU
+speaker model check. A successful collection says nothing about model accuracy.
 
-1. Installs `--extra diarization` dependencies
-2. Runs `benchmarks/eval_diarization.py` with the real pyannote backend
-3. Validates aggregate DER < 1.0 and speaker count accuracy > 0.5
-4. Caches HuggingFace model downloads between runs
+Real pyannote evaluation runs on the weekly schedule or manual dispatch when
+access to the gated models is configured. The workflow reports missing access
+as unmeasured. No diarization result can be inferred from a skipped job.
+See the [release playbook](releases/RELEASE.md) for the separate qualification
+and publication steps.
 
 ### Streaming envelope smoke tests
 
