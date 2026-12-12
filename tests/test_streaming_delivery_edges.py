@@ -475,3 +475,26 @@ async def test_cancel_sent_end_keeps_final_events_observable(monkeypatch):
                 "SESSION_ENDED",
             ]
             assert not client.has_active_session
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_expiration_is_inclusive_at_the_exact_deadline(attached):
+    import math
+
+    from transcription.streaming_registry import StreamingSessionRegistry
+    from transcription.streaming_transport import StreamingTransportLimits
+    from transcription.streaming_ws import WebSocketStreamingSession
+
+    # Starting near a clock boundary can lose precision when subtracting
+    # timestamps. Use a time for which (start + 5) - start rounds below 5.
+    start = 4095.9
+    deadline = start + 5
+    limits = StreamingTransportLimits(
+        max_session_duration_sec=5 if attached else 60, disconnect_ttl_sec=5
+    )
+    registry = StreamingSessionRegistry(clock=lambda: start)
+    record, _ = registry.create(WebSocketStreamingSession(), limits, reserve=True)
+    if attached:
+        record.last_detached = None
+    assert not record.expired(math.nextafter(deadline, -math.inf))
+    assert record.expired(deadline)

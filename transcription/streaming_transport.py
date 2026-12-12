@@ -726,7 +726,7 @@ def session_deadline(
 ) -> float:
     """Return remaining allowed duration or raise a typed limit error."""
 
-    remaining = limits.max_session_duration_sec - (time.monotonic() - started_at)
+    remaining = started_at + limits.max_session_duration_sec - time.monotonic()
     if remaining <= 0:
         raise StreamingSessionLimitError(
             "Streaming session duration limit reached",

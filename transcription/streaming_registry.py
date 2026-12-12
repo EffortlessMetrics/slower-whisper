@@ -82,9 +82,9 @@ class ManagedStream:
         return "disconnected" if self.epoch else "created"
 
     def expired(self, now: float) -> bool:
-        return now - self.created >= self.limits.max_session_duration_sec or (
+        return now >= self.created + self.limits.max_session_duration_sec or (
             self.last_detached is not None
-            and now - self.last_detached >= self.limits.disconnect_ttl_sec
+            and now >= self.last_detached + self.limits.disconnect_ttl_sec
         )
 
     def rotate_token(self, token: str, *, previous: str | None) -> None:
