@@ -165,3 +165,34 @@ def test_cli_cannot_replace_source_through_an_alias(tmp_path, capsys, alias):
     assert not (tmp_path / "new").exists()
     if alias in ("link", "hardlink"):
         assert target.samefile(source)
+
+
+def test_legacy_turn_placeholder_keeps_its_index_and_surrounding_turns(tmp_path):
+    transcript = recording()
+    transcript.turns = [{"text": "before"}, object(), {"text": "after"}]
+    target = tmp_path / "legacy.csv"
+    export_transcript(transcript, "csv", target, unit="turns")
+    with target.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.reader(stream))
+    assert rows[2] == ["1", "0.0", "0.0", "unknown", ""]
+    assert [row[-1] for row in rows[1:]] == ["before", "", "after"]
+
+
+def test_cli_reports_failed_replacement_and_removes_the_staged_file(tmp_path, capsys):
+    source = tmp_path / "meeting.json"
+    document = {
+        "schema_version": 2,
+        "file": "a.wav",
+        "language": "en",
+        "segments": [{"id": 0, "start": 0, "end": 1, "text": "sentence"}],
+    }
+    data = json.dumps(document).encode()
+    source.write_bytes(data)
+    target = tmp_path / "directory"
+    target.mkdir()
+    assert main(["export", str(source), "--format", "html", "--output", str(target)]) == 1
+    error = capsys.readouterr()
+    assert "Could not export transcript" in error.err and "[done]" not in error.out
+    assert source.read_bytes() == data
+    assert set(tmp_path.iterdir()) == {source, target}
+    assert target.is_dir() and not list(target.iterdir())
