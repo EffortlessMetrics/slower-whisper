@@ -32,6 +32,53 @@ TOOLING = {"dev", "docs", "security", "profiling"}
 PROBE = ROOT / "scripts" / "installed_public_capability_probe.py"
 
 
+def check_dogfood(executable: Path, work: Path, env: dict[str, str]) -> None:
+    """Keep the installed file workflow independent of a project batch and online services."""
+    root = work / "dogfood project"
+    raw = root / "raw_audio"
+    raw.mkdir(parents=True)
+    unrelated = raw / "unrelated.mp3"
+    unrelated.write_bytes(b"leave this unprocessed")
+    source = work / "selected recording.wav"
+    shutil.copy(work / "benchmarks/data/asr/audio/status_update_clean.wav", source)
+    report = root / "observations.json"
+    target = root / "whisper_json" / "selected_recording.json"
+    args = [
+        executable,
+        "--root",
+        root,
+        "--file",
+        source,
+        "--no-diarization",
+        "--device",
+        "cpu",
+        "--model",
+        "tiny",
+        "--save-results",
+        report,
+    ]
+    subprocess.run(args, cwd=work, env=env, timeout=300, check=True)
+    before = target.read_bytes()
+    data = json.loads(before)
+    stats = json.loads(report.read_bytes())["diarization_stats"]
+    if (
+        data["file"] != "selected_recording.wav"
+        or not data["segments"]
+        or stats["num_segments"] != len(data["segments"])
+        or stats["diarization_status"] != "disabled"
+        or list(target.parent.iterdir()) != [target]
+        or unrelated.read_bytes() != b"leave this unprocessed"
+    ):
+        raise RuntimeError("Installed file check reported an unexpected recording or segment count")
+    source.unlink()
+    report.unlink()
+    subprocess.run([*args, "--skip-transcribe"], cwd=work, env=env, timeout=60, check=True)
+    replayed = json.loads(report.read_bytes())["diarization_stats"]
+    if target.read_bytes() != before or replayed != stats:
+        raise RuntimeError("Installed file check changed results during offline reuse")
+    print("Installed dogfood processed one recording and replayed its report without the source")
+
+
 def check_cli_precision(executable: Path, work: Path, env: dict[str, str]) -> None:
     """Run a real file with a file-level precision different from the environment."""
     project = work / "configured project"
@@ -194,6 +241,7 @@ def exercise(
                 "test_device_precedence.py",
                 "test_samples.py",
                 "test_sample_commands.py",
+                "test_dogfood_workflow.py",
                 "test_voice_scores.py",
                 "test_voice_evaluation.py",
                 "test_benchmark_receipts.py",
@@ -313,6 +361,7 @@ def exercise(
             )
             env["SLOWER_WHISPER_LANGUAGE"] = "en"
             check_cli_precision(isolated.parent / "slower-whisper", work, env)
+            check_dogfood(isolated.parent / "slower-whisper-dogfood", work, env)
             expected = {
                 "tool_version": document["version"],
                 "git_commit": document["commit"][:12],

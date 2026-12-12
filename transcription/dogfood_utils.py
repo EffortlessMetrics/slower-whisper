@@ -2,7 +2,7 @@
 
 This module provides reusable functions for:
 - Checking model cache status
-- Computing diarization quality metrics
+- Describing speaker labels and segment timing
 - Orchestrating dogfood workflows
 
 These are used by both standalone scripts and automated workflows.
@@ -11,10 +11,12 @@ These are used by both standalone scripts and automated workflows.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 from . import load_transcript
+from ._file_io import atomic_text
 from .cache import CachePaths
 from .samples import get_samples_cache_dir
 from .speaker_id import get_speaker_id
@@ -64,7 +66,7 @@ def get_model_cache_status() -> dict[str, Any]:
             "total_formatted": str,
         }
     """
-    paths = CachePaths.from_env().ensure_dirs()
+    paths = CachePaths.from_env()
     samples_dir = get_samples_cache_dir()
 
     cache_locations = {
@@ -92,54 +94,45 @@ def get_model_cache_status() -> dict[str, Any]:
 
 
 def compute_diarization_stats(json_path: Path) -> dict[str, Any]:
-    """Compute diarization quality metrics from a transcript JSON.
+    """Describe label coverage and same-speaker runs without a reference transcript.
 
-    Returns:
-        Dict with structure:
-        {
-            "file_name": str,
-            "duration": float,
-            "num_segments": int,
-            "num_speakers": int,
-            "speaker_stats": [
-                {"id": str, "speech_time": float, "talk_percentage": float, "num_segments": int},
-                ...
-            ],
-            "labeling_coverage": {
-                "labeled_segments": int,
-                "unlabeled_segments": int,
-                "coverage_percentage": float,
-            },
-            "turn_stats": {
-                "num_turns": int,
-                "turn_sequence": list[str],  # first 20 turns
-                "repeated_speakers": int,  # consecutive turns by same speaker
-            },
-            "quality_checks": {
-                "speaker_count_reasonable": bool,  # 1-10 speakers
-                "good_labeling_coverage": bool,  # >80% labeled
-                "good_turn_alternation": bool,  # <20% repeated
-            },
-        }
+    These observations cannot measure accuracy. The quality_checks keys are
+    retained as descriptive heuristics for older report readers.
     """
     transcript = load_transcript(json_path)
-
-    # Basic metadata
-    duration = transcript.segments[-1].end if transcript.segments else 0.0
+    meta = transcript.meta or {}
+    info = meta.get("diarization")
+    status = info.get("status") if isinstance(info, dict) else None
+    measured = meta.get("audio_duration_sec")
+    duration = 0.0
+    if isinstance(measured, (int, float)) and math.isfinite(measured):
+        duration = max(0.0, float(measured))
     num_segments = len(transcript.segments)
 
-    # Speaker analysis
     speaker_times: dict[str, float] = {}
     speaker_counts: dict[str, int] = {}
     labeled_count = 0
+    previous: str | None = None
+    comparisons = repeated_speakers = num_turns = 0
+    turn_sequence: list[str] = []
 
     for seg in transcript.segments:
+        duration = max(duration, seg.end)
         speaker_id = _get_speaker_id(seg.speaker)
         if speaker_id:
+            if previous:
+                comparisons += 1
+            if speaker_id == previous:
+                repeated_speakers += 1
+            else:
+                num_turns += 1
+                if len(turn_sequence) < 20:
+                    turn_sequence.append(speaker_id)
             labeled_count += 1
-            duration_seg = seg.end - seg.start
+            duration_seg = max(0.0, seg.end - seg.start)
             speaker_times[speaker_id] = speaker_times.get(speaker_id, 0.0) + duration_seg
             speaker_counts[speaker_id] = speaker_counts.get(speaker_id, 0) + 1
+        previous = speaker_id
 
     num_speakers = len(speaker_times)
     total_speech_time = sum(speaker_times.values())
@@ -161,32 +154,14 @@ def compute_diarization_stats(json_path: Path) -> dict[str, Any]:
     unlabeled_count = num_segments - labeled_count
     coverage_pct = (labeled_count / num_segments * 100) if num_segments > 0 else 0.0
 
-    # Turn structure analysis
-    turns: list[str] = []
-    current_speaker: str | None = None
-    repeated_speakers = 0
-
-    for seg in transcript.segments:
-        speaker_id = _get_speaker_id(seg.speaker)
-        if speaker_id is None:
-            continue
-        if speaker_id == current_speaker:
-            repeated_speakers += 1
-            continue
-
-        turns.append(speaker_id)
-        current_speaker = speaker_id
-
-    turn_sequence = turns[:20]  # first 20 turns for preview
-    num_turns = len(turns)
-
     # Quality checks
     speaker_count_reasonable = 1 <= num_speakers <= 10
     good_labeling_coverage = coverage_pct >= 80.0
-    good_turn_alternation = (repeated_speakers / num_turns * 100) < 20.0 if num_turns > 0 else True
+    good_turn_alternation = comparisons > 0 and repeated_speakers / comparisons < 0.2
 
     return {
         "file_name": transcript.file_name,
+        "diarization_status": status or "unreported",
         "duration": round(duration, 2),
         "num_segments": num_segments,
         "num_speakers": num_speakers,
@@ -200,6 +175,7 @@ def compute_diarization_stats(json_path: Path) -> dict[str, Any]:
             "num_turns": num_turns,
             "turn_sequence": turn_sequence,
             "repeated_speakers": repeated_speakers,
+            "adjacent_labeled_pairs": comparisons,
         },
         "quality_checks": {
             "speaker_count_reasonable": speaker_count_reasonable,
@@ -256,23 +232,9 @@ def print_diarization_stats(stats: dict[str, Any]) -> None:
         print(f"First {len(turn['turn_sequence'])} turns: {seq_str}")
         if turn["num_turns"] > 20:
             print(f"  (+ {turn['num_turns'] - 20} more turns)")
-    print(f"Repeated speakers: {turn['repeated_speakers']} consecutive turns")
-    print()
-
-    print("=== Quality Checks ===")
-    checks = stats["quality_checks"]
-    print(
-        f"{'✓' if checks['speaker_count_reasonable'] else '✗'} "
-        f"Speaker count reasonable ({stats['num_speakers']})"
-    )
-    print(
-        f"{'✓' if checks['good_labeling_coverage'] else '✗'} "
-        f"Good labeling coverage ({cov['coverage_percentage']}%)"
-    )
-    print(
-        f"{'✓' if checks['good_turn_alternation'] else '✗'} "
-        f"Good turn alternation ({turn['repeated_speakers']} repeats)"
-    )
+    print(f"Adjacent segments with the same speaker: {turn['repeated_speakers']}")
+    print(f"Diarization status: {stats.get('diarization_status', 'unreported')}")
+    print("Label counts and runs describe output. Accuracy requires a labeled reference.")
 
 
 def save_dogfood_results(
@@ -291,10 +253,10 @@ def save_dogfood_results(
         cache_status: Optional cache status from get_model_cache_status()
         llm_output: Optional LLM analysis output
     """
-    from datetime import datetime
+    from datetime import UTC, datetime
 
     result = {
-        "timestamp": datetime.now().isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "sample_name": sample_name,
         "diarization_stats": stats,
     }
@@ -306,5 +268,7 @@ def save_dogfood_results(
         result["llm_output"] = llm_output
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(result, indent=2))
+    with atomic_text(output_path) as stream:
+        json.dump(result, stream, indent=2)
+        stream.write("\n")
     print(f"\nResults saved to: {output_path}")

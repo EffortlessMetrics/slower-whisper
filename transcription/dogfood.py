@@ -1,27 +1,18 @@
-"""Dogfood workflow CLI - test real-world use cases before release.
-
-This module provides a complete end-to-end testing workflow:
-1. Prepare sample audio (generate synthetic or use cached datasets)
-2. Run transcription with diarization
-3. Analyze quality metrics
-4. Optionally test LLM integration
-
-Usage:
-    slower-whisper-dogfood --sample synthetic
-    slower-whisper-dogfood --sample mini-diarization
-    slower-whisper-dogfood --file raw_audio/custom.wav
-"""
+"""Exercise one recording through the installed transcription and reporting APIs."""
 
 from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from .api import transcribe_directory
+from .api import transcribe_file
+from .audio_io import sanitize_filename
 from .config import TranscriptionConfig
+from .device import format_preflight_banner, resolve_device
 from .dogfood_utils import (
     compute_diarization_stats,
     get_model_cache_status,
@@ -29,190 +20,181 @@ from .dogfood_utils import (
     print_diarization_stats,
     save_dogfood_results,
 )
-from .samples import copy_sample_to_project, generate_synthetic_2speaker, get_sample_test_files
+from .exceptions import SlowerWhisperError
+from .samples import SAMPLE_DATASETS, copy_sample_to_project, generate_synthetic_tones
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Main dogfood CLI entrypoint."""
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="slower-whisper-dogfood",
-        description="Test slower-whisper with real-world samples before release",
+        description="Exercise one recording and report the observed speaker labels.",
     )
-
-    # Mode selection (mutually exclusive)
-    mode_group = parser.add_mutually_exclusive_group(required=True)
-    mode_group.add_argument(
-        "--sample",
-        choices=["synthetic", "mini-diarization"],
-        help="Use built-in sample dataset",
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--sample", choices=["synthetic", "mini-diarization"])
+    mode.add_argument("--file", type=Path, help="Use one local file, including outside the project")
+    parser.add_argument("--root", type=Path, default=Path.cwd(), help="Project root")
+    parser.add_argument("--model", default="tiny", help="Whisper model (default: tiny)")
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    parser.add_argument(
+        "--diarization",
+        action=argparse.BooleanOptionalAction,
+        help="Request speaker labels (on for recordings, off for synthetic tones)",
     )
-    mode_group.add_argument(
-        "--file",
-        type=Path,
-        help="Use custom audio file",
-    )
-
-    # Options
     parser.add_argument(
         "--skip-transcribe",
         action="store_true",
-        help="Skip transcription, use existing JSON",
+        help="Read the existing project JSON without preparing or transcribing audio",
     )
-    parser.add_argument(
-        "--skip-llm",
+    provider = parser.add_mutually_exclusive_group()
+    provider.add_argument(
+        "--with-llm",
         action="store_true",
-        help="Skip LLM integration test (even if API key present)",
+        help="Send transcript text to Anthropic for optional analysis. Charges may apply.",
     )
-    parser.add_argument(
-        "--root",
-        type=Path,
-        default=Path.cwd(),
-        help="Project root directory (default: current directory)",
-    )
-    parser.add_argument(
-        "--save-results",
-        type=Path,
-        help="Save structured results to JSON file (e.g., dogfood_results/run.json)",
-    )
+    provider.add_argument("--skip-llm", action="store_true", help="Keep analysis local (default)")
+    parser.add_argument("--save-results", type=Path, help="Write a separate JSON report")
+    return parser
 
-    args = parser.parse_args(argv)
 
-    # Resolve audio file
-    if args.sample:
+def _source_path(args: argparse.Namespace) -> Path:
+    if args.file is not None:
+        return Path(args.file)
+    raw = args.root / "raw_audio"
+    if args.sample == "synthetic":
+        print("Synthetic checks use alternating test tones with no speech.")
+        return Path(raw / "synthetic_2speaker.wav")
+    dataset = SAMPLE_DATASETS["mini_diarization"]
+    return Path(raw / f"{dataset.name}_{Path(dataset.test_files[0]).name}")
+
+
+def _prepare(args: argparse.Namespace, source: Path) -> Path:
+    if not source.exists():
         if args.sample == "synthetic":
-            print("Preparing alternating test tones. This file contains no speech.")
-            output_dir = args.root / "raw_audio"
-            output_dir.mkdir(parents=True, exist_ok=True)
-            audio_file = output_dir / "synthetic_2speaker.wav"
-            if not audio_file.exists():
-                generate_synthetic_2speaker(audio_file)
-            else:
-                print(f"Using existing: {audio_file}")
+            generate_synthetic_tones(source, 2)
         elif args.sample == "mini-diarization":
-            print("Preparing mini-diarization sample...")
-            project_dir = args.root / "raw_audio"
-            try:
-                copy_sample_to_project("mini_diarization", project_dir)
-                test_files = get_sample_test_files("mini_diarization")
-                audio_file = project_dir / test_files[0].name
-            except (ValueError, FileNotFoundError) as e:
-                print(f"Error: {e}", file=sys.stderr)
-                print("\nTo download mini-diarization dataset:")
-                print("  slower-whisper samples list")
-                print("  # Follow instructions to download manually")
-                return 1
-    else:
-        audio_file = args.file
-        if not audio_file.exists():
-            print(f"Error: File not found: {audio_file}", file=sys.stderr)
-            return 1
+            source = copy_sample_to_project("mini_diarization", source.parent, overwrite=False)[0]
+    if not source.is_file():
+        raise FileNotFoundError(f"Expected an audio file at {source}")
+    return source
 
-    basename = audio_file.stem
-    json_file = args.root / "whisper_json" / f"{basename}.json"
 
-    print(f"\n=== Dogfood Workflow: {basename} ===\n")
+def _same_recording(source: Path, destination: Path) -> bool:
+    if source.samefile(destination):
+        return True
+    if source.stat().st_size != destination.stat().st_size:
+        return False
+    # Compare bytes even when both copies have identical modification times.
+    with source.open("rb") as incoming, destination.open("rb") as prior:
+        while block := incoming.read(1024 * 1024):
+            if block != prior.read(len(block)):
+                return False
+        return not prior.read(1)
 
-    # Step 1: Check cache
-    print("Step 1: Checking model cache...\n")
-    cache_status = get_model_cache_status()
-    print_cache_status(cache_status)
-    print()
 
-    # Check for required environment variables
-    if args.sample and args.sample != "synthetic":
-        if not os.getenv("HF_TOKEN"):
-            print("Warning: HF_TOKEN not set (required for diarization models)")
-            print("Set with: export HF_TOKEN=hf_...")
-            print("Get token from: https://huggingface.co/settings/tokens")
-            print()
-            print("Also ensure you've accepted pyannote model terms:")
-            print("  https://huggingface.co/pyannote/speaker-diarization-3.1")
-            print("  https://huggingface.co/pyannote/segmentation-3.0")
-            print()
+def _targets(root: Path, source: Path, reuse: bool, report: Path | None) -> Path:
+    stem, suffix = sanitize_filename(source.stem, source.suffix)
+    target = root / "whisper_json" / f"{stem}.json"
+    original = root / "whisper_json" / f"{source.stem}.json"
+    destination = root / "raw_audio" / f"{stem}{suffix}"
+    if not reuse and source.is_file() and destination.exists():
+        if not _same_recording(source, destination):
+            raise ValueError(f"Different recording at {destination}. Choose another --root.")
+    if report is not None:
+        protected = (
+            source,
+            destination,
+            root / "input_audio" / f"{stem}.wav",
+            root / "transcripts" / f"{stem}.txt",
+            root / "transcripts" / f"{stem}.srt",
+            target,
+            original,
+        )
+        if report.resolve() in {path.resolve() for path in protected}:
+            raise ValueError("Choose a separate report path outside the input and transcript files")
+    # Older batches may only have a JSON file with the original stem.
+    if reuse and not target.is_file() and original.exists():
+        return original
+    return target
 
-    # Step 2: Transcribe (unless skipped)
+
+def _transcribe(args: argparse.Namespace, source: Path) -> bool:
+    speakers = args.diarization
+    if speakers is None:
+        speakers = args.sample != "synthetic"
+    resolved = resolve_device(args.device)
+    print(format_preflight_banner(resolved, args.model), file=sys.stderr)
+    count = 2 if speakers and args.sample == "mini-diarization" else None
+    config = TranscriptionConfig(
+        model=args.model,
+        device=resolved.device,
+        compute_type=resolved.compute_type,
+        enable_diarization=speakers,
+        min_speakers=count,
+        max_speakers=count,
+    )
+    transcribe_file(source, root=args.root, config=config)
+    return bool(speakers)
+
+
+def _summarize(target: Path) -> str:
+    helper = Path(__file__).with_name("cli_commands") / "summarize_with_diarization.py"
+    result = subprocess.run(
+        [sys.executable, str(helper), "--", str(target)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=180,
+    )
+    return result.stdout
+
+
+def _run(args: argparse.Namespace) -> int:
+    source = _source_path(args)
+    target = _targets(args.root, source, args.skip_transcribe, args.save_results)
+    if args.with_llm and not os.getenv("ANTHROPIC_API_KEY"):
+        raise ValueError("--with-llm requires ANTHROPIC_API_KEY")
+    requested = False
     if args.skip_transcribe:
-        print("Step 2: Skipping transcription (using existing JSON)\n")
-        if not json_file.exists():
-            print(f"Error: JSON file not found: {json_file}", file=sys.stderr)
-            return 1
+        print(f"Reading existing transcript {target}")
     else:
-        print("Step 2: Transcribing with diarization...\n")
-        config = TranscriptionConfig(
-            enable_diarization=True,
-            min_speakers=2,
-            max_speakers=2,
-        )
-        try:
-            transcribe_directory(root=args.root, config=config)
-            print("\n✓ Transcription complete\n")
-        except Exception as e:
-            print(f"Error during transcription: {e}", file=sys.stderr)
-            return 1
+        source = _prepare(args, source)
+        print(f"Transcribing {source}")
+        requested = _transcribe(args, source)
 
-    # Step 3: Diarization stats
-    print("Step 3: Diarization statistics\n")
+    stats = compute_diarization_stats(target)
+    print_diarization_stats(stats)
+    cache = get_model_cache_status()
+    print_cache_status(cache)
+    complete = not requested or stats["diarization_status"] == "ok"
+    if not complete:
+        print(
+            "Requested speaker labeling did not complete. Check the diarization extra, "
+            "model access and HF_TOKEN. Use --no-diarization for a transcription check.",
+            file=sys.stderr,
+        )
+
+    summary = None
+    if args.with_llm:
+        print("Sending the rendered transcript to Anthropic for analysis.")
+        summary = _summarize(target)
+        print(summary)
+
+    if args.save_results:
+        save_dogfood_results(args.save_results, args.sample or "custom", stats, cache, summary)
+    print(f"Transcript: {target}")
+    return 0 if complete else 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the requested check. Only an explicit --with-llm permits a provider call."""
+    args = _parser().parse_args(argv)
     try:
-        stats = compute_diarization_stats(json_file)
-        print_diarization_stats(stats)
-    except Exception as e:
-        print(f"Error computing stats: {e}", file=sys.stderr)
-        return 1
-
-    # Step 4: LLM integration (optional)
-    llm_output = None
-    if not args.skip_llm and os.getenv("ANTHROPIC_API_KEY"):
-        print("\nStep 4: Testing LLM integration...\n")
-        llm_example = Path("examples/llm_integration/summarize_with_diarization.py")
-        if llm_example.exists():
-            # Try to run the example script
-            import subprocess
-
-            try:
-                result = subprocess.run(
-                    ["python", str(llm_example), "--", str(json_file)],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                llm_output = result.stdout
-                print(llm_output)
-                print("\n✓ LLM integration test complete\n")
-            except subprocess.CalledProcessError as e:
-                print(f"Warning: LLM integration failed: {e}")
-                print(e.stderr)
-        else:
-            print(f"Skipping: LLM example script not found ({llm_example})\n")
-    else:
-        print("\nStep 4: Skipping LLM integration")
-        if args.skip_llm:
-            print("  (--skip-llm specified)\n")
-        else:
-            print("  (ANTHROPIC_API_KEY not set)\n")
-
-    # Save results if requested
-    if args.save_results:
-        sample_name = args.sample or "custom"
-        save_dogfood_results(
-            output_path=args.save_results,
-            sample_name=sample_name,
-            stats=stats,
-            cache_status=cache_status,
-            llm_output=llm_output,
-        )
-
-    # Summary
-    print("\n=== Dogfood Complete ===\n")
-    print("Results:")
-    print(f"  JSON:   {json_file}")
-    print(f"  Audio:  {audio_file}")
-    if args.save_results:
-        print(f"  Report: {args.save_results}")
-    print()
-    print("Next steps:")
-    print("  1. Review stats output above")
-    print(f"  2. Inspect JSON: jq . {json_file} | less")
-    print("  3. Record findings in docs/DOGFOOD_NOTES.md")
-    print()
-
-    return 0
+        return _run(args)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip() or "provider unavailable"
+        print(f"Analysis failed: {detail}", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print("Analysis timed out", file=sys.stderr)
+    except (OSError, ValueError, RuntimeError, SlowerWhisperError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+    return 1
