@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import builtins
 import json
 import sys
 
@@ -93,16 +92,13 @@ def test_json_needs_no_yaml_installation(tmp_path, monkeypatch, config):
 
 
 def test_a_broken_yaml_dependency_is_not_reported_as_missing(tmp_path, monkeypatch):
-    original = builtins.__import__
-
-    def broken(name, *args, **kwargs):
-        if name == "yaml":
-            raise ModuleNotFoundError("nested import failed", name="other")
-        return original(name, *args, **kwargs)
+    def broken(name):
+        assert name == "yaml"
+        raise ModuleNotFoundError("nested import failed", name="other")
 
     path = tmp_path / "settings.yaml"
     path.write_text("device: cpu\n", encoding="utf-8")
-    monkeypatch.setattr(builtins, "__import__", broken)
+    monkeypatch.setattr("transcription._config_file.import_module", broken)
     with pytest.raises(ModuleNotFoundError, match="nested import failed"):
         EnrichmentConfig.from_file(path)
 

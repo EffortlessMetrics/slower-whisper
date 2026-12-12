@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 
 def _read_yaml(text: str, path: Path) -> Any:
     try:
-        import yaml
+        yaml = import_module("yaml")
     except ModuleNotFoundError as exc:
         if exc.name != "yaml":
             raise
