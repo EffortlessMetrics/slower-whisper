@@ -29,6 +29,8 @@ def handle_evaluation(args: Any) -> int:
         if args.speakers_action == "verify-evaluation":
             try:
                 report = read_json(args.report.read_bytes())
+            except OSError as exc:
+                raise VoiceEvaluationError("Check the supplied evaluation report path.") from exc
             except ValueError as exc:
                 raise VoiceEvaluationError("Invalid evaluation JSON.") from exc
             verify_evaluation(report)

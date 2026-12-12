@@ -119,7 +119,10 @@ def _validate_splits(corpus: Corpus) -> None:
 
 def load_corpus(manifest: Path) -> Corpus:
     """Hash the original declarations but never include them in reports."""
-    raw = manifest.read_bytes()
+    try:
+        raw = manifest.read_bytes()
+    except OSError as exc:
+        raise VoiceEvaluationError("Check the supplied evaluation manifest path.") from exc
     try:
         data = read_json(raw)
     except (ValueError, UnicodeError) as exc:

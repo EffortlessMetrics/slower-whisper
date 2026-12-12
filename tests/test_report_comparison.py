@@ -219,3 +219,21 @@ def test_voice_comparison_requires_evidence_and_exposes_threshold_change(tmp_pat
     assert "Configuration differs" in output
     # Unlike a standalone canonical result, a detailed evaluation must replay.
     assert compare(tmp_path, first, {"benchmark_result": second, "scores": {}}) != 0
+
+
+def test_detailed_speaker_reports_replay_before_comparison(tmp_path, monkeypatch, capsys):
+    import test_voice_evaluation as voice
+
+    vectors = voice.stub_model(monkeypatch)
+    experiment = voice.runner(voice.manifest(tmp_path))
+    experiment.run()
+    first = experiment.report()
+    vectors[9] = [0, 0, 1]
+    experiment.run()
+    second = experiment.report()
+    assert compare(tmp_path, first, second) == 0
+    output = capsys.readouterr().out
+    assert "speaker_identity / synthetic_voices / test" in output
+    assert "unknown_false_accept_rate [fraction]    1 → 0    -1    better" in output
+    for report in (first, second):
+        assert report["benchmark_result"]["receipt"]["run_id"] in output

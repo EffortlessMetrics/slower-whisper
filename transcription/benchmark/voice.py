@@ -112,8 +112,9 @@ class SpeakerIdentityBenchmarkRunner(BenchmarkRunner):
         corpus = load_corpus(self._manifest)
         self.dataset = dataset_name(corpus.source)
         device = resolve_device(self._device, backend="torch", allow_fallback=False).device
+        print(f"Speaker evaluation using {self._backend} on {device}", file=sys.stderr)
         if verbose:
-            print(f"Speaker evaluation using {self._backend} on {device}", file=sys.stderr)
+            print(f"Evaluating {len(corpus.clips)} recordings without a registry.", file=sys.stderr)
         model = SpeakerEmbedder(backend=self._backend, device=device)
         trials, selection, space = _measure(corpus, model)
         if space.backend != self._backend:

@@ -63,8 +63,7 @@ def alter(path, index, /, **values):
     path.write_text(json.dumps(raw))
 
 
-@pytest.fixture
-def model(monkeypatch):
+def stub_model(monkeypatch):
     vectors = {
         1: [1, 0, 0],
         2: [0, 1, 0],
@@ -90,6 +89,11 @@ def model(monkeypatch):
     monkeypatch.setattr(SpeakerEmbedder, "_encode", encode)
     monkeypatch.setattr(SpeakerEmbedder, "embedding_space", property(lambda _: SPACE))
     return vectors
+
+
+@pytest.fixture
+def model(monkeypatch):
+    return stub_model(monkeypatch)
 
 
 def runner(path):
@@ -289,6 +293,28 @@ def test_mismatched_embedding_space_fails_closed(tmp_path, model, monkeypatch):
     monkeypatch.setattr(SpeakerEmbedder, "embedding_space", property(lambda _: other))
     with pytest.raises(VoiceEvaluationError, match="embedding spaces"):
         runner(manifest(tmp_path)).run()
+
+
+def test_direct_evaluation_prints_device_before_inference(tmp_path, model, capsys):
+    model[1] = RuntimeError("encoder unavailable")
+    with pytest.raises(RuntimeError):
+        runner(manifest(tmp_path)).run()
+    captured = capsys.readouterr()
+    assert "Speaker evaluation using resemblyzer on cpu" in captured.err
+    assert not captured.out
+
+
+@pytest.mark.parametrize("kind", ["report", "manifest"])
+def test_missing_input_identified_without_disclosing_the_path(tmp_path, capsys, kind):
+    path = tmp_path / "private-name.json"
+    if kind == "report":
+        assert call("verify-evaluation", path) == 1
+    else:
+        assert evaluate(path, tmp_path / "out.json") == 1
+    captured = capsys.readouterr()
+    assert f"evaluation {kind} path" in captured.err
+    assert "private-name" not in captured.err
+    assert not captured.out
 
 
 @pytest.mark.parametrize(
