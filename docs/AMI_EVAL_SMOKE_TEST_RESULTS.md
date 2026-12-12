@@ -1,5 +1,7 @@
 # AMI Evaluation Smoke Test Results
 
+> Historical experiment with LibriSpeech audio and illustrative meeting labels. Use the [current setup instructions](AMI_SETUP.md) and real annotated meetings to measure AMI quality. This report predates the benchmark receipt contract.
+
 **Date:** 2025-11-19
 **Objective:** Validate AMI evaluation harness with real speech audio
 **Status:** ✅ **SUCCESS** (with findings)

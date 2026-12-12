@@ -37,7 +37,7 @@ SPEAKER ES2002a 1 1.300 1.200 <NA> <NA> B <NA> <NA>
 Preserve original boundaries from the annotations. Do not use predictions from the model being evaluated as reference turns.
 
 ```bash
-uv run --locked python scripts/setup_benchmark_datasets.py verify ami
+./scripts/verify_ami_setup.sh --track diarization
 uv run --locked slower-whisper benchmark run --track diarization --dataset ami --dry-run
 uv run --locked slower-whisper benchmark run --track streaming --dataset ami --limit 1 --dry-run
 ```
@@ -59,11 +59,14 @@ The semantic runner reads `ami/audio/<id>.wav`, `ami/annotations/<id>.json` and 
 }
 ```
 
-JSON turn times use start and **end** in seconds. A legacy grouping such as `{"id": "A", "segments": [{"start": 0.25, "end": 1.95}]}` also works in the speakers list. If both layouts are present, diarization and streaming prefer the staged headset directory. Semantic evaluation always reads annotated meetings.
+JSON turn times use start and **end** in seconds. A legacy grouping such as `{"id": "A", "segments": [{"start": 0.25, "end": 1.95}]}` also works in the speakers list. If both layouts are present, diarization and streaming prefer the staged headset directory. Semantic evaluation always reads annotated meetings. The [annotation guide](AMI_ANNOTATION_SCHEMA.md) explains how to check older files without changing them.
 
 ```bash
+./scripts/verify_ami_setup.sh --track semantic --split test
 uv run --locked slower-whisper benchmark run --track semantic --dataset ami --split test --dry-run
 ```
+
+The shell command calls `python scripts/setup_benchmark_datasets.py verify ami`. With no track specified it checks diarization for headset or RTTM data and semantic references for annotated meetings without RTTM. Specify `--track diarization` for a meeting with speaker turns in JSON only. An incomplete selection fails before evaluation. See the [directory guide](AMI_DIRECTORY_LAYOUT.md) for troubleshooting.
 
 ## Scoring
 

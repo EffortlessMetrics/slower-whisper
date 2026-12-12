@@ -1,267 +1,59 @@
-# AMI Annotation JSON Schema
+# AMI annotation JSON
 
-This document defines the expected JSON schema for AMI Meeting Corpus annotations used by slower-whisper's evaluation infrastructure.
+Save one UTF-8 JSON object per meeting at `ami/annotations/<id>.json` under the [benchmark root](AMI_SETUP.md). The file stem matches the recording ID. The reader accepts `audio/<id>.wav` and `audio/<id>.Mix-Headset.wav`. Keep exactly one audio file per ID.
 
-## Schema Overview
+## Choose reference fields for your task
 
-Annotation files are stored in `~/.cache/slower-whisper/benchmarks/ami/annotations/` with the naming convention `{meeting_id}.json` (matching the corresponding audio file in the `audio/` directory).
+| Task | Input |
+| --- | --- |
+| Local semantic benchmark | Nonblank `transcript` and `summary` strings. See [semantic gold data](SEMANTIC_BENCHMARK.md) for tag scoring. |
+| Word error rate in the combined evaluator | The reference `transcript` used for scoring |
+| Diarization error rate | Reference turns in `rttm/<id>.rttm` or a `speakers` array. RTTM takes precedence. |
+| Incremental transcription timing | The selected audio. Timing does not score transcript or summary quality. |
 
-## Required Fields
+The optional `meeting_id` must agree with the filename. Use an object for `metadata`. Keep attribution, the corpus release identifier, the annotation source and any conversion notes alongside your selection.
 
-### Top-Level Structure
+## Example
+
+For a file named `ES2002a.json`, the following illustrative annotation has simultaneous speech between 1.3 and 1.7 seconds. Use independently prepared references for actual evaluation.
 
 ```json
 {
-  "transcript": "Optional reference transcript text...",
-  "summary": "Optional reference summary text...",
+  "meeting_id": "ES2002a",
+  "transcript": "Shall we meet on Friday? Friday works.",
+  "summary": "The team agreed to meet on Friday.",
   "speakers": [
-    {
-      "id": "SPEAKER_00",
-      "segments": [
-        {"start": 0.0, "end": 3.5},
-        {"start": 5.2, "end": 8.1}
-      ]
-    }
+    {"speaker_id": "A", "start": 0.0, "end": 1.7},
+    {"speaker_id": "B", "start": 1.3, "end": 2.4}
   ],
-  "metadata": {
-    "scenario": "project_meeting",
-    "duration": 600.5,
-    "num_speakers": 4
-  }
+  "metadata": {"num_speakers": 2}
 }
 ```
 
-## Field Definitions
+Times are seconds relative to the start of the file. Use finite, nonnegative starts and strictly later ends. Keep simultaneous turns separate, including turns with the same start and end. Retain one consistent label per speaker within the meeting.
 
-### `transcript` (string, optional)
-- **Purpose**: Reference (ground truth) transcript for WER evaluation
-- **Format**: Plain text, all speaker turns concatenated
-- **Used by**: `eval_asr_diarization.py` for computing Word Error Rate (WER)
-- **Can be null**: Yes (if not needed for WER evaluation)
+An older speaker-grouped format also works. The following object describes the same turns.
 
-**Example:**
-```json
-"transcript": "So let's start the meeting. Today we'll discuss the project timeline. I think we should focus on the core features first."
-```
-
-### `summary` (string, optional)
-- **Purpose**: Reference (ground truth) summary for LLM-as-judge evaluation
-- **Format**: Plain text, typically 3-5 sentences or bullet points
-- **Used by**: `eval_summaries.py` for Claude-as-judge scoring
-- **Can be null**: Yes (if not needed for summary evaluation)
-
-**Example:**
-```json
-"summary": "The team discussed the functional design of a new remote control. The industrial designer presented technical constraints, the UI designer proposed a simple button layout, and the marketing expert emphasized the need for a young, trendy appearance. They agreed to focus on TV-only functionality to keep costs down."
-```
-
-### `speakers` (list of objects, optional but recommended)
-- **Purpose**: Reference (ground truth) speaker diarization for DER evaluation
-- **Format**: List of speaker objects, each with an ID and list of segments
-- **Used by**: `eval_asr_diarization.py` for computing Diarization Error Rate (DER)
-- **Can be null**: Yes (if not needed for DER evaluation)
-
-**Speaker object structure:**
 ```json
 {
-  "id": "SPEAKER_00",           // String: Unique speaker identifier
-  "segments": [                  // List: All segments spoken by this speaker
-    {
-      "start": 0.0,              // Float: Start time in seconds
-      "end": 3.5                 // Float: End time in seconds
-    }
+  "speakers": [
+    {"id": "A", "segments": [{"start": 0.0, "end": 1.7}]},
+    {"id": "B", "segments": [{"start": 1.3, "end": 2.4}]}
   ]
 }
 ```
 
-**Notes:**
-- Speaker IDs should be consistent within a meeting (e.g., "SPEAKER_00", "SPEAKER_01")
-- Segments for a single speaker can be non-contiguous (speaker speaks multiple times)
-- Segments should not overlap for the same speaker
-- Gaps between segments represent pauses or other speakers talking
+## Existing annotations
 
-**Full example:**
-```json
-"speakers": [
-  {
-    "id": "SPEAKER_00",
-    "segments": [
-      {"start": 0.0, "end": 3.0},
-      {"start": 6.2, "end": 9.2}
-    ]
-  },
-  {
-    "id": "SPEAKER_01",
-    "segments": [
-      {"start": 3.2, "end": 6.2},
-      {"start": 9.4, "end": 12.4}
-    ]
-  }
-]
+The reader recognizes `reference_transcript`, `reference_summary` and `reference_speakers` in memory. If a current field and its older alias disagree, resolve the conflict from the original reference. A reader cannot choose one without changing what is being measured.
+
+To preview a conversion and verify the test split, run these commands from the repository root.
+
+```bash
+uv run --locked python scripts/fix_ami_annotations.py --dry-run
+./scripts/verify_ami_setup.sh --track semantic
 ```
 
-### `metadata` (object, optional)
-- **Purpose**: Additional context about the meeting (not used for metrics)
-- **Format**: Arbitrary key-value pairs
-- **Used by**: Informational only, passed to evaluation results
-- **Can be null**: Yes
+Conversion is optional. If you need the short field names in another tool, keep an original copy and run the first command without `--dry-run`. It renames the recognized aliases, preserves meeting IDs, participants and other metadata, and replaces each changed file after writing the complete JSON. Files with conflicting fields stay untouched. Use `--annotations-dir PATH` for a separate working copy.
 
-**Common metadata fields:**
-```json
-"metadata": {
-  "scenario": "project_meeting",           // Meeting type
-  "duration": 600.5,                       // Duration in seconds
-  "num_speakers": 4,                       // Expected number of speakers
-  "roles": {                               // Speaker role mappings (AMI-specific)
-    "PM": "Project Manager",
-    "UI": "UI Designer",
-    "ME": "Marketing Expert",
-    "ID": "Industrial Designer"
-  }
-}
-```
-
-## Complete Example
-
-Here's a complete annotation file for a sample AMI meeting:
-
-```json
-{
-  "transcript": "Good morning everyone. Let's start by reviewing the agenda. I think we should begin with the budget discussion. That sounds good to me. I agree, the budget is critical.",
-  "summary": "The team held their weekly project meeting to review the agenda and prioritize the budget discussion. All participants agreed that budget planning should be the first topic addressed.",
-  "speakers": [
-    {
-      "id": "SPEAKER_00",
-      "segments": [
-        {"start": 0.0, "end": 4.2},
-        {"start": 8.5, "end": 12.1}
-      ]
-    },
-    {
-      "id": "SPEAKER_01",
-      "segments": [
-        {"start": 4.5, "end": 7.8}
-      ]
-    },
-    {
-      "id": "SPEAKER_02",
-      "segments": [
-        {"start": 12.3, "end": 15.0}
-      ]
-    }
-  ],
-  "metadata": {
-    "scenario": "weekly_standup",
-    "duration": 15.0,
-    "num_speakers": 3
-  }
-}
-```
-
-## Usage in Evaluation
-
-### WER Evaluation (`eval_asr_diarization.py`)
-Requires: `transcript` field
-
-The reference transcript is compared against slower-whisper's ASR output to compute Word Error Rate.
-
-### DER Evaluation (`eval_asr_diarization.py`)
-Requires: `speakers` field
-
-The reference speaker segments are compared against slower-whisper's diarization output using pyannote.metrics to compute Diarization Error Rate.
-
-### Summary Evaluation (`eval_summaries.py`)
-Requires: `summary` field
-
-The reference summary is used by Claude-as-judge to score the LLM-generated summary from slower-whisper's transcript.
-
-## Minimal Valid Files
-
-### Diarization-only evaluation
-```json
-{
-  "speakers": [
-    {
-      "id": "SPEAKER_00",
-      "segments": [{"start": 0.0, "end": 10.0}]
-    }
-  ]
-}
-```
-
-### Summary-only evaluation
-```json
-{
-  "summary": "Meeting summary goes here..."
-}
-```
-
-### Full evaluation
-```json
-{
-  "transcript": "Full transcript text...",
-  "summary": "Meeting summary...",
-  "speakers": [
-    {
-      "id": "SPEAKER_00",
-      "segments": [{"start": 0.0, "end": 5.0}]
-    }
-  ]
-}
-```
-
-## Common Mistakes
-
-### ❌ Using `reference_summary` instead of `summary`
-```json
-{
-  "reference_summary": "This won't work!"  // Wrong field name
-}
-```
-
-**Fix:** Use `summary` as the field name.
-
-### ❌ Using `reference_transcript` instead of `transcript`
-```json
-{
-  "reference_transcript": "This won't work!"  // Wrong field name
-}
-```
-
-**Fix:** Use `transcript` as the field name.
-
-### ❌ Missing `segments` array in speakers
-```json
-{
-  "speakers": [
-    {
-      "id": "SPEAKER_00"  // Missing segments!
-    }
-  ]
-}
-```
-
-**Fix:** Always include the `segments` array, even if empty.
-
-### ❌ Overlapping segments for same speaker
-```json
-{
-  "speakers": [
-    {
-      "id": "SPEAKER_00",
-      "segments": [
-        {"start": 0.0, "end": 5.0},
-        {"start": 3.0, "end": 7.0}  // Overlaps with previous!
-      ]
-    }
-  ]
-}
-```
-
-**Fix:** Ensure segments for the same speaker don't overlap.
-
-## See Also
-
-- [AMI_SETUP.md](AMI_SETUP.md) - Complete AMI corpus setup instructions
-- [AMI_DIRECTORY_LAYOUT.md](AMI_DIRECTORY_LAYOUT.md) - Directory structure verification
-- [BENCHMARK_EVALUATION_QUICKSTART.md](BENCHMARK_EVALUATION_QUICKSTART.md) - Running evaluations
+See [AMI setup](AMI_SETUP.md) for the headset layout and [directory troubleshooting](AMI_DIRECTORY_LAYOUT.md) for split selection.
