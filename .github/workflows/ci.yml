@@ -388,8 +388,11 @@ jobs:
           path: ~/.cache/slower-whisper/whisper
           key: slower-whisper-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
 
-  test-heavy:
-    name: Heavy tests (emotion models)
+  repository-tests:
+    uses: ./.github/workflows/repository-tests.yml
+
+  test-contracts:
+    name: Integration, BDD and heavy model checks
     runs-on: ubuntu-latest
 
     steps:
@@ -413,9 +416,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg libsndfile1
 
-      - name: Install emotion and test collection dependencies
+      - name: Install locked model, API and test dependencies
+        id: environment
         # -m filters after import: collection also needs the API and test plugins.
-        run: uv sync --locked --extra emotion --extra dev
+        run: uv sync --locked --python 3.12 --extra emotion --extra api --extra dev
 
       - name: Check heavy test collection
         run: uv run pytest --collect-only -q -m "heavy" --strict-markers --strict-config
@@ -465,117 +469,55 @@ jobs:
           path: ~/.cache/slower-whisper/emotion
           key: slower-emotion-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
 
-  test-integration:
-    name: Integration tests
-    runs-on: ubuntu-latest
-    needs: [lint, format]  # Run after quick checks pass
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
-
-      - name: Install dependencies
-        run: uv sync --extra api --extra dev
-
+      # Keep collecting diagnostics if another suite fails. Each pytest process
+      # starts with the same locked dependencies and its own fresh interpreter.
       - name: Run integration tests
+        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
         run: |
-          uv run pytest tests/test_*integration*.py -v --tb=short
-
-  bdd-library:
-    name: BDD Library Contract (behavioral)
-    runs-on: ubuntu-latest
-    needs: [lint, format]  # Run after quick checks pass
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install system dependencies (ffmpeg required for BDD)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
-
-      - name: Install dependencies
-        run: uv sync --extra dev
+          uv run --no-sync pytest tests/test_*integration*.py -v \
+            --tb=short --junitxml="$RUNNER_TEMP/integration.xml"
 
       - name: Run library BDD scenarios
+        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
         run: |
-          uv run pytest tests/steps/ -v -m "not slow and not requires_gpu" --tb=short
+          uv run --no-sync pytest tests/steps/ -v -m "not slow and not requires_gpu" \
+            --tb=short --junitxml="$RUNNER_TEMP/bdd-library.xml"
 
-      - name: Upload BDD results
-        if: always()
+      - name: Run API BDD scenarios (smoke)
+        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        run: |
+          uv run --no-sync pytest features/ -v -m "api and smoke" \
+            --tb=short --junitxml="$RUNNER_TEMP/bdd-api-smoke.xml"
+
+      - name: Run API BDD scenarios (functional)
+        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        run: |
+          uv run --no-sync pytest features/ -v -m "api and functional" \
+            --tb=short --junitxml="$RUNNER_TEMP/bdd-api-functional.xml"
+
+      - name: Upload integration results
+        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-results
+          path: ${{ runner.temp }}/integration.xml
+          if-no-files-found: error
+
+      - name: Upload bdd-library results
+        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bdd-library-results
-          path: .pytest_cache/
+          path: ${{ runner.temp }}/bdd-library.xml
+          if-no-files-found: error
 
-  bdd-api:
-    name: BDD API Contract (REST service)
-    runs-on: ubuntu-latest
-    needs: [lint, format]  # Run after quick checks pass
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
-
-      - name: Install dependencies (with API deps)
-        run: uv sync --extra api --extra dev
-
-      - name: Run API BDD scenarios (smoke tests - hard gate)
-        run: |
-          uv run pytest features/ -v -m "api and smoke" --tb=short
-
-      - name: Run API BDD scenarios (functional tests)
-        run: |
-          uv run pytest features/ -v -m "api and functional" --tb=short
-        continue-on-error: true  # Functional tests recommended but not required
-
-      - name: Upload API BDD results
-        if: always()
+      - name: Upload bdd-api results
+        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bdd-api-results
-          path: .pytest_cache/
+          path: ${{ runner.temp }}/bdd-api-*.xml
+          if-no-files-found: error
 
   # One report per run. Gate mode reuses the same ASR measurement and still reports timings.
   benchmark:
@@ -703,10 +645,8 @@ jobs:
       - wheel-smoke
       - test
       - test-smoke
-      - test-heavy
-      - test-integration
-      - bdd-library
-      - bdd-api
+      - repository-tests
+      - test-contracts
       - benchmark
       - benchmark-gate
       - security-scan
@@ -721,10 +661,8 @@ jobs:
              [[ "${{ needs.wheel-smoke.result }}" != "success" ]] || \
              [[ "${{ needs.test.result }}" != "success" ]] || \
              [[ "${{ needs.test-smoke.result }}" != "success" ]] || \
-             [[ "${{ needs.test-heavy.result }}" != "success" ]] || \
-             [[ "${{ needs.test-integration.result }}" != "success" ]] || \
-             [[ "${{ needs.bdd-library.result }}" != "success" ]] || \
-             [[ "${{ needs.bdd-api.result }}" != "success" ]] || \
+             [[ "${{ needs.repository-tests.result }}" != "success" ]] || \
+             [[ "${{ needs.test-contracts.result }}" != "success" ]] || \
              [[ "${{ needs.docs.result }}" != "success" ]]; then
             echo "One or more required jobs did not pass"
             exit 1
@@ -753,7 +691,7 @@ jobs:
           echo "✅ Format check passed"
           echo "✅ Type check passed"
           echo "✅ Wheel smoke test passed"
-          echo "✅ Unit tests passed"
+          echo "✅ Unit and full non-heavy tests passed"
           echo "✅ Smoke tests passed (real tiny model)"
           echo "✅ Heavy test collection and applicable model checks passed"
           echo "✅ Integration tests passed"
