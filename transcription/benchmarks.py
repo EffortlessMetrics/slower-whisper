@@ -35,6 +35,7 @@ from .benchmark.recordings import (
     AUDIO_SUFFIXES,
     ami_root,
     dialogue_labels,
+    read_ami_annotation,
     read_rttm,
     recordings,
     validate_turns,
@@ -105,18 +106,13 @@ def iter_ami_meetings(
     See docs/AMI_SETUP.md for the split and filename conventions.
     """
     root = ami_root(get_benchmarks_root(), annotated=require_summary)
-    count = 0
-    if limit is not None and limit < 0:
-        raise ValueError("Sample limit cannot be negative")
     if limit == 0:
         return
-    for meeting_id, audio in recordings(root, split, None if require_summary else limit):
+    for meeting_id, audio in recordings(root, split, limit):
         annotation = root / "annotations" / f"{meeting_id}.json"
-        data = json.loads(annotation.read_text(encoding="utf-8")) if annotation.is_file() else {}
-        if not isinstance(data, dict):
-            raise ValueError(f"Invalid AMI annotations for {meeting_id}")
-        if require_summary and not data.get("summary"):
-            continue
+        data = read_ami_annotation(annotation)[0] if annotation.is_file() else {}
+        if require_summary and not (data.get("summary") or "").strip():
+            raise ValueError(f"Missing reference summary for {meeting_id}")
         rttm = root / "rttm" / f"{meeting_id}.rttm"
         speakers = None
         if not require_summary:
@@ -133,9 +129,6 @@ def iter_ami_meetings(
             reference_speakers=speakers,
             metadata=data.get("metadata", {}),
         )
-        count += 1
-        if count == limit:
-            return
 
 
 def iter_iemocap_clips(

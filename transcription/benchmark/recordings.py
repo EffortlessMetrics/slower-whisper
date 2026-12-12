@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -17,6 +18,27 @@ def ami_root(corpora: Path, *, annotated: bool = False) -> Path:
     if annotated or (legacy.is_dir() and not any((headset / "audio").glob("*.wav"))):
         return legacy
     return headset
+
+
+def read_ami_annotation(path: Path) -> tuple[dict[str, Any], list[str]]:
+    """Normalize legacy names in memory. Never discard an ambiguous reference."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("meeting_id", path.stem) != path.stem:
+        raise ValueError(f"Invalid recording identity in {path.name}")
+    renamed = []
+    for name in ("transcript", "summary", "speakers"):
+        alias = f"reference_{name}"
+        if alias in data:
+            if name in data and data[name] != data[alias]:
+                raise ValueError(f"Conflicting {name} fields in {path.name}")
+            data[name] = data.pop(alias)
+            renamed.append(f"{alias} → {name}")
+    for field in ("transcript", "summary"):
+        if data.get(field) is not None and not isinstance(data[field], str):
+            raise ValueError(f"Expected text for {field} in {path.name}")
+    if not isinstance(data.get("metadata", {}), dict):
+        raise ValueError(f"Invalid metadata in {path.name}")
+    return data, renamed
 
 
 def _recording_id(name: str) -> str:

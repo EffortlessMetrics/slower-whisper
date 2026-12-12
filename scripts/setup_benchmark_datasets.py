@@ -320,6 +320,24 @@ def cmd_verify(args: argparse.Namespace) -> int:
     """Verify a benchmark dataset installation."""
     dataset = args.dataset.lower()
 
+    if dataset == "ami":
+        from transcription.benchmark.inventory import selected_samples
+        from transcription.benchmark.recordings import ami_root
+
+        root = ami_root(get_cache_dir())
+        annotated = root.name == "ami" and not any((root / "rttm").glob("*.rttm"))
+        track = args.track or ("semantic" if annotated else "diarization")
+        try:
+            selected = selected_samples(track, "ami", args.split or "test")
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            print(f"Invalid AMI {track} selection ({exc})", file=sys.stderr)
+            return 1
+        print(f"Verified {len(selected)} AMI recordings for {track}.")
+        return 0
+    if args.track or args.split:
+        print("The --track and --split options apply to verify ami.", file=sys.stderr)
+        return 1
+
     if dataset.startswith("librispeech-"):
         split = dataset.replace("librispeech-", "")
         if split not in LIBRISPEECH_SPLITS:
@@ -339,7 +357,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     from scripts.fetch_datasets import find_dataset, verify_dataset
 
-    name = {"ami": "ami-headset", "callhome": "callhome-english"}.get(dataset, dataset)
+    name = {"callhome": "callhome-english"}.get(dataset, dataset)
     info = find_dataset(name)
     if info:
         valid, errors = verify_dataset(info)
@@ -429,6 +447,12 @@ Environment:
     # verify command
     verify_parser = subparsers.add_parser("verify", help="Verify a dataset installation")
     verify_parser.add_argument("dataset", help="Dataset ID to verify")
+    verify_parser.add_argument(
+        "--track", choices=["semantic", "diarization", "streaming"], help="AMI task to verify"
+    )
+    verify_parser.add_argument(
+        "--split", choices=["train", "dev", "test", "all"], help="AMI selection (default test)"
+    )
 
     # hash command
     hash_parser = subparsers.add_parser("hash", help="Calculate SHA256 hash of a file")

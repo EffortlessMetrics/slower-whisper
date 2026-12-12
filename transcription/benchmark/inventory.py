@@ -87,7 +87,9 @@ def _validate(samples: list[EvalSample], track: str, *, allow_missing: bool = Fa
             raise ValueError(f"Missing speaker references for {sample.id}")
         if track == "asr" and not (sample.reference_transcript or "").strip():
             raise ValueError(f"Missing transcript for {sample.id}")
-        if track == "semantic" and not (sample.reference_summary and sample.reference_transcript):
+        if track == "semantic" and not (
+            (sample.reference_summary or "").strip() and (sample.reference_transcript or "").strip()
+        ):
             raise ValueError(f"Missing transcript or summary for {sample.id}")
         if track == "emotion" and not sample.reference_emotions:
             raise ValueError(f"Missing emotion label for {sample.id}")

@@ -305,3 +305,89 @@ def test_combined_evaluator_accepts_both_ami_speaker_layouts():
         build_hypothesis_annotation(transcript),
     ):
         assert annotation.labels() == ["A", "B"]
+
+
+def test_annotation_aliases_are_read_without_changing_the_source(staging):
+    from scripts.fix_ami_annotations import fix_annotation_file
+
+    root = staging / "ami"
+    audio(root / "audio/meeting.wav")
+    path = root / "annotations/meeting.json"
+    raw = {
+        "meeting_id": "meeting",
+        "participants": ["A", "B"],
+        "metadata": {"room": "X"},
+        "reference_transcript": "Voilà.",
+        "reference_summary": "Done.",
+        "reference_speakers": [{"id": "A", "segments": [{"start": 0.0, "end": 0.05}]}],
+    }
+    write(path, json.dumps(raw))
+    before = path.read_bytes()
+    assert preview("semantic", "ami") == 0
+    assert preview("diarization", "ami") == 0
+    assert fix_annotation_file(path, dry_run=True)["changed"]
+    assert before == path.read_bytes()
+    assert fix_annotation_file(path)["changed"]
+    current = json.loads(path.read_text(encoding="utf-8"))
+    for key in ("meeting_id", "participants", "metadata"):
+        assert current[key] == raw[key]
+    assert current["transcript"] == "Voilà."
+    assert not fix_annotation_file(path)["changed"]
+    write(path, json.dumps({**raw, "summary": "conflict"}))
+    before = path.read_bytes()
+    with pytest.raises(ValueError):
+        fix_annotation_file(path)
+    assert preview("semantic", "ami") == 1
+    assert before == path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "incomplete",
+    [
+        {},
+        {"summary": "  "},
+        {"summary": ["not text"]},
+        {"summary": "Good", "meeting_id": "different"},
+        {"summary": "Good", "transcript": "  "},
+    ],
+)
+def test_summary_selection_cannot_skip_a_bad_meeting(staging, incomplete):
+    root = staging / "ami"
+    for name in ("A", "B"):
+        audio(root / f"audio/{name}.wav")
+    write(root / "annotations/A.json", json.dumps({"transcript": "First", **incomplete}))
+    write(root / "annotations/B.json", json.dumps({"transcript": "Second", "summary": "Good"}))
+    assert preview("semantic", "ami", "--limit", "1") == 1
+    with pytest.raises(ValueError):
+        get_benchmark_runner("semantic", "ami").get_samples(limit=1)
+
+
+def test_ami_shell_checks_the_entire_selected_layout_from_another_directory(staging):
+    import subprocess
+
+    script = Path(__file__).resolve().parents[1] / "scripts/verify_ami_setup.sh"
+
+    def verify(*args):
+        return subprocess.run(
+            [str(script), *args], cwd=staging.parent, capture_output=True, text=True
+        )
+
+    root = staging / "ami"
+    for n in range(6):
+        audio(root / f"audio/{n}.wav")
+        write(
+            root / f"annotations/{n}.json", json.dumps({"summary": "Brief", "transcript": "Hello"})
+        )
+    result = verify()
+    assert result.returncode == 0 and "6" in result.stdout and "semantic" in result.stdout
+    (root / "annotations/5.json").unlink()
+    assert verify().returncode == 1
+    headset = staging / "diarization/ami-headset"
+    audio(headset / "audio/file.Mix-Headset.wav")
+    assert verify().returncode == 1
+    write(headset / "rttm/file.rttm", rttm("file"))
+    result = verify()
+    assert result.returncode == 0 and "diarization" in result.stdout
+    assert verify("--track", "semantic").returncode == 1
+    write(root / "splits/dev.txt", "0\n")
+    assert verify("--track", "semantic", "--split", "dev").returncode == 0
