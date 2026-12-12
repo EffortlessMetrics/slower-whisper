@@ -112,6 +112,10 @@ Dimensional evaluation uses the consensus ratings for valence, arousal and domin
 
 The detailed rows and `benchmark_result` refer to the same ordered selection. A joint run needs both references for a clip. An inference failure or invalid reference invalidates that run and returns a nonzero status. Use `--mode categorical` when only class labels are available.
 
+### Speaker summary comparison (`eval_speaker_utility.py`)
+
+Run `uv run --locked python benchmarks/eval_speaker_utility.py --output-json results/speaker.json` to compare plain and speaker-aware transcript renderings on five synthetic examples. The default judge measures lexical overlap offline. Explicit model options enable external requests with no fallback. The [comparison guide](SPEAKER_ANALYTICS_MVP.md) covers data handling, the score and how to read the paired results.
+
 ## Result format
 
 The files above embed the [standard result](../docs/BENCHMARKS.md#output-format) under `benchmark_result`. The evaluator, marked evidence type, requested settings and observed components distinguish a diagnostic from a real dataset run. A stable receipt projection omits run-specific timing and identifiers. Retain the entire source document when comparing runs.

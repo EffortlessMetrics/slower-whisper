@@ -229,6 +229,7 @@ def _higher_is_better(name: str) -> bool:
         "throughput",
         "accuracy",
         "speaker_count_accuracy",
+        "enriched_win_rate",
         "f1_weighted",
         "f1_macro",
         "faithfulness",

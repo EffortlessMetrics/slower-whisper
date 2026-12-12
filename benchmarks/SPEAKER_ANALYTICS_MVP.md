@@ -1,48 +1,43 @@
-# Speaker Analytics MVP
+# Speaker summary comparison
 
-Quick harness to spot-check whether speaker-aware prompts are an improvement over plain transcript text.
+Use this focused check to compare plain conversation text with a rendering that includes speaker analytics. The bundled set contains five scripted conversations. The offline run can check that both renderings work and that scoring stays reproducible. A preference from a language model or a human reviewer requires a separate evaluation.
 
-## What it does
-- Loads a tiny sample set from `benchmarks/data/speaker_analytics_samples.jsonl`.
-- Builds turn metadata + `speaker_stats` (no audio features required).
-- Renders two prompts:
-  - Baseline: segment text only.
-  - Enriched: `to_speaker_summary()` + `to_turn_view()` with timestamps/audio cues.
-- Summarizes both (LLM if available, extractive fallback otherwise).
-- Judges baseline vs enriched (LLM judge if available, lexical overlap fallback otherwise).
+## Run locally
 
-## Run it
 ```bash
-python benchmarks/eval_speaker_utility.py
-# or with a model (requires OPENAI_API_KEY and openai>=1.x)
-python benchmarks/eval_speaker_utility.py --llm-model gpt-4o-mini --output-json /tmp/speaker_eval.json --output-md /tmp/speaker_eval.md
+uv run --locked python benchmarks/eval_speaker_utility.py \
+  --output-json results/speaker-utility.json \
+  --output-md results/speaker-utility.md
 ```
 
-Useful flags:
-- `--samples PATH` – JSONL with `transcript_path`, `reference_summary`, optional `speaker_labels`.
-- `--limit N` – cap how many samples to run.
-- `--judge-model` – override judge model (defaults to `--llm-model`).
+With no model arguments the evaluator makes no provider calls, even when credentials are configured. It compares the first 120 words of each rendering. The two inputs share speaker labels and timestamps.
 
-## Sample set
-- `support_call.json`: agent/customer billing issue.
-- `design_review.json`: PM/engineer/designer discussing release scope.
-- `pricing_negotiation.json`: seller/buyer price objection and contract terms.
-- `escalation_handoff.json`: agent/lead/customer with an escalation and timeline demand.
-- `project_retro.json`: manager/engineer/QA assigning retro action items.
-- Reference summaries live alongside the transcripts in the JSONL file.
+- The plain input uses the conversation renderer with audio cues and metadata disabled.
+- The enriched input uses the turn view including turn metadata and available audio cues. Model-based generation also receives the speaker statistics as a separate field.
 
-## v1 conclusion
-- On 5 calls with `gpt-4o-mini` (lexical fallback offline), enriched prompts were preferred **5/5** times; net gains are modest and most visible on attribution-sensitive asks (objections, escalations, action owners).
-- Analytics are most useful for **targeted prompts** (“who objected?”, “who dominated the call?”) and **QA/coaching** reviews—not generic summaries.
+If saved or rebuilt turns omit a segment or change the text, both renderings use the original segments in order. This keeps unlabeled corrections and handoffs in both candidates.
 
-## Notes
-- OpenAI calls are optional; without them the harness uses deterministic overlap scoring so you can run it offline.
-- Add your own transcripts by appending to `benchmarks/data/speaker_analytics_samples.jsonl` (schema v2 JSONs work fine).
+The lexical judge measures the fraction of distinct lowercased, whitespace-separated reference tokens found in each candidate. Differences of at most 0.02 count as ties. The five bundled cases currently favor the enriched prefix in all five comparisons. This score measures token overlap. It cannot assess factual accuracy, attribution or whether extra context helps a summary model.
 
-## Results (2025-12-01)
-- Config: same instructions for baseline/enriched (enriched adds speaker stats + turn cues); lexical fallback (OPENAI_API_KEY not set), samples from `benchmarks/data/speaker_analytics_samples.jsonl`.
-- Outcome: enriched 5/5 (100%), baseline 0/5 (0%), ties 0 — lexical judge preferred enriched summaries on the tiny offline set; expect different outcomes once real LLMs are used.
+## Optional OpenAI evaluation
 
-### Notes
-- The tiny set is meant to catch regressions, not claim quality. Swap in your own calls and LLMs for a more realistic view.
-- Judge instructions now emphasize speaker attribution, objections/resolutions, and action ownership over brevity.
+Install the `semantic-openai` extra and configure `OPENAI_API_KEY` only for data you are authorized to submit. Requests can incur charges. The selected generator receives conversation text, speaker labels and the corresponding context. The judge receives the reference and both candidates.
+
+| Arguments | Generation | Judge |
+| --- | --- | --- |
+| None | Local prefixes | Local token overlap |
+| `--judge-model MODEL` | Local prefixes | Selected OpenAI model |
+| `--llm-model MODEL` | Selected OpenAI model | Same requested model |
+| `--llm-model FIRST --judge-model SECOND` | First OpenAI model | Second OpenAI model |
+
+The two generation requests use the same instructions. The judge sees candidates A and B. Their order alternates by input position. A missing credential, unavailable dependency, failed request, empty response or invalid choice leaves the comparison unscored. The command returns a failure status for incomplete or empty selections.
+
+## Choose inputs
+
+[The JSONL file](data/speaker_analytics_samples.jsonl) selects support, design review, pricing negotiation, escalation handoff and retrospective conversations. Use `--samples PATH` for a custom file. Each row contains a `transcript_path` relative to the JSONL file, a nonempty `reference_summary` and optional `speaker_labels` mapping IDs to display names. `--limit N` selects the first N nonempty rows.
+
+## Read the report
+
+`selected` counts inputs and `total` counts completed comparisons. `wins` and `results` contain the measured decisions. The detailed JSON includes references, generated summaries and labels. Store it with the same care as the transcript.
+
+The JSON and Markdown retain the same [benchmark result](../docs/BENCHMARKS.md). `enriched_win_rate` is the number of enriched wins divided by all completed comparisons, including ties. Its value is null if nothing was compared. Check coverage, errors, observed components and the evidence type before interpreting it. The bundled selection is synthetic. A custom file or an in-memory selection has unverified origin.
