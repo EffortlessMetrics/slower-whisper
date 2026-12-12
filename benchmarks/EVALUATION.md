@@ -223,21 +223,21 @@ uv run --locked python benchmarks/eval_asr_diarization.py \
 
 Select `dev`, `train` or `all` explicitly to change the input set. Each metric records its own coverage. A missing transcript leaves WER unavailable, even if DER was measured. This script assigns speakers to transcript segments. Its DER can differ from direct evaluation of speaker turns.
 
-### Emotion Evaluation (`eval_emotion.py`)
+### Emotion evaluation (`eval_emotion.py`)
 
-**Status:** ✅ Implemented (IEMOCAP-backed; categorical + dimensional)
+Prepare the [IEMOCAP selection](../docs/IEMOCAP_SETUP.md) and use a session appropriate for your experiment. Running both heads decodes each recording once. The first run can download two checkpoints.
 
-**What it measures:**
-- Emotion classification accuracy
-- Confusion matrix (angry/happy/sad/neutral)
-- Per-emotion F1 scores
-- Dimensional MAE/RMSE/correlation (valence/arousal/dominance)
+```bash
+uv run --locked --extra dev python benchmarks/eval_emotion.py \
+  --mode both --session Session5 --device cpu --limit 10 \
+  --output benchmarks/results/iemocap.json
+```
 
-**Workflow:**
-1. Load IEMOCAP clips with emotion labels
-2. Run categorical and/or dimensional emotion extraction on each clip
-3. Map categorical predictions to IEMOCAP labels
-4. Compute accuracy/F1 (categorical) and MAE/RMSE/correlation (dimensional)
+Classification reports accuracy, macro and support-weighted F1 as fractions, plus per-class counts and a confusion matrix. The standard CLI uses percentages. Both use the same classifier label mapping. To merge excited with happy and frustrated with angry, opt into `--group-related` on this script and report that choice.
+
+Dimensional evaluation uses the consensus ratings for valence, arousal and dominance on each exact clip ID. It maps the 1–5 scale to 0–1 and reports mean absolute error, root mean squared error and Pearson correlation. Constant or single-sample series have no defined correlation. Their JSON value is `null` with reason `insufficient_variation`.
+
+The detailed rows and `benchmark_result` refer to the same ordered selection. A joint run needs both references for a clip. An inference failure or invalid reference invalidates that run and returns a nonzero status. Use `--mode categorical` when only class labels are available.
 
 ## Result Format
 

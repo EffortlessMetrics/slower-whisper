@@ -230,10 +230,11 @@ def _higher_is_better(name: str) -> bool:
         "accuracy",
         "speaker_count_accuracy",
         "f1_weighted",
+        "f1_macro",
         "faithfulness",
         "coverage",
         "clarity",
-    } or name.endswith(("_f1", "_accuracy", "_precision", "_recall"))
+    } or name.endswith(("_f1", "_accuracy", "_precision", "_recall", "_correlation"))
 
 
 def compare_with_baseline(

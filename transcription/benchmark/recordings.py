@@ -6,6 +6,7 @@ import json
 import math
 import os
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -178,9 +179,32 @@ _EMOTION_LABELS = {
 }
 
 
-def dialogue_labels(path: Path) -> dict[str, str]:
+DIMENSIONS = ("valence", "arousal", "dominance")
+
+
+@dataclass(frozen=True)
+class EmotionReference:
+    label: str
+    ratings: dict[str, float] | None
+
+
+def parse_iemocap_dimensional(annotation_line: str) -> dict[str, float] | None:
+    """Convert a valid 1–5 VAD triple into scores on the unit interval."""
+    parts = annotation_line.strip().split("\t")
+    if len(parts) < 4 or not parts[3].startswith("[") or not parts[3].endswith("]"):
+        return None
+    try:
+        values = [float(item) for item in parts[3][1:-1].split(",")]
+    except ValueError:
+        return None
+    if len(values) != 3 or any(not 1 <= value <= 5 for value in values):
+        return None
+    return {name: (v - 1) / 4 for name, v in zip(DIMENSIONS, values, strict=True)}
+
+
+def dialogue_references(path: Path) -> dict[str, EmotionReference]:
     """Index the consensus rows of one IEMOCAP dialogue by exact clip ID."""
-    labels: dict[str, str] = {}
+    labels: dict[str, EmotionReference] = {}
     if not path.is_file():
         return labels
     with path.open(encoding="utf-8") as stream:
@@ -192,5 +216,7 @@ def dialogue_labels(path: Path) -> dict[str, str]:
             if clip in labels:
                 raise ValueError(f"Ambiguous reference for {clip}")
             if code:
-                labels[clip] = _EMOTION_LABELS.get(code, code)
+                labels[clip] = EmotionReference(
+                    _EMOTION_LABELS.get(code, code), parse_iemocap_dimensional(row)
+                )
     return labels
