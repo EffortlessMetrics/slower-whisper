@@ -37,10 +37,8 @@ def test_scrape_returns_raw_text_with_exact_cumulative_buckets(client):
     buckets = [line for line in lines if line.startswith(f"{prefix}_bucket")]
     bounds = (*get_metrics().latency_buckets, "+Inf")
     expected = (2, 3, 3, 4, 4, 4, 4, 4, 4, 4, 5)
-    assert buckets == [
-        f'{prefix}_bucket{{{fields},le="{le}"}} {n}'
-        for le, n in zip(bounds, expected, strict=True)
-    ]
+    for bucket, le, n in zip(buckets, bounds, expected, strict=True):
+        assert bucket == f'{prefix}_bucket{{{fields},le="{le}"}} {n}'
     assert f"{prefix}_count{{{fields}}} 5" in lines
     assert f"{prefix}_sum{{{fields}}} 60626" in lines
 
@@ -48,7 +46,7 @@ def test_scrape_returns_raw_text_with_exact_cumulative_buckets(client):
 def test_formatter_escapes_labels_and_preserves_standalone_session_count():
     metrics = PrometheusMetrics()
     raw = 'one_two\n"three"\\four'
-    label = r'one_two\n\"three\"\\four'
+    label = 'one_two\\n\\"three\\"\\\\four'
     metrics.record_request(raw, 500, 1.5)
     metrics.record_error(raw)
     metrics.session_started()
