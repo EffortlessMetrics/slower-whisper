@@ -257,7 +257,7 @@ slower-whisper cache --clear all
 
 ## Confirming changes
 
-`cache --clear`, `samples copy` when files would be overwritten, and `speakers delete` ask for confirmation. Check the target before answering. Only `y` or `yes` proceeds, ignoring case and surrounding whitespace.
+`cache --clear` and `speakers delete` ask for confirmation. So do `samples copy` and `samples generate` when files would be overwritten. Check the target before answering. Only `y` or `yes` proceeds, ignoring case and surrounding whitespace.
 
 | Input | Result |
 | --- | --- |
@@ -271,19 +271,39 @@ To authorize the change without a prompt, add `--force`. A piped `yes` cannot au
 
 ## Command: `slower-whisper samples`
 
-Manage bundled sample datasets for testing and demos. See [Confirming changes](#confirming-changes) before overwriting existing files.
+Stage a recording or generate a local WAV fixture. See [the sample setup guide](DOGFOOD_SETUP.md#verify-download) for the dataset layout. See [Confirming changes](#confirming-changes) before overwriting existing files.
 
 ```bash
 # List available datasets
 slower-whisper samples list
 
-# Download and copy to your project
+# Check for a staged recording or print the manual download instructions
 slower-whisper samples download mini_diarization
 slower-whisper samples copy mini_diarization --root /path/to/project
 
-# Generate synthetic audio
+# Generate alternating test tones
 slower-whisper samples generate --output ./raw_audio --speakers 2
 ```
+
+`mini_diarization` requires an authorized Kaggle download. The command prints
+the exact destination on a cache miss. Set `SLOWER_WHISPER_SAMPLES` to the
+directory containing `mini_diarization/dataset/test/test.wav`. The next
+`samples download mini_diarization` checks for that file and prints the copy
+command. The copy command prints the transcription command for the selected
+project root. Diarization is optional and requires its own model access.
+
+`--speakers` accepts 2, 3 or 4 and selects that many distinct tones from
+120, 220, 320 and 420 Hz. The generator writes two cycles of three-second
+tones with 200 ms gaps to `synthetic_2speaker.wav`, `synthetic_3speaker.wav`
+or `synthetic_4speaker.wav`. Each file is 16 kHz mono, signed 16-bit PCM.
+Use these deterministic tones to test audio handling. They contain no speech
+and cannot measure transcription accuracy or speaker recognition. Generation
+uses the standard library and needs no model, network or audio extra.
+
+The default output directory is `./raw_audio`. A custom `--output` names
+the destination directory itself. For unattended replacement, supply
+`--force`. Each copy or generated file is staged next to its destination.
+Publishing a new file without overwriting uses a hard link on that filesystem.
 
 ---
 

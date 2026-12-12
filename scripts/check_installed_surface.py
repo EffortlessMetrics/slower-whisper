@@ -154,6 +154,8 @@ def exercise(
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
                 "test_cli_confirmations.py",
+                "test_samples.py",
+                "test_sample_commands.py",
                 "test_voice_scores.py",
                 "test_voice_evaluation.py",
                 "test_benchmark_receipts.py",

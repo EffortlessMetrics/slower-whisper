@@ -99,10 +99,11 @@ If you prefer shell scripts:
 # List available datasets
 slower-whisper samples list
 
-# Generate synthetic audio (no downloads needed)
+# Generate a 16 kHz tone fixture for the audio path. There is no speech.
 slower-whisper samples generate
 
-# Copy dataset to project (after manual download)
+# Check the staged dataset after the manual Kaggle download and copy the WAV
+slower-whisper samples download mini_diarization
 slower-whisper samples copy mini_diarization
 
 # View cache status

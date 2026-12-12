@@ -14,7 +14,7 @@ from transcription._speaker_vectors import SpeakerVector
 from transcription.cli import main
 
 
-@pytest.fixture(params=["cache", "samples", "speaker"])
+@pytest.fixture(params=["cache", "samples", "generate", "speaker"])
 def operation(request, tmp_path, monkeypatch):
     root = tmp_path / "cache"
     monkeypatch.setenv("SLOWER_WHISPER_CACHE_ROOT", str(root))
@@ -28,6 +28,16 @@ def operation(request, tmp_path, monkeypatch):
             "--clear",
             "whisper",
         ], lambda: target.is_file() and target.read_bytes() == b"keep"
+
+    if request.param == "generate":
+        target = tmp_path / "synthetic_2speaker.wav"
+        target.write_bytes(b"keep")
+        return [
+            "samples",
+            "generate",
+            "--output",
+            str(tmp_path),
+        ], lambda: target.read_bytes() == b"keep"
 
     if request.param == "samples":
         source = root / "samples/mini_diarization/dataset/test/test.wav"
