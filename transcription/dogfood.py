@@ -80,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Resolve audio file
     if args.sample:
         if args.sample == "synthetic":
-            print("Preparing synthetic 2-speaker sample...")
+            print("Preparing alternating test tones. This file contains no speech.")
             output_dir = args.root / "raw_audio"
             output_dir.mkdir(parents=True, exist_ok=True)
             audio_file = output_dir / "synthetic_2speaker.wav"

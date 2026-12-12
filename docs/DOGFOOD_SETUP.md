@@ -59,6 +59,16 @@ kaggle datasets download -d wiradkp/mini-speech-diarization \
 
 ### Verify Download
 
+When using the `samples` CLI with the directory shown above, point it at
+the parent of `mini_diarization`. The first command checks for the staged
+WAV and the second copies it into the current project.
+
+```bash
+export SLOWER_WHISPER_SAMPLES="$PWD/data"
+slower-whisper samples download mini_diarization
+slower-whisper samples copy mini_diarization --root .
+```
+
 ```bash
 ls data/mini_diarization/dataset/
 # Expected: raw/ train/ valid/ test/
@@ -74,9 +84,8 @@ ls data/mini_diarization/dataset/test/
 ### 1. Prepare Test Audio
 
 ```bash
-# Copy sample into slower-whisper's expected layout
-mkdir -p raw_audio
-cp data/mini_diarization/dataset/test/test.wav raw_audio/mini_diarization_test.wav
+# Confirm the copy is in the expected project layout
+test -f raw_audio/mini_diarization_test.wav
 ```
 
 ### 2. Baseline: Transcription Only
