@@ -121,17 +121,18 @@ class SpeakerIdentityBenchmarkRunner(BenchmarkRunner):
         self.runtime.update(
             backend=space.backend, model=space.model, model_revision=space.revision, device=device
         )
+        summary = trials.summary(self._max_far)
         self.options = {
             "protocol": PROTOCOL,
             "source": corpus.source,
             "embedding_space": asdict(space),
             "max_unknown_far": self._max_far,
+            "development_threshold": summary["threshold"],
             "aggregation": AGGREGATION,
             "gallery_size": trials.development.gallery_size,
             "enrollment_clips": len(corpus.select("enrollment")),
             "split_counts": dict(Counter(clip.split for clip in corpus.clips)),
         }
-        summary = trials.summary(self._max_far)
         result = BenchmarkResult(
             track=self.track,
             dataset=self.dataset,

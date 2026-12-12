@@ -146,6 +146,8 @@ def test_report_replays_without_raw_material_or_registry(tmp_path, model, monkey
     assert result.config["enrollment_clips"] == 3
     assert result.config["embedding_space"]["normalization"] == "l2-float32-v1"
     summary = doc["summary"]
+    assert result.config["development_threshold"] == summary["threshold"]
+    assert "development_threshold" not in {m.name for m in result.metrics}
     assert summary["held_out_target_met"] is False
     assert summary["development"]["at_threshold"]["unknown_false_accept_rate"] == 0
     assert summary["test"]["at_threshold"]["unknown_false_accept_rate"] == 1
@@ -298,6 +300,7 @@ def test_mismatched_embedding_space_fails_closed(tmp_path, model, monkeypatch):
         ("split_counts", {"enrollment": 3, "development": True, "test": 3}),
         ("split_counts", {"enrollment": 3, "development": 3}),
         ("aggregation", "last"),
+        ("development_threshold", 0.01),
         ("protocol", "different"),
         ("source", "consented"),
         ("limit", 1),

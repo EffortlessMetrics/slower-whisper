@@ -77,6 +77,8 @@ class TrialResults:
             or result.samples_evaluated != counts["test"]
         ):
             raise VoiceEvaluationError("Inconsistent enrollment or probe counts.")
+        if content_digest(config["development_threshold"]) != content_digest(summary["threshold"]):
+            raise VoiceEvaluationError("Recorded threshold disagrees with the development scores.")
         if content_digest([asdict(m) for m in metrics(summary)]) != content_digest(
             [asdict(m) for m in result.metrics]
         ):
@@ -97,12 +99,11 @@ def dataset_name(source: str) -> str:
 
 
 def metrics(summary: dict[str, Any]) -> list[BenchmarkMetric]:
-    """Scores here measure held-out performance, except the development operating point."""
+    """Measure held-out performance. The development operating point is configuration."""
     threshold = summary["threshold"]
     test = summary["test"]
     reason = "no_feasible_development_threshold" if threshold is None else None
     measurements = [
-        BenchmarkMetric("development_threshold", threshold, "cosine", reason=reason),
         BenchmarkMetric("verification_eer", test["verification_eer"], "fraction"),
         BenchmarkMetric("closed_set_top1", test["closed_set_top1"], "fraction"),
     ]

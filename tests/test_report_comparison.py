@@ -40,6 +40,9 @@ def compare(tmp_path, before, after, *options):
         ("throughput", 0.5, "better"),
         ("f1_macro", 0.5, "better"),
         ("enriched_win_rate", 0, "worse"),
+        ("closed_set_top1", 0.6, "better"),
+        ("known_correct_accept_rate", 0.6, "better"),
+        ("unknown_false_accept_rate", 0.6, "worse"),
         ("rtf", 0.4, "unchanged"),
     ],
 )
@@ -198,3 +201,21 @@ def test_enrichment_suites_pair_by_mode_and_length_and_reject_missing_repetition
     bad = suite([1])
     bad["results"][0]["execution_time_seconds"] = 0.1
     assert compare(tmp_path, suite([1]), bad) == 1
+
+
+def test_voice_comparison_requires_evidence_and_exposes_threshold_change(tmp_path, capsys):
+    def voice(threshold):
+        return run_report(
+            track="speaker_identity",
+            dataset="synthetic_voices",
+            name="closed_set_top1",
+            config={"development_threshold": threshold},
+        ).to_dict()
+
+    first, second = voice(0.72), voice(0.83)
+    assert compare(tmp_path, first, second) == 0
+    output = capsys.readouterr().out
+    assert "Development threshold 0.72 → 0.83" in output
+    assert "Configuration differs" in output
+    # Unlike a standalone canonical result, a detailed evaluation must replay.
+    assert compare(tmp_path, first, {"benchmark_result": second, "scores": {}}) != 0
