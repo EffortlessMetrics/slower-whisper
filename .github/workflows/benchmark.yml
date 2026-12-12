@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: ${{ !inputs.gate_mode && !inputs.save_baseline }}
     outputs:
-      measurement: ${{ steps.measure.outcome }}
+      measurement: ${{ steps.measure.outcome == 'success' && steps.verify.outcome || steps.measure.outcome }}
     env:
       SLOWER_WHISPER_MODEL: base
       SLOWER_WHISPER_DEVICE: cpu
@@ -96,6 +96,25 @@ jobs:
           name: ${{ inputs.gate_mode && 'benchmark-gate-results' || 'benchmark-results' }}
           path: benchmark-results/
           retention-days: ${{ inputs.gate_mode && 90 || 30 }}
+
+      - name: Download this run's benchmark report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ inputs.gate_mode && 'benchmark-gate-results' || 'benchmark-results' }}
+          path: downloaded-report
+
+      - name: Check every file and reproduce the downloaded comparisons
+        id: verify
+        env:
+          TRACK: ${{ inputs.track }}
+          GATE: ${{ inputs.gate_mode }}
+          EXPORT: ${{ inputs.save_baseline }}
+        run: |
+          diff -qr benchmark-results downloaded-report
+          args=(downloaded-report --track "$TRACK")
+          if [[ "$GATE" == true ]]; then args+=(--gate); fi
+          if [[ "$EXPORT" == true ]]; then args+=(--candidates); fi
+          uv run --locked --extra dev python -m scripts.verify_benchmark_report "${args[@]}"
 
       - name: Find existing benchmark comment
         id: find-comment

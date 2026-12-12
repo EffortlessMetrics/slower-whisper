@@ -147,3 +147,44 @@ def test_invalid_invocations_do_not_evaluate(selection, args):
     with pytest.raises(SystemExit, match="2"):
         ci.main(args)
     assert asr.calls == stream.calls == 0
+
+
+@pytest.mark.parametrize("defect", ["comparison", "summary", "dataset", "gate", "missing"])
+def test_read_back_report_reproduces_the_decision_without_repeating_inference(selection, defect):
+    from scripts.verify_benchmark_report import verify_report
+
+    out, asr, stream = selection
+    save_baseline(create_baseline_from_result(asr.run()))
+    assert ci.main(["--gate"]) == 0
+    verify_report(out, "all", gate=True)
+    if defect == "comparison":
+        comparison = document(out, "asr-comparison.json")
+        comparison["results"][0]["threshold"] = 0.99
+        (out / "asr-comparison.json").write_text(json.dumps(comparison))
+    elif defect == "summary":
+        summary = out / "SUMMARY.md"
+        summary.write_text(summary.read_text().replace("Gate passed", "Gate failed"))
+    elif defect == "dataset":
+        raw = document(out, "streaming-results.json")
+        raw["receipt"]["dataset_digest"] = "a" * 64
+        (out / "streaming-results.json").write_text(json.dumps(raw))
+    elif defect == "gate":
+        asr.wer = 20
+        assert ci.main(["--track", "asr", "--gate"]) == 1
+    else:
+        (out / "streaming-results.json").unlink()
+    with pytest.raises((ValueError, FileNotFoundError)):
+        verify_report(out, "all", gate=True)
+    assert (asr.calls, stream.calls) == (3 if defect == "gate" else 2, 1)
+
+
+def test_read_back_candidate_must_match_retained_run(selection):
+    from scripts.verify_benchmark_report import verify_report
+
+    out, asr, _ = selection
+    assert ci.main(["--track", "asr", "--export"]) == 0
+    verify_report(out, "asr", candidates=True)
+    other = create_baseline_from_result(asr.run())
+    (out / "baselines/asr/smoke.json").write_text(json.dumps(other.to_dict()))
+    with pytest.raises(ValueError, match="candidate did not come from this run"):
+        verify_report(out, "asr", candidates=True)

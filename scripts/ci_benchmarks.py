@@ -64,7 +64,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
-def _comparison(result: BenchmarkResult, gate: bool) -> BaselineComparison | None:
+def comparison_for(result: BenchmarkResult, gate: bool) -> BaselineComparison | None:
     baseline = load_baseline(result.track, result.dataset)
     if baseline is None:
         return None
@@ -80,7 +80,7 @@ def _comparison(result: BenchmarkResult, gate: bool) -> BaselineComparison | Non
     )
 
 
-def _summary(
+def summary_lines(
     result: BenchmarkResult, comparison: BaselineComparison | None, gate: bool
 ) -> list[str]:
     receipt = result.receipt
@@ -162,10 +162,10 @@ def main(argv: list[str] | None = None) -> int:
             runner = get_benchmark_runner(track, dataset, split)
             result = runner.run(limit=args.limit, verbose=args.verbose)
             result.write(output / f"{track}-results.json")
-            comparison = _comparison(result, gate)
+            comparison = comparison_for(result, gate)
             if comparison is not None:
                 write_document(output / f"{track}-comparison.json", comparison.to_dict())
-            summary.extend(_summary(result, comparison, gate))
+            summary.extend(summary_lines(result, comparison, gate))
             if gate and (not comparison or not comparison.overall_passed):
                 failed = True
             if not args.gate and (not result.samples_evaluated or result.samples_failed):
