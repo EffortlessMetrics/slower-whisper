@@ -708,6 +708,10 @@ jobs:
   benchmark-gate:
     name: Benchmark (gate mode)
     runs-on: ubuntu-latest
+    env:
+      SLOWER_WHISPER_MODEL: base
+      SLOWER_WHISPER_DEVICE: cpu
+      SLOWER_WHISPER_COMPUTE_TYPE: int8
     # Only run on schedule, main branch push, or manual trigger with gate enabled
     if: |
       github.event_name == 'schedule' ||

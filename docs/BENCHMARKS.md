@@ -91,6 +91,14 @@ for metric in result.metrics:
 
 ## Baselines
 
+The checked-in ASR smoke reference uses `base` on CPU with `int8` compute. To reproduce the CI gate from a checkout, leave `SLOWER_WHISPER_BASELINES` unset and run the full three-clip selection.
+
+```bash
+SLOWER_WHISPER_MODEL=base SLOWER_WHISPER_DEVICE=cpu SLOWER_WHISPER_COMPUTE_TYPE=int8 \
+  uv run --locked slower-whisper benchmark run --track asr --dataset smoke \
+  --gate --threshold wer=0.10 --threshold cer=0.05
+```
+
 Use a separate directory for experiments. A baseline path is shared by all configurations for a track and dataset. Saving another run for that pair replaces the previous baseline in the selected directory.
 
 ```bash

@@ -4,6 +4,8 @@ The CLI reads `<track>/<dataset>.json` in this directory by default. Use `SLOWER
 
 ## Choose a reference
 
+The ASR smoke gate uses the full three-clip synthetic fixture with the `base` model, CPU and `int8`. Its 10 percent WER and 5 percent CER thresholds are relative to the retained values. See [how to reproduce the gate](../../docs/BENCHMARKS.md#baselines).
+
 1. Verify the input licence, sample selection, split and scoring method. Use a representative retained dataset for any quality claim.
 2. Run the candidate with `benchmark run --output PATH` and inspect the measurement coverage, failures and runtime. A synthetic recording can support a check on that fixture only. Simulated turns cannot support a quality baseline.
 3. Run again on the intended execution environment. Choose thresholds from observed repeatability and the metric's direction. Keep the distribution, device, data and procedure documented with the review.

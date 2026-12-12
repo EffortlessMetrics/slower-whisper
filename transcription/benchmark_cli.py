@@ -9,8 +9,8 @@ the existing benchmark infrastructure in transcription/benchmarks.py and
 benchmarks/*.py.
 
 Example usage:
-    slower-whisper benchmark --track asr --dataset librispeech --output report.json
-    slower-whisper benchmark --track diarization --dataset ami --split test
+    slower-whisper benchmark run --track asr --dataset librispeech --output report.json
+    slower-whisper benchmark run --track diarization --dataset ami --split test
     slower-whisper benchmark list  # List available datasets
 """
 
@@ -36,45 +36,18 @@ if TYPE_CHECKING:
     from .models import Transcript
 
 from .benchmark.baselines import (
-    BASELINE_SCHEMA_VERSION as BASELINE_SCHEMA_VERSION,
+    BASELINE_SCHEMA_VERSION,
+    DEFAULT_REGRESSION_THRESHOLD,
+    BaselineComparison,
+    BaselineFile,
+    BaselineMetric,
+    BaselineReceipt,
+    ComparisonResult,
+    compare_with_baseline,
+    create_baseline_from_result,
 )
-from .benchmark.baselines import (
-    DEFAULT_REGRESSION_THRESHOLD as DEFAULT_REGRESSION_THRESHOLD,
-)
-from .benchmark.baselines import (
-    BaselineComparison as BaselineComparison,
-)
-from .benchmark.baselines import (
-    BaselineFile as BaselineFile,
-)
-from .benchmark.baselines import (
-    BaselineMetric as BaselineMetric,
-)
-from .benchmark.baselines import (
-    BaselineReceipt as BaselineReceipt,
-)
-from .benchmark.baselines import (
-    ComparisonResult as ComparisonResult,
-)
-from .benchmark.baselines import (
-    compare_with_baseline as compare_with_baseline,
-)
-from .benchmark.baselines import (
-    create_baseline_from_result as create_baseline_from_result,
-)
-from .benchmark.results import (
-    BenchmarkMetric as BenchmarkMetric,
-)
-from .benchmark.results import (
-    BenchmarkReceipt as BenchmarkReceipt,
-)
-from .benchmark.results import (
-    BenchmarkResult as BenchmarkResult,
-)
-from .benchmark.results import (
-    write_document,
-)
-from .benchmark.runner import BenchmarkRunner as BenchmarkRunner
+from .benchmark.results import BenchmarkMetric, BenchmarkReceipt, BenchmarkResult, write_document
+from .benchmark.runner import BenchmarkRunner
 from .benchmark.semantic_metrics import (
     compute_action_metrics,
     compute_risk_metrics,
@@ -96,6 +69,42 @@ from .benchmarks import (
     list_available_benchmarks,
 )
 from .semantic import KeywordSemanticAnnotator
+
+__all__ = [
+    "ASRBenchmarkRunner",
+    "BASELINE_SCHEMA_VERSION",
+    "BENCHMARK_TRACKS",
+    "BaselineComparison",
+    "BaselineFile",
+    "BaselineMetric",
+    "BaselineReceipt",
+    "BenchmarkMetric",
+    "BenchmarkReceipt",
+    "BenchmarkResult",
+    "BenchmarkRunner",
+    "ComparisonResult",
+    "DEFAULT_REGRESSION_THRESHOLD",
+    "DiarizationBenchmarkRunner",
+    "EmotionBenchmarkRunner",
+    "SemanticBenchmarkRunner",
+    "StreamingBenchmarkRunner",
+    "TrackConfig",
+    "build_benchmark_parser",
+    "compare_with_baseline",
+    "create_baseline_from_result",
+    "get_baseline_path",
+    "get_baselines_dir",
+    "get_benchmark_runner",
+    "handle_baseline_compare",
+    "handle_baseline_list",
+    "handle_baseline_save",
+    "handle_benchmark_command",
+    "handle_benchmark_list",
+    "handle_benchmark_run",
+    "handle_benchmark_status",
+    "load_baseline",
+    "save_baseline",
+]
 
 logger = logging.getLogger(__name__)
 
