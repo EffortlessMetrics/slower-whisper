@@ -25,12 +25,19 @@ import hmac
 import json
 import logging
 import time
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
+
+from .._file_io import atomic_text
+
+_T = TypeVar("_T")
 
 if TYPE_CHECKING:
+    import httpx
+
     from .events import IntegrationEvent
 
 logger = logging.getLogger(__name__)
@@ -158,6 +165,7 @@ class WebhookConfig:
         hmac_secret: Secret for HMAC signature (optional).
         hmac_header: Header name for HMAC signature.
         dead_letter_path: Path to store failed deliveries (optional).
+        max_concurrency: Maximum simultaneous HTTP requests for this sink.
     """
 
     url: str
@@ -168,6 +176,13 @@ class WebhookConfig:
     hmac_secret: str | None = None
     hmac_header: str = "X-Webhook-Signature"
     dead_letter_path: Path | None = None
+    max_concurrency: int = 16
+
+    def __post_init__(self) -> None:
+        if type(self.max_concurrency) is not int or self.max_concurrency < 1:
+            raise ValueError("max_concurrency must be a positive integer")
+        if self.retry.max_retries < 0:
+            raise ValueError("max_retries must be non-negative")
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WebhookConfig:
@@ -191,6 +206,7 @@ class WebhookConfig:
                 retry_on_status=tuple(retry_data.get("retry_on_status", [429, 500, 502, 503, 504])),
             ),
             timeout=data.get("timeout", 30.0),
+            max_concurrency=data.get("max_concurrency", 16),
             hmac_secret=data.get("hmac_secret"),
             hmac_header=data.get("hmac_header", "X-Webhook-Signature"),
             dead_letter_path=Path(data["dead_letter_path"])
@@ -252,65 +268,50 @@ class WebhookSink:
         self.config = config
         self._http_client = http_client
         self._dead_letter_queue: list[DeadLetterEntry] = []
-        self._pending_tasks: list[asyncio.Task[Any]] = []
+        self._pending_tasks: set[asyncio.Task[Any]] = set()
+        self._requests = asyncio.Semaphore(config.max_concurrency)
+        self._retry_lock = asyncio.Lock()
+        self._close_task: asyncio.Task[None] | None = None
+        self._default_client: httpx.AsyncClient | None = None
         self._closed = False
 
         # Load existing dead letter entries if path exists
         if config.dead_letter_path and config.dead_letter_path.exists():
             self._load_dead_letter_queue()
 
-    def _get_http_client(self) -> HttpClientProtocol:
-        """Get or create HTTP client."""
+    async def _post(self, payload: str, headers: dict[str, str]) -> HttpResponse:
+        """Send exactly the bytes covered by the signature, including on retries."""
         if self._http_client is not None:
-            return self._http_client
+            # Injected transports retain their public json= protocol.
+            return await self._http_client.post(
+                self.config.url,
+                json=json.loads(payload),
+                headers=headers,
+                timeout=self.config.timeout,
+            )
+        assert self._default_client is not None
+        response = await self._default_client.post(
+            self.config.url,
+            content=payload.encode("utf-8"),
+            headers=headers,
+            timeout=self.config.timeout,
+        )
+        return HttpResponse(response.status_code, response.text, dict(response.headers))
 
-        # Lazy import to avoid requiring httpx for non-webhook usage
-        try:
-            import httpx
-        except ImportError as e:
-            raise ImportError(
-                "httpx is required for webhook sink. Install with: pip install httpx"
-            ) from e
+    def _submit(self, delivery: Coroutine[Any, Any, _T]) -> asyncio.Task[_T]:
+        """Admission and registration are synchronous on the owning event loop."""
+        if self._closed:
+            delivery.close()
+            raise RuntimeError("WebhookSink is closed")
+        task = asyncio.create_task(delivery)
+        self._pending_tasks.add(task)
+        task.add_done_callback(self._finished)
+        return task
 
-        # Create an adapter that wraps httpx.AsyncClient
-        class HttpxAdapter:
-            def __init__(self) -> None:
-                self._client: httpx.AsyncClient | None = None
-
-            async def _ensure_client(self) -> httpx.AsyncClient:
-                if self._client is None:
-                    self._client = httpx.AsyncClient()
-                return self._client
-
-            async def post(
-                self,
-                url: str,
-                *,
-                json: Any,
-                headers: dict[str, str],
-                timeout: float,
-            ) -> HttpResponse:
-                client = await self._ensure_client()
-                response = await client.post(
-                    url,
-                    json=json,
-                    headers=headers,
-                    timeout=timeout,
-                )
-                return HttpResponse(
-                    status_code=response.status_code,
-                    text=response.text,
-                    headers=dict(response.headers),
-                )
-
-            async def close(self) -> None:
-                if self._client:
-                    await self._client.aclose()
-                    self._client = None
-
-        adapter: HttpClientProtocol = HttpxAdapter()  # HttpxAdapter implements the protocol
-        self._http_client = adapter
-        return self._http_client
+    def _finished(self, task: asyncio.Task[Any]) -> None:
+        self._pending_tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("Webhook delivery task failed (%s)", type(task.exception()).__name__)
 
     def _compute_signature(self, payload: str) -> str:
         """Compute HMAC-SHA256 signature for payload."""
@@ -353,17 +354,8 @@ class WebhookSink:
         Returns:
             True if event was sent successfully (only meaningful when blocking=True).
         """
-        if self._closed:
-            raise RuntimeError("WebhookSink is closed")
-
-        if blocking:
-            return await self._send_with_retry(event)
-        else:
-            task = asyncio.create_task(self._send_with_retry(event))
-            self._pending_tasks.append(task)
-            # Clean up completed tasks
-            self._pending_tasks = [t for t in self._pending_tasks if not t.done()]
-            return True
+        task = self._submit(self._send_with_retry(event))
+        return await task if blocking else True
 
     async def send_batch(
         self,
@@ -384,19 +376,24 @@ class WebhookSink:
         Raises:
             RuntimeError: If the sink is closed, including for an empty batch.
         """
-        if self._closed:
-            raise RuntimeError("WebhookSink is closed")
+        task = self._submit(self._deliver_batch(list(events)))
+        return await task if blocking else [True] * len(events)
 
-        if blocking:
-            results = await asyncio.gather(
-                *[self._send_with_retry(e) for e in events],
-                return_exceptions=True,
-            )
-            return [r is True for r in results]
-        else:
-            for event in events:
-                await self.send_event(event, blocking=False)
-            return [True] * len(events)
+    async def _deliver_batch(self, events: list[IntegrationEvent]) -> list[bool]:
+        """Keep task count bounded, preserving one ordered result per input."""
+        remaining = iter(enumerate(events))
+        results = [False] * len(events)
+
+        async def worker() -> None:
+            for index, event in remaining:
+                try:
+                    results[index] = await self._send_with_retry(event)
+                except Exception as exc:
+                    logger.error("Webhook batch item %d failed (%s)", index, type(exc).__name__)
+
+        count = min(self.config.max_concurrency, len(events))
+        await asyncio.gather(*(worker() for _ in range(count)))
+        return results
 
     async def send_transcript(
         self,
@@ -442,21 +439,25 @@ class WebhookSink:
         event = create_outcome_event(outcomes, source)
         return await self.send_event(event, blocking=blocking)
 
-    async def _send_with_retry(self, event: IntegrationEvent) -> bool:
+    async def _send_with_retry(self, event: IntegrationEvent, *, persist: bool = True) -> bool:
         """Send event with retry logic."""
-        payload = json.dumps(event.to_dict())
+        if self._http_client is None and self._default_client is None:
+            try:
+                import httpx
+            except ImportError as exc:
+                raise ImportError(
+                    "Webhook delivery requires httpx. Install with pip install httpx."
+                ) from exc
+            self._default_client = httpx.AsyncClient()
+        payload = json.dumps(event.to_dict(), ensure_ascii=False, separators=(",", ":"))
         headers = self._build_headers(payload)
-        client = self._get_http_client()
 
         last_error = ""
+        attempt = 0
         for attempt in range(self.config.retry.max_retries + 1):
             try:
-                response = await client.post(
-                    self.config.url,
-                    json=event.to_dict(),
-                    headers=headers,
-                    timeout=self.config.timeout,
-                )
+                async with self._requests:
+                    response = await self._post(payload, headers)
 
                 if response.status_code < 300:
                     logger.debug(
@@ -502,24 +503,25 @@ class WebhookSink:
         # All retries exhausted, add to dead letter queue
         logger.error(
             "Webhook delivery failed after %d attempts: event_id=%s, error=%s",
-            self.config.retry.max_retries + 1,
+            attempt + 1,
             event.event_id,
             last_error,
         )
-        self._add_to_dead_letter_queue(event, last_error)
+        self._add_to_dead_letter_queue(event, last_error, attempt + 1)
+        if persist:
+            self._save_dead_letter_queue()
         return False
 
-    def _add_to_dead_letter_queue(self, event: IntegrationEvent, error: str) -> None:
+    def _add_to_dead_letter_queue(self, event: IntegrationEvent, error: str, attempts: int) -> None:
         """Add failed event to dead letter queue."""
         entry = DeadLetterEntry(
             event=event.to_dict(),
             error=error,
-            attempts=self.config.retry.max_retries + 1,
+            attempts=attempts,
             last_attempt=time.time(),
             url=self.config.url,
         )
         self._dead_letter_queue.append(entry)
-        self._save_dead_letter_queue()
 
     def _save_dead_letter_queue(self) -> None:
         """Save dead letter queue to disk."""
@@ -529,7 +531,8 @@ class WebhookSink:
         try:
             self.config.dead_letter_path.parent.mkdir(parents=True, exist_ok=True)
             data = [e.to_dict() for e in self._dead_letter_queue]
-            self.config.dead_letter_path.write_text(json.dumps(data, indent=2))
+            with atomic_text(self.config.dead_letter_path) as stream:
+                json.dump(data, stream, indent=2)
         except Exception as e:
             logger.warning("Failed to save dead letter queue: %s", e)
 
@@ -563,39 +566,47 @@ class WebhookSink:
         Returns:
             Tuple of (successful_count, failed_count).
         """
+        return await self._submit(self._retry_entries())
+
+    async def _retry_entries(self) -> tuple[int, int]:
         from .events import IntegrationEvent
 
-        entries = list(self._dead_letter_queue)
-        self._dead_letter_queue.clear()
-
-        successful = 0
-        failed = 0
-
-        for entry in entries:
-            event = IntegrationEvent.from_dict(entry.event)
-            if await self._send_with_retry(event):
-                successful += 1
-            else:
-                failed += 1
-
-        self._save_dead_letter_queue()
-        return successful, failed
+        async with self._retry_lock:
+            entries = list(self._dead_letter_queue)
+            successful = 0
+            retired: set[int] = set()
+            try:
+                for entry in entries:
+                    event = IntegrationEvent.from_dict(entry.event)
+                    delivered = await self._send_with_retry(event, persist=False)
+                    # Only retire an entry after delivery or queuing its replacement.
+                    retired.add(id(entry))
+                    successful += delivered
+            finally:
+                # Keep concurrent failures and any entries interrupted by cancellation.
+                self._dead_letter_queue = [
+                    item for item in self._dead_letter_queue if id(item) not in retired
+                ]
+                self._save_dead_letter_queue()
+            return successful, len(entries) - successful
 
     async def close(self) -> None:
-        """Close the sink and wait for pending deliveries."""
-        self._closed = True
+        """Stop admission and join accepted work, even if one close waiter cancels."""
+        if self._close_task is None:
+            self._closed = True
+            self._close_task = asyncio.create_task(self._drain())
+        await asyncio.shield(self._close_task)
 
-        # Wait for pending tasks
+    async def _drain(self) -> None:
         if self._pending_tasks:
             await asyncio.gather(*self._pending_tasks, return_exceptions=True)
-            self._pending_tasks.clear()
-
-        # Close HTTP client if we created it
-        if self._http_client is not None and hasattr(self._http_client, "close"):
-            await self._http_client.close()
-
-        # Save any remaining dead letter entries
-        self._save_dead_letter_queue()
+        try:
+            if self._default_client is not None:
+                await self._default_client.aclose()
+            if self._http_client is not None and hasattr(self._http_client, "close"):
+                await self._http_client.close()
+        finally:
+            self._save_dead_letter_queue()
 
 
 def verify_webhook_signature(

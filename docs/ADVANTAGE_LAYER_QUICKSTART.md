@@ -206,10 +206,16 @@ slower-whisper webhook retry \
   --dead-letter-path dead_letters.json
 ```
 
-When using `WebhookSink` from Python, `await sink.close()` drains pending background
-deliveries before closing the HTTP client. Subsequent `send_event()` and `send_batch()`
-calls raise `RuntimeError`, including empty batches in either blocking mode. Create a
-new sink to send more events after shutdown.
+The default Python webhook transport requires `httpx`. Verify the HMAC over the raw
+request body before decoding JSON. `WebhookConfig(max_concurrency=16, url=...)`
+limits the sink to 16 simultaneous HTTP requests by default. Batch results follow
+input order, even when requests finish out of order.
+
+`await sink.close()` waits for accepted deliveries and retries before closing
+the client. Concurrent close calls share that operation. Once shutdown begins,
+`send_event()`, `send_batch()` and `retry_dead_letters()` raise `RuntimeError`,
+including empty batches. A new sink can resume from the same dead-letter file.
+Treat that file as sensitive because it contains failed payloads.
 
 ---
 

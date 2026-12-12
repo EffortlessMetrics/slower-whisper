@@ -124,7 +124,7 @@ def test_existing_transcript_survives_failed_replacement(tmp_path, monkeypatch, 
         assert Path(source).stat().st_size > 0
         raise OSError("write error")
 
-    monkeypatch.setattr(writers.os, "replace", fail_replace)
+    monkeypatch.setattr("transcription._file_io.os.replace", fail_replace)
     from transcription.models import Segment
 
     transcript = Transcript("input.wav", "en", [Segment(0, 0, 1, "content")])

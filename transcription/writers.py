@@ -19,14 +19,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from typing import IO, TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any
 
+from ._file_io import atomic_text
 from .generation_receipt import ensure_generation_receipt
 from .models import SCHEMA_VERSION, Chunk, Segment, Transcript, Word
 
@@ -62,22 +59,6 @@ def _to_dict(obj: object) -> dict[str, Any] | object:
     if is_dataclass(obj):
         return dict(asdict(obj))  # type: ignore[arg-type]
     return obj
-
-
-@contextmanager
-def _atomic_text(destination: Path) -> Iterator[IO[str]]:
-    """Keep the last complete file visible until the replacement is closed."""
-    stream = NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=destination.parent, prefix=".transcript-", delete=False
-    )
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            yield stream
-        os.replace(temporary, destination)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
 
 
 def write_json(transcript: Transcript, out_path: Path) -> None:
@@ -145,7 +126,7 @@ def write_json(transcript: Transcript, out_path: Path) -> None:
     if getattr(transcript, "chunks", None) is not None:
         data["chunks"] = [_to_dict(c) for c in transcript.chunks or []]
 
-    with _atomic_text(out_path) as stream:
+    with atomic_text(out_path) as stream:
         json.dump(data, stream, ensure_ascii=False, indent=2)
 
 
@@ -229,7 +210,7 @@ def write_txt(transcript: Transcript, out_path: Path) -> None:
     """
     Write a human-readable, timestamped text transcript.
     """
-    with _atomic_text(out_path) as f:
+    with atomic_text(out_path) as f:
         f.write(f"# File: {transcript.file_name}\n")
         f.write(f"# Language: {transcript.language}\n\n")
         for s in transcript.segments:
@@ -259,7 +240,7 @@ def write_srt(transcript: Transcript, out_path: Path) -> None:
     Segment boundaries are rounded to the nearest millisecond before splitting
     clock fields, so rounding carries across second, minute, and hour boundaries.
     """
-    with _atomic_text(out_path) as f:
+    with atomic_text(out_path) as f:
         for idx, s in enumerate(transcript.segments, start=1):
             f.write(f"{idx}\n")
             f.write(f"{_fmt_srt_ts(s.start)} --> {_fmt_srt_ts(s.end)}\n")
