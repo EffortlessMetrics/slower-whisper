@@ -291,6 +291,14 @@
           "type": "string",
           "description": "Selection file name (for selection_file method)"
         },
+        "audio_sha256": {
+          "type": "object",
+          "description": "Optional full set of staged audio digests keyed by selection ID",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
         "notes": {
           "type": "string",
           "description": "Additional notes about sample source"

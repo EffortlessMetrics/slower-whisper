@@ -29,9 +29,9 @@
     "notes": "Mono audio extracted from original recordings. 16kHz standard for emotion recognition."
   },
   "annotation_format": {
-    "type": "json",
+    "type": "txt",
     "source": "manual",
-    "notes": "Multiple annotator labels with majority voting. Categories: angry, happy, sad, neutral, frustrated, excited, fearful, surprised, disgusted, other."
+    "notes": "Read consensus rows in EmoEvaluation by exact clip ID. Explicit xxx (no consensus) rows are excluded."
   },
   "emotion_categories": [
     {"id": "ang", "label": "angry", "description": "Anger emotion"},

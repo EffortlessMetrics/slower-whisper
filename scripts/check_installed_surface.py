@@ -117,13 +117,18 @@ def exercise(
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
                 "test_benchmark_receipts.py",
+                "test_benchmark_inventory.py",
             ]
+            # The catalog remains a user-staged input, separate from both distributions.
+            fixtures = work / "benchmarks"
+            for directory in ("datasets", "data/asr/audio", "data/diarization"):
+                shutil.copytree(ROOT / "benchmarks" / directory, fixtures / directory)
+            shutil.copy(ROOT / "benchmarks/manifest_schema.json", fixtures)
+            env["SLOWER_WHISPER_BENCHMARK_FIXTURES"] = str(fixtures)
+            env["SLOWER_WHISPER_BENCHMARKS"] = str(work / "external-corpora")
             options = ["-W", "error"]
             if real:
                 tests.append("test_smoke_compat.py")
-                audio = Path("benchmarks/data/asr/audio/call_center_narrowband.wav")
-                (work / audio.parent).mkdir(parents=True)
-                shutil.copy(ROOT / audio, work / audio)
         elif profile == "api":
             install("pytest-asyncio")
             env["SLOWER_WHISPER_INSTALLED_CLI_PARITY"] = "1"
@@ -193,13 +198,7 @@ def exercise(
             # The fixture is staged like a user's external dataset. Neither artifact
             # ships the source checkout, its benchmarks package or model weights.
             install("jiwer")
-            fixtures = work / "benchmarks"
-            for directory in ("datasets/asr/smoke", "data/asr/audio"):
-                shutil.copytree(
-                    ROOT / "benchmarks" / directory, fixtures / directory, dirs_exist_ok=True
-                )
             env.update(
-                SLOWER_WHISPER_BENCHMARK_FIXTURES=str(fixtures),
                 SLOWER_WHISPER_MODEL="tiny",
                 SLOWER_WHISPER_DEVICE="cpu",
                 SLOWER_WHISPER_COMPUTE_TYPE="int8",

@@ -201,6 +201,9 @@ def iter_iemocap_clips(
             if dialog_id != last_dialog:
                 labels = dialogue_labels(eval_dir / f"{dialog_id}.txt")
                 last_dialog = dialog_id
+            if labels.get(clip_id) == "xxx":
+                # An explicit lack of annotator consensus is not a class.
+                continue
             yield EvalSample(
                 dataset="iemocap",
                 id=clip_id,
@@ -550,6 +553,10 @@ def _iter_commonvoice_from_selection(
             if not validate_only and not audio_path.is_file():
                 raise FileNotFoundError(f"Missing Common Voice audio for {clip_id}")
 
+            hashes = manifest.get("sample_source", {}).get("audio_sha256")
+            if hashes is not None and audio_path.is_file():
+                from .benchmark.manifests import verified_file
+                verified_file(audio_path, hashes.get(clip_id))
             duration_s = None
             if duration_str := row.get("duration_s", "").strip():
                 try:

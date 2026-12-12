@@ -175,7 +175,6 @@ def print_callhome_info():
     print("  - Complements AMI's meeting recordings")
     print()
     print("  License: LDC User Agreement")
-    print("  Cost: $0 for LDC members, ~$250 for non-members")
     print("  URL: https://catalog.ldc.upenn.edu/LDC97S42")
     print()
     print("  If your institution has LDC membership, contact your library")

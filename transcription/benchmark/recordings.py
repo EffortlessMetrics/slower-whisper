@@ -125,6 +125,6 @@ def dialogue_labels(path: Path) -> dict[str, str]:
             clip, code = parts[1].strip(), parts[2].strip()
             if clip in labels:
                 raise ValueError(f"Ambiguous reference for {clip}")
-            if code and code != "xxx":
+            if code:
                 labels[clip] = _EMOTION_LABELS.get(code, code)
     return labels

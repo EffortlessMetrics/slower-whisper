@@ -195,3 +195,67 @@ def test_missing_common_voice_audio_is_previewable_and_cannot_be_scored(staging,
     assert len(get_benchmark_runner("asr", dataset).get_samples(2)) == 2
     info = fetch_datasets.find_dataset(dataset)
     assert info and not fetch_datasets.verify_dataset(info)[0]
+
+
+def test_common_voice_offline_verification_is_read_only_and_hashes_are_portable(
+    staging, tmp_path, monkeypatch
+):
+    import subprocess
+    import sys
+
+    root = tmp_path / "external-fixtures"
+    dataset = "commonvoice_en_smoke"
+    relative = Path("datasets/asr") / dataset
+    source = benchmark_fixtures()
+    shutil.copytree(source / relative, root / relative)
+    shutil.copy2(source / "manifest_schema.json", root)
+    monkeypatch.setenv("SLOWER_WHISPER_BENCHMARK_FIXTURES", str(root))
+    manifest = root / relative / "manifest.json"
+    selection = manifest.parent / "custom.csv"
+    original = json.loads(manifest.read_text())
+    original["sample_source"]["file"] = selection.name
+    original["meta"]["sample_count"] = 2
+    write(manifest, json.dumps(original))
+    write(selection, "clip_id,expected_transcript\nlocal_one,first\nlocal_two,second\n")
+    script = source / "scripts/stage_commonvoice.py"
+
+    def check(*args):
+        return subprocess.run(
+            [sys.executable, "-S", str(script), *args], capture_output=True, text=True, cwd=tmp_path
+        )
+
+    missing = check("--verify")
+    assert missing.returncode == 1 and "missing_or_empty_file" in missing.stdout
+    assert not staging.exists()
+    assert "placeholders" in check().stderr
+    audio(staging / dataset / "local_one.wav")
+    assert check("--verify", "--update-manifest").returncode == 1
+    assert json.loads(manifest.read_text()) == original
+    audio(staging / dataset / "local_two.wav")
+    assert check("--verify", "--update-manifest").returncode == 0
+    retained = manifest.read_text()
+    assert str(tmp_path) not in retained
+    assert len(json.loads(retained)["sample_source"]["audio_sha256"]) == 2
+    assert preview("asr", dataset) == 0
+    assert [s.id for s in get_benchmark_runner("asr", dataset).get_samples()] == [
+        "local_one",
+        "local_two",
+    ]
+    (staging / dataset / "local_two.wav").write_bytes(b"changed")
+    assert check("--verify").returncode == 1
+    assert preview("asr", dataset) == 1
+    assert manifest.read_text() == retained
+
+
+def test_iemocap_no_consensus_excluded_but_missing_reference_invalid(staging):
+    root = staging / "iemocap/Session1"
+    dialogue_id = "Ses01F_impro01"
+    for name in ("F000", "F001"):
+        audio(root / f"sentences/wav/{dialogue_id}/{dialogue_id}_{name}.wav")
+    labels = root / f"dialog/EmoEvaluation/{dialogue_id}.txt"
+    write(labels, f"[0 - 1]\t{dialogue_id}_F000\txxx\t[]\n[1 - 2]\t{dialogue_id}_F001\thap\t[]\n")
+    runner = get_benchmark_runner("emotion", "iemocap")
+    assert [s.id for s in runner.get_samples(1)] == [dialogue_id + "_F001"]
+    write(labels, f"[1 - 2]\t{dialogue_id}_F001\thap\t[]\n")
+    with pytest.raises(ValueError, match="Missing emotion"):
+        runner.get_samples(1)
