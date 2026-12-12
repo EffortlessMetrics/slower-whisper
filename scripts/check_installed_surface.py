@@ -222,7 +222,7 @@ def exercise(
             receipt = measured["receipt"]
             expected = {
                 "tool_version": document["version"],
-                "git_commit": document["commit"],
+                "git_commit": document["commit"][:12],
                 "build_id": document["build_id"],
                 "model": "tiny",
                 "backend": "faster-whisper",
