@@ -9,7 +9,6 @@ be emitted as JSON and Markdown for quick sharing.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -27,6 +26,11 @@ except ModuleNotFoundError:
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     from transcription.diarization import Diarizer, SpeakerTurn
+
+from transcription.benchmark.diagnostics import DiagnosticInputs, metric, write_markdown
+from transcription.benchmark.recordings import diarization_runtime, read_rttm
+from transcription.benchmark.results import BenchmarkResult, write_document
+from transcription.benchmark.timing import duration_seconds
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -74,7 +78,8 @@ class SampleResult:
 
 def _maybe_float(value: Any) -> float | None:
     try:
-        return float(value)
+        number = float(value)
+        return number if math.isfinite(number) else None
     except Exception:
         return None
 
@@ -118,38 +123,15 @@ def read_manifest(manifest_path: Path) -> list[DiarizationSample]:
     return samples
 
 
-def load_rttm_turns(path: Path) -> list[SpeakerTurn]:
-    """Load reference speaker turns from RTTM file."""
-    if not path.exists():
-        raise FileNotFoundError(f"Reference RTTM not found: {path}")
-
-    turns: list[SpeakerTurn] = []
-    with path.open(encoding="utf-8") as f:
-        for lineno, line in enumerate(f, start=1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            parts = stripped.split()
-            if len(parts) < 8 or parts[0].upper() != "SPEAKER":
-                raise ValueError(f"Invalid RTTM line {lineno} in {path}: {line.strip()}")
-            start = float(parts[3])
-            duration = float(parts[4])
-            speaker_id = parts[7]
-            turns.append(
-                SpeakerTurn(
-                    start=start,
-                    end=start + duration,
-                    speaker_id=speaker_id,
-                    confidence=None,
-                )
-            )
-    return turns
+def load_rttm_turns(path: Path, recording: str | None = None) -> list[SpeakerTurn]:
+    """Validate recording identity and every turn before scoring."""
+    return [SpeakerTurn(**row) for row in read_rttm(path, recording or path.stem)]
 
 
 def _turns_to_annotation(turns: Iterable[SpeakerTurn]):
     """Convert turns into pyannote Annotation; returns None when dependency is missing."""
     try:
-        from pyannote.core import Annotation, Segment  # type: ignore
+        from pyannote.core import Annotation, Segment
     except Exception:
         return None
 
@@ -167,10 +149,12 @@ def _component(values: dict[str, Any], *names: str) -> float | None:
     return None
 
 
-def compute_der(reference: list[SpeakerTurn], hypothesis: list[SpeakerTurn]) -> DerMetrics:
+def compute_der(
+    reference: list[SpeakerTurn], hypothesis: list[SpeakerTurn], duration: float | None = None
+) -> DerMetrics:
     """Compute DER using pyannote when available; otherwise return a stub result."""
     try:
-        from pyannote.metrics.diarization import DiarizationErrorRate  # type: ignore
+        from pyannote.metrics.diarization import DiarizationErrorRate
     except Exception as exc:
         return DerMetrics(value=None, detail=f"pyannote.metrics not available ({exc})")
 
@@ -179,16 +163,21 @@ def compute_der(reference: list[SpeakerTurn], hypothesis: list[SpeakerTurn]) -> 
     if ref_ann is None or hyp_ann is None:
         return DerMetrics(value=None, detail="pyannote.core dependency is missing")
 
+    region = {}
+    if duration is not None:
+        from pyannote.core import Segment, Timeline
+
+        region["uem"] = Timeline([Segment(0, duration)])
     metric = DiarizationErrorRate()
     try:
-        der_output = metric(ref_ann, hyp_ann, detailed=True)
+        der_output = metric(ref_ann, hyp_ann, detailed=True, **region)
     except TypeError:
         # Older pyannote versions may not support detailed=True
         try:
-            der_value = float(metric(ref_ann, hyp_ann))
+            legacy_der = float(metric(ref_ann, hyp_ann, **region))
         except Exception as exc:  # noqa: BLE001
             return DerMetrics(value=None, detail=f"DER computation failed ({exc})")
-        return DerMetrics(value=der_value)
+        return DerMetrics(value=_maybe_float(legacy_der))
     except Exception as exc:  # noqa: BLE001
         return DerMetrics(value=None, detail=f"DER computation failed ({exc})")
 
@@ -231,16 +220,19 @@ def evaluate_sample(sample: DiarizationSample, diarizer: Diarizer) -> SampleResu
     """Run diarization on one sample and compute metrics."""
     started = perf_counter()
     try:
-        reference_turns = load_rttm_turns(sample.reference_rttm)
+        reference_turns = load_rttm_turns(sample.reference_rttm, sample.id)
+        duration = duration_seconds(sample.audio_path)
+        if duration <= 0:
+            raise ValueError("Empty recording")
     except Exception as exc:  # noqa: BLE001
         return SampleResult(
             id=sample.id,
-            der=DerMetrics(value=None, detail="reference load failed"),
+            der=DerMetrics(value=None, detail="input validation failed"),
             speaker_count=None,
             expected_speaker_count=sample.expected_speaker_count,
             speaker_count_delta=None,
             runtime_seconds=None,
-            error=str(exc),
+            error=type(exc).__name__,
             notes=sample.notes,
         )
 
@@ -254,11 +246,11 @@ def evaluate_sample(sample: DiarizationSample, diarizer: Diarizer) -> SampleResu
             expected_speaker_count=sample.expected_speaker_count,
             speaker_count_delta=None,
             runtime_seconds=perf_counter() - started,
-            error=str(exc),
+            error=type(exc).__name__,
             notes=sample.notes,
         )
 
-    der = compute_der(reference_turns, hypothesis_turns)
+    der = compute_der(reference_turns, hypothesis_turns, duration)
     runtime = perf_counter() - started
 
     speaker_count = len({turn.speaker_id for turn in hypothesis_turns})
@@ -280,10 +272,10 @@ def evaluate_sample(sample: DiarizationSample, diarizer: Diarizer) -> SampleResu
 
 
 def aggregate_results(results: list[SampleResult]) -> dict[str, Any]:
-    ders = [r.der.value for r in results if r.der.value is not None]
+    ders = [r.der.value for r in results if not r.error and r.der.value is not None]
     speaker_acc = []
     for r in results:
-        if r.expected_speaker_count is None or r.speaker_count is None:
+        if r.error or r.expected_speaker_count is None or r.speaker_count is None:
             continue
         speaker_acc.append(1.0 if r.expected_speaker_count == r.speaker_count else 0.0)
 
@@ -324,12 +316,6 @@ def gate_errors(results: list[SampleResult]) -> list[str]:
     return errors
 
 
-def write_json(output: Path, payload: dict[str, Any]) -> None:
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
-
-
 def render_markdown(
     output: Path,
     results: list[SampleResult],
@@ -337,6 +323,7 @@ def render_markdown(
     args: argparse.Namespace,
     manifest_path: Path,
     manifest_hash: str,
+    measured: BenchmarkResult,
 ) -> None:
     lines: list[str] = []
     lines.append("# Diarization Benchmark")
@@ -378,16 +365,7 @@ def render_markdown(
             f"| {r.id} | {der_str} | {hyp} | {exp} | {runtime} | {r.notes or ''} | {detail} |"
         )
 
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text("\n".join(lines), encoding="utf-8")
-
-
-def hash_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(8192), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    write_markdown(output, "\n".join(lines), measured)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -465,6 +443,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
+    key = "SLOWER_WHISPER_PYANNOTE_MODE"
+    previous = os.environ.get(key)
+    try:
+        return _run(args)
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.pyannote_mode:
         os.environ["SLOWER_WHISPER_PYANNOTE_MODE"] = args.pyannote_mode
 
@@ -476,11 +466,28 @@ def main(argv: list[str] | None = None) -> int:
             print("The real diarization gate requires HF_TOKEN", file=sys.stderr)
             return 2
 
+    if args.output_json.exists() and not args.overwrite:
+        raise FileExistsError(f"{args.output_json} exists. Pass --overwrite to replace.")
+    if args.output_md.exists() and not args.overwrite:
+        raise FileExistsError(f"{args.output_md} exists. Pass --overwrite to replace.")
+
+    if args.output_json.resolve() == args.output_md.resolve():
+        raise ValueError("JSON and Markdown require different paths")
+    if args.limit is not None and args.limit < 1:
+        raise ValueError("The sample limit must be positive")
+
     manifest_path = args.manifest or (args.dataset / "manifest.jsonl")
     samples = read_manifest(manifest_path)
     if args.limit is not None:
         samples = samples[: args.limit]
 
+    inputs = DiagnosticInputs.manifest(
+        manifest_path,
+        ROOT / "benchmarks/data/diarization/manifest.jsonl",
+        ((s.id, (s.audio_path, s.reference_rttm)) for s in samples),
+    )
+    manifest_hash = inputs.manifest_digest
+    assert manifest_hash is not None
     diarizer = Diarizer(
         device=args.device,
         min_speakers=args.min_speakers,
@@ -490,7 +497,45 @@ def main(argv: list[str] | None = None) -> int:
     results = [evaluate_sample(sample, diarizer) for sample in samples]
     aggregate = aggregate_results(results)
 
+    errors = [f"{r.id}: evaluation failed" for r in results if r.error]
+    speaker_count = sum(
+        not r.error and r.expected_speaker_count is not None and r.speaker_count is not None
+        for r in results
+    )
+    measured = inputs.result(
+        "diarization",
+        "eval_diarization",
+        settings={
+            "limit": args.limit,
+            "device": args.device,
+            "min_speakers": args.min_speakers,
+            "max_speakers": args.max_speakers,
+            "pyannote_mode": os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto"),
+            "region": "recording",
+        },
+        runtime=diarization_runtime(diarizer),
+        errors=errors,
+        metrics=[
+            metric(
+                "der",
+                aggregate["avg_der"],
+                "fraction",
+                aggregate["num_with_der"],
+                inputs.count,
+                "missing_der",
+            ),
+            metric(
+                "speaker_count_accuracy",
+                aggregate["speaker_count_accuracy"],
+                "fraction",
+                speaker_count,
+                inputs.count,
+                "missing_speaker_counts",
+            ),
+        ],
+    )
     payload = {
+        "benchmark_result": measured.to_dict(),
         "config": {
             "dataset": str(args.dataset),
             "manifest": str(manifest_path),
@@ -499,25 +544,22 @@ def main(argv: list[str] | None = None) -> int:
             "max_speakers": args.max_speakers,
             "pyannote_mode": os.getenv("SLOWER_WHISPER_PYANNOTE_MODE"),
         },
-        "manifest_hash": hash_file(manifest_path),
+        "manifest_hash": manifest_hash,
         "aggregate": aggregate,
         "results": [r.to_dict() for r in results],
     }
 
-    if args.output_json.exists() and not args.overwrite:
-        raise FileExistsError(f"{args.output_json} exists. Pass --overwrite to replace.")
-    if args.output_md.exists() and not args.overwrite:
-        raise FileExistsError(f"{args.output_md} exists. Pass --overwrite to replace.")
-
-    write_json(args.output_json, payload)
+    write_document(args.output_json, payload)
     render_markdown(
-        args.output_md, results, aggregate, args, manifest_path, payload["manifest_hash"]
+        args.output_md, results, aggregate, args, manifest_path, manifest_hash, measured
     )
 
     print(f"Wrote JSON to {args.output_json}")
     print(f"Wrote Markdown to {args.output_md}")
     if args.gate:
         errors = gate_errors(results)
+        if not errors and (not measured.receipt or measured.receipt.backend != "pyannote.audio"):
+            errors.append("Missing observed real diarization backend")
         if errors:
             for message in errors:
                 print(f"FAIL: {message}", file=sys.stderr)
@@ -528,8 +570,9 @@ def main(argv: list[str] | None = None) -> int:
             f"samples {len(results)}"
         )
     elif aggregate["avg_der"] is None:
-        print("DER could not be computed (pyannote.metrics missing?)")
-    return 0
+        print("DER could not be computed (check the inputs and pyannote.metrics)")
+        return 1
+    return int(bool(errors) or aggregate["num_with_der"] != inputs.count)
 
 
 if __name__ == "__main__":

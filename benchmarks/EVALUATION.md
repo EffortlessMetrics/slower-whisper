@@ -124,20 +124,29 @@ jq -s '.[0].aggregate_scores, .[1].aggregate_scores' \
 
 ### ASR WER (`eval_asr.py`)
 
-**Status:** ✅ Tiny internal set (3 clips, CPU-friendly profiles)
+Run this from the repository root to measure the three bundled speech clips on CPU. The first run may download the ASR model.
 
-**What it measures:** Word Error Rate on a small manifest you provide.
+```bash
+uv sync --locked --extra dev
+uv run --locked python benchmarks/eval_asr.py \
+  --model tiny --device cpu --compute-type int8 \
+  --output-json benchmarks/results/asr.json \
+  --output-md benchmarks/results/asr.md
+```
 
-**Recent result:** On 3 short TTS clips (narrowband + meeting-style) with `call_center`/`meeting` profiles (CPU, int8), avg WER ≈ **1.8%**. See `benchmarks/ASR_REPORT.md`/`.json`.
+Use `--manifest PATH` for a JSONL file with `audio_path` and `reference_text`. An optional `profile` selects `call_center`, `meeting` or `podcast` per recording. `--profile` applies one profile to the entire run. Explicit model, device and compute type options override these settings. The evaluator reuses a loaded model across consecutive compatible requests. Downloads and a cold load can affect the first timing.
 
-**Workflow:**
-1. Populate or extend `benchmarks/data/asr/manifest.jsonl` with `audio_path` and `reference_text` (repo includes 3 seeded clips under `benchmarks/data/asr/audio/`).
-2. Pick a profile (`call_center`, `meeting`, `podcast`) or use defaults.
-3. Run `PYTHONPATH=. python benchmarks/eval_asr.py --output-md benchmarks/ASR_REPORT.md --output-json benchmarks/ASR_REPORT.json`.
+The score is the arithmetic mean of per-recording word error rates as fractions. A value of `0.05` means 5%. Each row retains the reference, hypothesis, file path, decoded duration, elapsed transcription time and observed runtime. Keep reports with private speech outside version control. Failed rows appear in the canonical result's errors and cause a nonzero exit.
 
-**Output:** Markdown + JSON with per-file WER and runtime.
+For ASR on staged data, see [LibriSpeech setup](../docs/LIBRISPEECH_SETUP.md). The combined evaluator accepts one of the four evaluation splits.
 
-**Dependencies:** `jiwer` for WER (`uv pip install jiwer`).
+```bash
+uv run --locked python benchmarks/eval_asr_diarization.py \
+  --dataset librispeech --split dev-clean --n 10 --model tiny --device cpu \
+  --output benchmarks/results/librispeech.json
+```
+
+The ASR and diarization scripts keep detailed rows and embed a [standard result](../docs/BENCHMARKS.md#output-format) under `benchmark_result` in JSON. Markdown includes the same result and run ID. A custom manifest is unverified even when it uses the names of bundled examples. Older `ASR_REPORT` and `DIARIZATION_REPORT*` files predate this format and cannot establish current scores.
 
 ### Summary Evaluation (`eval_summaries.py`)
 
@@ -179,45 +188,40 @@ uv run python benchmarks/eval_summaries.py --dataset ami --n 5 \
   --model claude-opus-4-20250514
 ```
 
-### Diarization Evaluation (`eval_diarization.py`)
+### Diarization evaluation (`eval_diarization.py`)
 
-**Status:** ✅ Implemented (speech smoke fixtures + optional real pyannote run)
+Run a deterministic check of the bundled audio and RTTM annotations with the stub.
 
-**What it measures:**
-- Diarization Error Rate (DER)
-- Speaker count accuracy
+```bash
+uv run --locked python benchmarks/eval_diarization.py \
+  --pyannote-mode stub --device cpu --overwrite \
+  --output-json benchmarks/results/diarization-stub.json \
+  --output-md benchmarks/results/diarization-stub.md
+```
 
-**Recent result (stub):** `SLOWER_WHISPER_PYANNOTE_MODE=stub`, CPU on 3 synthetic dual-voice clips: avg DER **0.541**, speaker-count accuracy **1.0** (see `benchmarks/DIARIZATION_REPORT.*` from manifest sha256 `c21b86b9971b0502f51eff00254819c45aeebf3cfd7f8c67d7a266a968dcd831`).
+The report marks stub scores as `simulated`. The evaluator scores speaker-count accuracy and diarization error rate (DER) as fractions. DER includes overlapping speakers and uses the full decoded recording, including silence. Empty selections and failed evaluations return nonzero. `--overwrite` permits replacement of both selected output files.
 
-**Recent result (real backend):** `SLOWER_WHISPER_PYANNOTE_MODE=auto`, CPU on the same 3 clips: avg DER **0.122**, speaker-count accuracy **1.0** (see `benchmarks/DIARIZATION_REPORT_REAL.*`).
+With access to the configured pyannote model and `HF_TOKEN` available in the environment, run the real backend separately.
 
-**Workflow:**
-1. Ensure dataset at `benchmarks/data/diarization` (fixtures already included).
-2. Run the stub backend for quick regression (no HF_TOKEN required):
-   ```bash
-   SLOWER_WHISPER_PYANNOTE_MODE=stub \
-     uv run python benchmarks/eval_diarization.py \
-       --dataset benchmarks/data/diarization \
-       --output-md benchmarks/DIARIZATION_REPORT.md \
-       --output-json benchmarks/DIARIZATION_REPORT.json \
-       --overwrite
-   ```
-3. Run with pyannote once HF_TOKEN is available (default model `pyannote/speaker-diarization-3.1`; override with `SLOWER_WHISPER_PYANNOTE_MODEL` if needed):
-   ```bash
-   uv sync --extra diarization
-   HF_TOKEN=... SLOWER_WHISPER_PYANNOTE_MODE=auto \
-     uv run python benchmarks/eval_diarization.py \
-       --dataset benchmarks/data/diarization \
-       --output-md benchmarks/DIARIZATION_REPORT_REAL.md \
-       --output-json benchmarks/DIARIZATION_REPORT_REAL.json \
-       --overwrite
-   ```
-4. Reports land in Markdown/JSON for DER + speaker-count accuracy.
-5. Optional: `uv run python scripts/verify_all.py --eval-diarization` runs the real backend in best-effort mode (skips if HF_TOKEN/pyannote are missing).
+```bash
+uv sync --locked --extra dev --extra diarization
+uv run --locked python benchmarks/eval_diarization.py \
+  --pyannote-mode auto --device cpu --gate --overwrite \
+  --output-json benchmarks/results/diarization-real.json \
+  --output-md benchmarks/results/diarization-real.md
+```
 
-**At a glance:**
-- Stub quick run: `benchmarks/DIARIZATION_REPORT.json` (used for CI regression guard).
-- Real pyannote run: `benchmarks/DIARIZATION_REPORT_REAL.json` (best-effort in CI when HF_TOKEN is present).
+`--gate` requires a complete real measurement and checks the nightly thresholds. `python scripts/verify_all.py --eval-diarization` is best effort and can skip this evaluation. Real model execution on synthetic clips still counts as smoke evidence.
+
+For an [AMI selection](../docs/AMI_SETUP.md) with text and speaker labels, run both ASR and speaker alignment.
+
+```bash
+uv run --locked python benchmarks/eval_asr_diarization.py \
+  --dataset ami --split test --n 2 --model tiny --device cpu \
+  --output benchmarks/results/ami.json
+```
+
+Select `dev`, `train` or `all` explicitly to change the input set. Each metric records its own coverage. A missing transcript leaves WER unavailable, even if DER was measured. This script assigns speakers to transcript segments. Its DER can differ from direct evaluation of speaker turns.
 
 ### Emotion Evaluation (`eval_emotion.py`)
 

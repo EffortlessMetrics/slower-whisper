@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from ..benchmarks import EvalSample
 
 
-def _file(path: Path) -> str | None:
+def file_digest(path: Path) -> str | None:
     if not path.is_file():
         return None
     with path.open("rb") as stream:
@@ -34,18 +34,18 @@ def identify_inputs(
     of the document. A manifest hash alone cannot detect an in-place audio replacement.
     """
     path = manifest_location(track, dataset, split)
-    manifest = _file(path) if path else None
+    manifest = file_digest(path) if path else None
     if not samples:
         return None, manifest
     identifiers = []
     for sample in samples:
-        extra = [_file(directory / f"{sample.id}.json") for directory in semantic_dirs]
+        extra = [file_digest(directory / f"{sample.id}.json") for directory in semantic_dirs]
         identifiers.append(
             content_digest(
                 {
                     "id": sample.id,
                     "dataset": sample.dataset,
-                    "audio": _file(sample.audio_path) if track != "semantic" else None,
+                    "audio": file_digest(sample.audio_path) if track != "semantic" else None,
                     "text": sample.reference_transcript,
                     "summary": sample.reference_summary,
                     "speakers": sample.reference_speakers,

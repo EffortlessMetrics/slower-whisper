@@ -46,6 +46,7 @@ def _promotable(result: BenchmarkResult) -> dict[str, BaselineMetric]:
     if (
         not receipt
         or not receipt.dataset_digest
+        or receipt.evidence == "unverified"
         or not result.samples_evaluated
         or result.samples_failed
     ):

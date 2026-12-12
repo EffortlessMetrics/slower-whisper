@@ -110,9 +110,9 @@ See dataset docs:
 - [docs/IEMOCAP_SETUP.md](../docs/IEMOCAP_SETUP.md)
 - [docs/LIBRICSS_SETUP.md](../docs/LIBRICSS_SETUP.md)
 
-## Legacy/Focused Scripts
+## Focused evaluations
 
-The CLI is recommended for standard evaluation and CI gates. These scripts remain useful for focused workflows:
+Use the CLI for standard evaluation and CI gates. The [focused ASR and diarization scripts](EVALUATION.md#available-harnesses) retain detailed rows and embed the canonical result as `benchmark_result`. Their WER and DER values are fractions. Read the unit with each metric before comparing reports.
 
 - `eval_asr.py`
 - `eval_diarization.py`

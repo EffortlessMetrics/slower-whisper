@@ -44,227 +44,118 @@ Requirements:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
-import tempfile
-from datetime import datetime
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 # Add project root to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from transcription import TranscriptionConfig, transcribe_file
-from transcription.benchmark.recordings import speaker_annotation, validate_turns
+from benchmarks.eval_asr import compute_wer
+from transcription import TranscriptionConfig
+from transcription.benchmark.asr_session import ASREvaluationSession
+from transcription.benchmark.diagnostics import (
+    DiagnosticInputs,
+    asr_settings,
+    common_runtime,
+    distinct_settings,
+    metric,
+    observed_asr,
+)
+from transcription.benchmark.inputs import identify_inputs
+from transcription.benchmark.manifests import LIBRISPEECH_SPLITS
+from transcription.benchmark.recordings import MEETING_SPLITS, speaker_annotation, validate_turns
+from transcription.benchmark.results import write_document
+from transcription.benchmark.timing import duration_seconds
 from transcription.benchmarks import EvalSample, iter_ami_meetings, iter_librispeech
+from transcription.device import resolve_device
 
-try:
-    from pyannote.core import Annotation
-except ImportError:
-    Annotation = None  # type: ignore
+DATASET_SPLITS = {"ami": MEETING_SPLITS, "librispeech": LIBRISPEECH_SPLITS}
 
 
-def check_dependencies() -> None:
-    """Check that required packages are installed."""
-    missing = []
-
+def check_dependencies(diarization: bool = True) -> None:
+    """Only meeting diarization requires pyannote scoring."""
     try:
         import jiwer  # noqa: F401
-    except ImportError:
-        missing.append("jiwer")
 
-    try:
-        from pyannote.core import Annotation  # noqa: F401
-        from pyannote.metrics.diarization import DiarizationErrorRate  # noqa: F401
-    except ImportError:
-        missing.append("pyannote.audio (and dependencies)")
-
-    if missing:
-        print(
-            f"Error: Missing required packages: {', '.join(missing)}",
-            file=sys.stderr,
-        )
-        print("\nInstall with:")
-        print("  uv sync --extra full --extra diarization")
-        print("  uv pip install jiwer")
-        sys.exit(1)
+        if diarization:
+            import pyannote.metrics.diarization  # noqa: F401
+    except ImportError as exc:
+        raise SystemExit(f"Missing {exc.name}. Run uv sync --locked --extra dev.") from exc
 
 
-def check_hf_token() -> None:
-    """Check that HF_TOKEN is set for pyannote.audio models."""
-    if not os.getenv("HF_TOKEN"):
-        print(
-            "Warning: HF_TOKEN environment variable not set.",
-            file=sys.stderr,
-        )
-        print(
-            "Diarization may fail without it. Get a token from:",
-            file=sys.stderr,
-        )
-        print("  https://huggingface.co/settings/tokens", file=sys.stderr)
-        print("Then set it: export HF_TOKEN=hf_...", file=sys.stderr)
-        print()
-
-
-def build_reference_annotation(speakers: list[dict[str, Any]]) -> Annotation:
+def build_reference_annotation(speakers: list[dict[str, Any]]) -> Any:
     """Accept both flat turns and the legacy speaker-grouped form."""
     turns = validate_turns(speakers, "reference")
     return speaker_annotation((s["start"], s["end"], s["speaker_id"]) for s in turns)
 
 
-def build_hypothesis_annotation(transcript: Any) -> Annotation:
-    """Preserve distinct tracks for overlapping speakers."""
+def build_hypothesis_annotation(transcript: Any) -> Any:
+    """Score the ASR-aligned speaker labels. Unassigned speech has no hypothesis."""
     return speaker_annotation(
-        (seg.start, seg.end, seg.speaker["id"] if seg.speaker else "UNKNOWN")
+        (seg.start, seg.end, seg.speaker["id"])
         for seg in transcript.segments
+        if seg.speaker and seg.speaker.get("id")
     )
 
 
-def compute_wer(reference_text: str, hypothesis_text: str) -> float:
-    """Compute Word Error Rate between reference and hypothesis.
-
-    Applies standard ASR normalization:
-    - Convert to uppercase
-    - Remove punctuation
-    - Collapse whitespace
-
-    This ensures fair comparison between different transcript formats
-    (e.g., LibriSpeech all-caps vs Whisper normal-case).
-
-    Args:
-        reference_text: Ground truth transcript
-        hypothesis_text: Predicted transcript from ASR
-
-    Returns:
-        WER as a float (0.0 = perfect, 1.0 = completely wrong)
-    """
-    import jiwer
-
-    # Standard ASR normalization pipeline
-    transformation = jiwer.Compose(
-        [
-            jiwer.ToUpperCase(),
-            jiwer.RemovePunctuation(),
-            jiwer.RemoveMultipleSpaces(),
-            jiwer.Strip(),
-        ]
-    )
-
-    ref = transformation(reference_text)
-    hyp = transformation(hypothesis_text)
-
-    if not ref:
-        # Empty reference - if hypothesis is also empty, WER=0, else WER=1
-        return 0.0 if not hyp else 1.0
-
-    return jiwer.wer(ref, hyp)
-
-
-def compute_der(reference_annotation: Any, hypothesis_annotation: Any) -> float:
-    """Compute Diarization Error Rate.
-
-    Args:
-        reference_annotation: pyannote Annotation with ground truth speakers
-        hypothesis_annotation: pyannote Annotation with predicted speakers
-
-    Returns:
-        DER as a float (0.0 = perfect, 1.0 = completely wrong)
-    """
+def compute_der(
+    reference_annotation: Any, hypothesis_annotation: Any, duration: float | None = None
+) -> float:
+    """Use the full audio as the scoring region, including silence."""
+    from pyannote.core import Segment, Timeline
     from pyannote.metrics.diarization import DiarizationErrorRate
 
-    metric = DiarizationErrorRate()
-    der = metric(reference_annotation, hypothesis_annotation)
-    return float(der)
+    region = Timeline([Segment(0, duration)]) if duration is not None else None
+    return float(DiarizationErrorRate()(reference_annotation, hypothesis_annotation, uem=region))
 
 
-def run_transcription_on_sample(
-    sample: EvalSample,
-    config: TranscriptionConfig,
-) -> Any:
-    """Run slower-whisper transcription on a single sample.
-
-    Args:
-        sample: EvalSample with audio_path
-        config: TranscriptionConfig with diarization enabled
-
-    Returns:
-        Transcript object
-    """
-    # Create a temporary directory for outputs
-    with tempfile.TemporaryDirectory() as tmpdir:
-        root = Path(tmpdir)
-
-        # Run transcription
-        transcript = transcribe_file(
-            audio_path=sample.audio_path,
-            root=root,
-            config=config,
-        )
-
-    return transcript
+def run_transcription_on_sample(sample: EvalSample, config: TranscriptionConfig) -> Any:
+    with closing(ASREvaluationSession()) as session:
+        return session.transcribe(sample.audio_path, config)
 
 
 def evaluate_sample(
-    sample: EvalSample,
-    config: TranscriptionConfig,
+    sample: EvalSample, config: TranscriptionConfig, *, session: ASREvaluationSession | None = None
 ) -> dict[str, Any]:
-    """Evaluate a single sample: run ASR+diarization and compute metrics.
-
-    Args:
-        sample: EvalSample with reference data
-        config: TranscriptionConfig
-
-    Returns:
-        Dict with WER, DER, and metadata
-    """
+    """Retain observed execution details and distinguish absent labels from failures."""
     print(f"  Evaluating {sample.id}...")
-
-    # Initialize scores (will be computed after transcription if reference data exists)
-    wer_score = None
-    der_score = None
-
-    # Run transcription
+    row: dict[str, Any] = {"id": sample.id, "WER": None, "DER": None}
     try:
-        transcript = run_transcription_on_sample(sample, config)
-    except Exception as e:
-        print(f"    Error during transcription: {e}")
-        return {
-            "id": sample.id,
-            "error": str(e),
-            "WER": None,
-            "DER": None,
-        }
-
-    # Compute WER
-    if sample.reference_transcript:
-        hyp_text = " ".join(s.text for s in transcript.segments).strip()
-        ref_text = sample.reference_transcript.strip()
-        wer_score = compute_wer(ref_text, hyp_text)
-        print(f"    WER: {wer_score:.3f}")
-
-    # Compute DER
-    if sample.reference_speakers:
-        try:
-            ref_ann = build_reference_annotation(sample.reference_speakers)
-            hyp_ann = build_hypothesis_annotation(transcript)
-            der_score = compute_der(ref_ann, hyp_ann)
-            print(f"    DER: {der_score:.3f}")
-        except Exception as e:
-            print(f"    Error computing DER: {e}")
-            der_score = None
-
-    return {
-        "id": sample.id,
-        "WER": float(wer_score) if wer_score is not None else None,
-        "DER": float(der_score) if der_score is not None else None,
-        "num_segments": len(transcript.segments),
-        "num_speakers_detected": len(
-            {s.speaker["id"] for s in transcript.segments if s.speaker is not None}
+        transcript = (
+            session.transcribe(sample.audio_path, config)
+            if session
+            else run_transcription_on_sample(sample, config)
         )
-        if any(s.speaker for s in transcript.segments)
-        else 0,
-    }
+        row["asr"] = observed_asr(transcript)
+        row["num_segments"] = len(transcript.segments)
+        row["num_speakers_detected"] = None
+        if config.enable_diarization:
+            status = (transcript.meta or {}).get("diarization") or {}
+            if status.get("status") != "ok":
+                raise ValueError("Diarization was not measured")
+            row["num_speakers_detected"] = len(
+                {s.speaker["id"] for s in transcript.segments if s.speaker and s.speaker.get("id")}
+            )
+            if os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto").lower() == "stub":
+                row["diarization"] = {"backend": "stub"}
+            elif status.get("backend"):
+                row["diarization"] = {"backend": status["backend"]}
+        if sample.reference_transcript:
+            hypothesis = " ".join(s.text for s in transcript.segments)
+            row["WER"] = compute_wer(sample.reference_transcript, hypothesis)
+        if sample.reference_speakers and config.enable_diarization:
+            row["DER"] = compute_der(
+                build_reference_annotation(sample.reference_speakers),
+                build_hypothesis_annotation(transcript),
+                duration_seconds(sample.audio_path),
+            )
+    except Exception as exc:
+        row.update(error=type(exc).__name__, WER=None, DER=None)
+        print(f"    Could not evaluate {sample.id} ({type(exc).__name__})")
+    return row
 
 
 def evaluate_dataset(
@@ -272,80 +163,85 @@ def evaluate_dataset(
     n: int | None,
     config: TranscriptionConfig,
     split: str | None = None,
+    *,
+    requested_device: str | None = None,
 ) -> dict[str, Any]:
-    """Evaluate multiple samples from a dataset.
-
-    Args:
-        dataset: Dataset name (e.g., "ami", "librispeech")
-        n: Number of samples to evaluate (None = all)
-        config: TranscriptionConfig
-        split: Dataset split (used for librispeech: "dev-clean", "test-clean", etc.)
-
-    Returns:
-        Dict with aggregate metrics and per-sample results
-    """
-    print(f"Loading {dataset} samples (limit={n})...")
-
+    """Evaluate one ordered selection. Reuse the requested ASR profile across files."""
+    if n is not None and n < 1:
+        raise ValueError("The sample count must be positive")
+    if split is not None and split not in DATASET_SPLITS.get(dataset, ()):
+        raise ValueError(f"Unknown {dataset} split {split!r}")
     if dataset == "ami":
-        samples = list(iter_ami_meetings(limit=n))
+        split = split or "test"
+        samples = list(iter_ami_meetings(split=split, limit=n))
     elif dataset == "librispeech":
         split = split or "dev-clean"
-        print(f"  Using LibriSpeech split: {split}")
         samples = list(iter_librispeech(split=split, limit=n))
     else:
         raise ValueError(f"Unknown dataset: {dataset}")
 
-    if not samples:
-        print(f"No samples found for dataset '{dataset}'")
-        return {
-            "dataset": dataset,
-            "num_samples": 0,
-            "samples": [],
-            "aggregate": {},
-        }
-
+    inputs = DiagnosticInputs(
+        dataset,
+        split,
+        len(samples),
+        *identify_inputs(
+            "diarization" if dataset == "ami" else "asr", dataset, samples, split=split
+        ),
+    )
     print(f"Evaluating {len(samples)} samples...")
-    results = []
+    with closing(ASREvaluationSession()) as session:
+        rows = [evaluate_sample(sample, config, session=session) for sample in samples]
 
-    for sample in samples:
-        result = evaluate_sample(sample, config)
-        results.append(result)
+    aggregate: dict[str, Any] = {"num_samples": len(rows)}
+    metrics = []
+    for key in ("WER", "DER"):
+        scores = [row[key] for row in rows if row[key] is not None]
+        avg = sum(scores) / len(scores) if scores else None
+        aggregate.update(
+            {
+                f"num_valid_{key.lower()}": len(scores),
+                f"avg_{key}": avg,
+                f"min_{key}": min(scores, default=None),
+                f"max_{key}": max(scores, default=None),
+            }
+        )
+        if key == "WER" or config.enable_diarization:
+            metrics.append(
+                metric(
+                    key.lower(), avg, "fraction", len(scores), len(samples), "no_scored_references"
+                )
+            )
 
-    # Compute aggregates
-    valid_wer = [r["WER"] for r in results if r.get("WER") is not None]
-    valid_der = [r["DER"] for r in results if r.get("DER") is not None]
-
-    aggregate = {
-        "num_samples": len(results),
-        "num_valid_wer": len(valid_wer),
-        "num_valid_der": len(valid_der),
-        "avg_WER": sum(valid_wer) / len(valid_wer) if valid_wer else None,
-        "avg_DER": sum(valid_der) / len(valid_der) if valid_der else None,
-        "min_WER": min(valid_wer) if valid_wer else None,
-        "max_WER": max(valid_wer) if valid_wer else None,
-        "min_DER": min(valid_der) if valid_der else None,
-        "max_DER": max(valid_der) if valid_der else None,
-    }
-
-    result_dict = {
-        "dataset": dataset,
-        "config": {
-            "model": config.model,
-            "device": config.device,
-            "enable_diarization": config.enable_diarization,
-            "min_speakers": config.min_speakers,
-            "max_speakers": config.max_speakers,
+    observed = [r["asr"] for r in rows if "asr" in r]
+    components = {}
+    if config.enable_diarization:
+        components["diarization"] = common_runtime(
+            [r["diarization"] for r in rows if "diarization" in r]
+        )
+    result = inputs.result(
+        "asr_diarization" if config.enable_diarization else "asr",
+        "eval_asr_diarization",
+        settings={
+            "limit": n,
+            "requested_device": requested_device or config.device,
+            "requested": asr_settings(config),
+            "observed": distinct_settings(observed),
+            "speaker_alignment": "segments" if config.enable_diarization else None,
         },
-        "timestamp": datetime.now().isoformat(),
-        "samples": results,
+        runtime=common_runtime(observed),
+        components=components,
+        metrics=metrics,
+        errors=[f"{row['id']}: {row['error']}" for row in rows if row.get("error")],
+    )
+    return {
+        "dataset": dataset,
+        "split": split,
+        "config": asr_settings(config),
+        "timestamp": result.timestamp,
+        "samples": rows,
         "aggregate": aggregate,
+        "benchmark_result": result.to_dict(),
     }
-
-    # Add split info if provided
-    if split:
-        result_dict["split"] = split
-
-    return result_dict
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -363,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--split",
         default=None,
-        help="Dataset split (for librispeech: dev-clean, test-clean, dev-other, test-other)",
+        help="AMI: test, dev, train, all. LibriSpeech: dev-clean, test-clean, dev-other, test-other.",
     )
     parser.add_argument(
         "--n",
@@ -385,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--device",
         default="auto",
+        choices=["auto", "cpu", "cuda"],
         help="Device to use (auto, cuda, cpu)",
     )
     parser.add_argument(
@@ -401,6 +298,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if args.split is not None and args.split not in DATASET_SPLITS[args.dataset]:
+        parser.error(
+            f"--split for {args.dataset} must be one of {', '.join(DATASET_SPLITS[args.dataset])}"
+        )
 
     # Set default output path based on dataset
     if args.output is None:
@@ -411,28 +312,19 @@ def main(argv: list[str] | None = None) -> int:
             args.output = Path(f"benchmarks/results/asr_diar_{args.dataset}.json")
 
     # Check dependencies
-    check_dependencies()
-
-    # Only check HF token if diarization is needed (not required for LibriSpeech WER-only eval)
-    if args.dataset == "ami" or args.min_speakers or args.max_speakers:
-        check_hf_token()
-
-    # Create config
-    # Auto-select compute_type based on device
-    if args.device == "cpu":
-        compute_type = "int8"  # CPU doesn't support float16
-    else:
-        compute_type = "float16"
-
+    if args.n is not None and args.n < 1:
+        parser.error("--n must be positive")
+    resolved = resolve_device(args.device)
     # Enable diarization only if dataset requires it (AMI) or explicitly requested
     enable_diarization = (
         args.dataset == "ami" or args.min_speakers is not None or args.max_speakers is not None
     )
 
+    check_dependencies(enable_diarization)
     config = TranscriptionConfig(
         model=args.model,
-        device=args.device,
-        compute_type=compute_type,
+        device=resolved.device,
+        compute_type=resolved.compute_type,
         enable_diarization=enable_diarization,
         min_speakers=args.min_speakers,
         max_speakers=args.max_speakers,
@@ -455,12 +347,11 @@ def main(argv: list[str] | None = None) -> int:
         n=args.n,
         config=config,
         split=args.split,
+        requested_device=args.device,
     )
 
     # Save results
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with open(args.output, "w") as f:
-        json.dump(results, f, indent=2)
+    write_document(args.output, results)
 
     print(f"\n{'=' * 60}")
     print("RESULTS SUMMARY")
@@ -480,7 +371,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nResults written to: {args.output}")
     print(f"{'=' * 60}")
 
-    return 0
+    measured = results["benchmark_result"]
+    return int(
+        bool(measured["samples_failed"]) or measured["receipt"]["measurement"] == "unavailable"
+    )
 
 
 if __name__ == "__main__":

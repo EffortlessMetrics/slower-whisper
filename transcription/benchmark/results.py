@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import InitVar, asdict, dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -98,6 +98,9 @@ class BenchmarkReceipt:
 
 
 def evidence_type(dataset: str, digest: str | None) -> str:
+    if dataset in {"local_manifest", "local_audio", "local_transcripts"}:
+        # A file digest identifies bytes. It cannot establish their origin.
+        return "unverified"
     if dataset in {"smoke", "smoke_tones"}:
         return "synthetic_smoke"
     if dataset.endswith("_smoke"):
@@ -106,13 +109,20 @@ def evidence_type(dataset: str, digest: str | None) -> str:
 
 
 def _status(
-    metrics: list[BenchmarkMetric], evaluated: int, failed: int, backend: str | None
+    metrics: list[BenchmarkMetric], evaluated: int, failed: int, config: dict[str, Any]
 ) -> str:
     if failed:
         return "invalidated"
     if not evaluated or not any(m.value is not None for m in metrics):
         return "unavailable"
-    if backend == "stub":
+    components = config.get("components", {})
+    if config.get("runtime", {}).get("backend") == "stub" or (
+        isinstance(components, dict)
+        and any(
+            isinstance(component, dict) and component.get("backend") == "stub"
+            for component in components.values()
+        )
+    ):
         return "simulated"
     if any(
         m.value is None
@@ -150,7 +160,7 @@ def build_benchmark_receipt(
         dataset_digest=dataset_digest,
         manifest_digest=manifest_digest,
         evidence=evidence_type(dataset, dataset_digest),
-        measurement=_status(metrics, evaluated, failed, config.get("runtime", {}).get("backend")),
+        measurement=_status(metrics, evaluated, failed, config),
         mode=config.get("mode") if track == "semantic" else None,
         **config.get("runtime", {}),
     )
@@ -181,8 +191,10 @@ class BenchmarkResult:
     errors: list[str] = field(default_factory=list)
     system_info: dict[str, Any] = field(default_factory=dict)
     receipt: BenchmarkReceipt | None = None
+    dataset_digest: InitVar[str | None] = None
+    manifest_digest: InitVar[str | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, dataset_digest: str | None, manifest_digest: str | None) -> None:
         self.config = normalize_config(self.config)
         if self.receipt is None:
             self.receipt = build_benchmark_receipt(
@@ -193,7 +205,11 @@ class BenchmarkResult:
                 metrics=self.metrics,
                 evaluated=self.samples_evaluated,
                 failed=self.samples_failed,
+                dataset_digest=dataset_digest,
+                manifest_digest=manifest_digest,
             )
+        elif dataset_digest is not None or manifest_digest is not None:
+            raise ValueError("Cannot replace the inputs of an existing receipt")
         if not self.timestamp:
             self.timestamp = self.receipt.created_at
 
@@ -212,7 +228,7 @@ class BenchmarkResult:
         if evidence_type(self.dataset, receipt.dataset_digest) != receipt.evidence:
             raise ValueError("Incorrect benchmark evidence type")
         if (
-            _status(self.metrics, self.samples_evaluated, self.samples_failed, receipt.backend)
+            _status(self.metrics, self.samples_evaluated, self.samples_failed, self.config)
             != receipt.measurement
         ):
             raise ValueError("Measurement status disagrees with benchmark results")

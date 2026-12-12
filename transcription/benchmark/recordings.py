@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
 AUDIO_SUFFIXES = (".wav", ".flac", ".mp3", ".ogg", ".m4a")
+MEETING_SPLITS = ("test", "dev", "train", "all")
 
 
 def ami_root(corpora: Path, *, annotated: bool = False) -> Path:
@@ -56,7 +58,7 @@ def recordings(
     directory = root / "audio"
     if not directory.is_dir():
         raise FileNotFoundError(f"Missing audio directory at {directory}")
-    if split not in {"train", "dev", "test", "all"}:
+    if split not in MEETING_SPLITS:
         raise ValueError(f"Unknown split {split!r}")
     if limit is not None and limit < 0:
         raise ValueError("Sample limit cannot be negative")
@@ -126,6 +128,25 @@ def speaker_annotation(turns: Iterable[tuple[float, float, str]]) -> Any:
     for start, end, speaker in turns:
         annotation[Segment(start, end), speaker] = speaker
     return annotation
+
+
+def diarization_runtime(diarizer: Any) -> dict[str, str]:
+    """Describe only a loaded pipeline, keeping stub and real runs distinct."""
+    if getattr(diarizer, "_pipeline_is_stub", False):
+        return {"backend": "stub"}
+    pipeline = getattr(diarizer, "_pipeline", None)
+    if pipeline is None:
+        return {}
+    runtime = {
+        "backend": "pyannote.audio",
+        "model": os.environ.get(
+            "SLOWER_WHISPER_PYANNOTE_MODEL", "pyannote/speaker-diarization-3.1"
+        ),
+    }
+    device = getattr(pipeline, "device", None)
+    if device is not None:
+        runtime["device"] = str(device)
+    return runtime
 
 
 def read_rttm(path: Path, recording: str) -> list[dict[str, Any]]:
