@@ -150,7 +150,7 @@ BENCHMARK_TRACKS: dict[str, TrackConfig] = {
         name="Emotion Recognition",
         description="Evaluate emotion classification accuracy",
         supported_datasets=supported_datasets("emotion"),
-        metrics=["accuracy", "f1_weighted", "confusion_matrix"],
+        metrics=["accuracy", "f1_weighted"],
         default_dataset="iemocap",
     ),
 }

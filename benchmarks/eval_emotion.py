@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from transcription.benchmark.diagnostics import DiagnosticInputs, common_runtime, metric
 from transcription.benchmark.emotion import EmotionSession, classification, regression
-from transcription.benchmark.inputs import identify_inputs
 from transcription.benchmark.recordings import DIMENSIONS, parse_iemocap_dimensional
 from transcription.benchmark.results import write_document
 from transcription.benchmarks import iter_iemocap_clips
@@ -52,13 +51,8 @@ def evaluate(
     )
     samples = list(iter_iemocap_clips(session=session, limit=limit))
     split = session or "test"
-    inputs = DiagnosticInputs(
-        "iemocap",
-        split,
-        len(samples),
-        *identify_inputs(
-            "emotion", "iemocap", samples, split=split, include_ratings=heads.dimensional
-        ),
+    inputs = DiagnosticInputs.selection(
+        "emotion", "iemocap", split, samples, include_ratings=heads.dimensional
     )
     errors = []
     rows = []

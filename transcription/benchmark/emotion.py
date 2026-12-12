@@ -62,6 +62,7 @@ class EmotionSession:
     components: dict[str, dict[str, str]] = field(default_factory=dict, init=False)
     _sources: EmotionSources | None = field(default=None, init=False)
     _recognizer: EmotionRecognizerLike | None = field(default=None, init=False)
+    _unavailable: bool = field(default=False, init=False)
 
     def settings(self) -> dict[str, Any]:
         return {
@@ -75,10 +76,15 @@ class EmotionSession:
         if self._recognizer is None:
             from ..emotion import get_emotion_recognizer, identify_emotion_sources
 
-            self._sources = identify_emotion_sources(
-                self.device, self.dimensional, self.categorical, None, None
-            )
-            self._recognizer = get_emotion_recognizer(sources=self._sources)
+            try:
+                self._sources = identify_emotion_sources(
+                    self.device, self.dimensional, self.categorical, None, None
+                )
+                self._recognizer = get_emotion_recognizer(sources=self._sources)
+            except Exception:
+                # An unavailable snapshot cannot be substituted for later rows in this run.
+                self._unavailable = True
+                raise
         return self._recognizer
 
     def _observed(self, head: str) -> None:
@@ -105,6 +111,8 @@ class EmotionSession:
             raise ValueError("Missing emotion reference")
         if self.dimensional and not ratings:
             raise ValueError("Missing dimensional reference")
+        if self._unavailable:
+            raise RuntimeError("Emotion model unavailable for this run")
         audio = _load(sample.audio_path)
         model = self._get_model()
         rows: dict[str, dict[str, Any]] = {}

@@ -297,3 +297,39 @@ def test_undefined_and_perfect_correlations():
     assert regression([row(0.5, 0.2), row(0.5, 0.1)])["arousal"]["correlation"] is None
     scores = regression([row(0, 0), row(0.5, 0.5), row(1, 1)])
     assert scores["arousal"] == {"correlation": 1.0, "mae": 0.0, "rmse": 0.0}
+
+
+def test_failed_model_setup_is_attempted_once_per_run(corpus, monkeypatch):
+    from benchmarks.eval_emotion import evaluate
+    from transcription import emotion
+
+    calls = []
+
+    def unavailable(*args, **kwargs):
+        calls.append(True)
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(emotion, "identify_emotion_sources", unavailable)
+    for _ in range(2):
+        result = evaluate()["benchmark_result"]
+        assert result["samples_failed"] == 3 and not result["samples_evaluated"]
+        assert result["receipt"]["measurement"] == "invalidated"
+    assert len(calls) == 2
+
+
+def test_stereo_resampling_and_nonfinite_audio(tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    from transcription.benchmark.emotion import _load
+
+    path = tmp_path / "clip.wav"
+    stereo = np.column_stack([np.full(8000, 0.1), np.full(8000, 0.3)])
+    sf.write(path, stereo, 8000)
+    samples = _load(path)
+    assert samples.shape == (16000,)
+    assert float(samples.mean()) == pytest.approx(0.2, abs=1e-4)
+    stereo[1, 0] = np.nan
+    sf.write(path, stereo, 16000, subtype="FLOAT")
+    with pytest.raises(ValueError, match="Invalid audio"):
+        _load(path)
