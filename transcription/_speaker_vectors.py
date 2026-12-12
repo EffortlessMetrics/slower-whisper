@@ -106,7 +106,7 @@ def unit_vector(embedding: np.ndarray) -> np.ndarray:
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("Embedding must be finite and have a positive norm")
     values /= scale
-    return (values / np.linalg.norm(values)).astype("<f4")
+    return (values / float(np.linalg.norm(values))).astype("<f4")
 
 
 def prepare(
