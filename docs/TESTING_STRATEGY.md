@@ -393,54 +393,19 @@ Scenario: Speaker change creates new turn
 
 ---
 
-## Integration: Evaluation Harness (v1.2+)
+## Speaker summary comparison
 
-**Purpose:** Measure **downstream utility** of enrichment for LLM tasks.
-
-### What We Test
-
-**Tasks:**
-1. Speaker-aware summarization
-2. Action item extraction with responsibility (who must do what)
-3. Conflict/objection detection
-
-### Quality Thresholds
-
-| Condition | Task | Metric | Threshold |
-|-----------|------|--------|-----------|
-| Text only | Summarization | F1 on action items | Baseline |
-| Text + speaker | Summarization | F1 on action items | +10% vs baseline |
-| Text + speaker + stats | Summarization | F1 on action items | +15% vs baseline |
-
-**Evaluation method:**
-
-**Option A: LLM-as-judge (MVP for v1.2)**
-- 20-50 labeled segments
-- Two summaries generated (text-only vs enriched)
-- GPT-4o-mini judges which is better
-- Success: Enriched wins >60% of pairwise comparisons
-
-**Option B: Human evaluation (future)**
-- 3-5 human raters
-- Score summaries on 1-5 scale for:
-  - Accuracy
-  - Completeness
-  - Speaker attribution correctness
-
-### Test Implementation
+Use the [speaker utility evaluator](../benchmarks/SPEAKER_ANALYTICS_MVP.md) to compare plain and speaker-aware renderings of the same conversation.
 
 ```bash
-# benchmarks/eval_speaker_utility.py
-uv run python benchmarks/eval_speaker_utility.py \
-  --dataset ami_subset \
-  --task summarization \
-  --judge gpt-4o-mini \
-  --output results/speaker_utility_v1.2.json
+uv run --locked python benchmarks/eval_speaker_utility.py \
+  --output-json results/speaker-utility.json \
+  --output-md results/speaker-utility.md
 ```
 
-**Success criteria:**
-- Enriched condition wins >60% (LLM-as-judge)
-- At least 3 clear examples where speaker info helps
+The offline check measures reference token overlap on five synthetic conversations. Test both renderings, the tie policy, ordered input identity and the count of scored comparisons. Invalid inputs, empty selections and unavailable requested providers must leave a diagnostic result with no invented preferences.
+
+For a study of summary quality, use a separately authorized and representative sample. Record the generator and judge for each comparison, review speaker attribution and commitments, and report coverage alongside the win rate. The optional OpenAI modes send text to the provider. The [semantic tag check](SEMANTIC_BENCHMARK.md) measures extraction against structured references separately.
 
 ---
 
