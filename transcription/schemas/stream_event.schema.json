@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://slower-whisper.dev/schemas/stream_event.json",
   "title": "StreamEventEnvelope",
-  "description": "Server-to-client event envelope for WebSocket streaming protocol (v2.1). Every server message uses this envelope format to provide consistent metadata for event ordering, timing, and context. See docs/STREAMING_ARCHITECTURE.md section 11 for complete specification.",
+  "description": "Shared envelope catalog for Python components. Validate mounted /stream messages against #StableWebSocketEvent and start options against #StableWebSocketConfig. See docs/STREAMING_API.md. The separate HTTP batch-result stream uses its own legacy envelope.",
   "type": "object",
   "required": ["event_id", "stream_id", "type", "ts_server", "payload"],
   "properties": {
@@ -194,6 +194,67 @@
     }
   ],
   "$defs": {
+    "StableWebSocketConfig": {
+      "$anchor": "StableWebSocketConfig",
+      "description": "Allowed START_SESSION config. The service owns transport and replay limits.",
+      "type": "object",
+      "properties": {
+        "sample_rate": {"const": 16000},
+        "audio_format": {"const": "pcm_s16le"},
+        "channels": {"const": 1},
+        "max_gap_sec": {"type": "number", "minimum": 0.1, "maximum": 10, "default": 1.0},
+        "enable_diarization": {"const": false},
+        "enable_prosody": {"const": false},
+        "enable_emotion": {"const": false},
+        "enable_categorical_emotion": {"const": false}
+      },
+      "additionalProperties": false
+    },
+    "StableWebSocketEvent": {
+      "$anchor": "StableWebSocketEvent",
+      "$ref": "#",
+      "description": "Wire events sent by /stream. The client redacts attach_token before public iteration.",
+      "properties": {
+        "type": {"enum": ["SESSION_STARTED", "PARTIAL", "FINALIZED", "ERROR", "SESSION_ENDED", "PONG"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"type": {"const": "SESSION_STARTED"}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "required": ["session_id", "attach_token", "attachment_epoch", "last_audio_sequence",
+                  "disconnect_ttl_sec", "resumed", "replayed_events", "replayed_durable",
+                  "replayed_transient", "disconnected_seconds"]
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"type": {"enum": ["PARTIAL", "FINALIZED"]}}},
+          "then": {
+            "required": ["segment_id", "ts_audio_start", "ts_audio_end"],
+            "properties": {
+              "segment_id": {"type": "string"},
+              "ts_audio_start": {"type": "number"},
+              "ts_audio_end": {"type": "number"},
+              "payload": {
+                "required": ["revision", "text", "start_sample", "end_sample", "sample_rate", "final", "final_reason"],
+                "properties": {
+                  "segment": {
+                    "required": ["speaker_id"],
+                    "properties": {
+                      "speaker_id": {"type": "null"},
+                      "audio_state": {"type": "null"}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "ServerMessageType": {
       "type": "string",
       "enum": [
@@ -212,7 +273,7 @@
         "BARGE_IN",
         "END_OF_TURN_HINT"
       ],
-      "description": "Server message types sent from server to client. Includes v2.0 core types and v2.1 reflex/physics types."
+      "description": "Component event catalog, including optional hooks outside the stable service."
     },
     "SessionStartedPayload": {
       "type": "object",

@@ -11,6 +11,7 @@ from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .api import transcribe_file
@@ -20,6 +21,7 @@ from .service_serialization import _transcript_to_dict
 from .service_settings import HTTP_413_TOO_LARGE, MAX_AUDIO_SIZE_MB
 from .service_sse import _generate_sse_transcription
 from .service_validation import safe_audio_suffix, save_upload_file_streaming, validate_audio_format
+from .source_identity import safe_source_name
 
 logger = logging.getLogger(__name__)
 
@@ -305,22 +307,24 @@ async def transcribe_audio(
 
 @router.post(
     "/transcribe/stream",
-    summary="Transcribe audio with streaming results (SSE)",
+    summary="Return a completed batch transcription as SSE (deprecated)",
+    deprecated=True,
     description=(
-        "Upload an audio file and receive transcription results as a stream "
-        "of Server-Sent Events (SSE). Events use the same envelope format as "
-        "WebSocket streaming for API consistency. Each event contains segment "
-        "data as it's transcribed, enabling progressive display of results."
+        "Experimental batch-result stream. The complete upload is transcribed and optional "
+        "speaker assignment finishes before any segment is emitted. Results use FINALIZED, "
+        "SESSION_ENDED or ERROR. No partial hypotheses, replay or resume. "
+        "Use POST /transcribe for batch JSON or WebSocket /stream for live PCM."
     ),
     tags=["Transcription"],
     response_class=StreamingResponse,
     responses={
         200: {
-            "description": "SSE stream of transcription events",
+            "description": "Completed batch results delivered as SSE",
+            "headers": {"X-Transcription-Mode": {"schema": {"type": "string", "enum": ["batch"]}}},
             "content": {
                 "text/event-stream": {
                     "example": (
-                        'data: {"event_id": 1, "stream_id": "sse-abc123", "type": "PARTIAL", '
+                        'data: {"event_id": 1, "stream_id": "sse-abc123", "type": "FINALIZED", '
                         '"ts_server": 1705123456789, "segment_id": "seg-0", '
                         '"ts_audio_start": 0.0, "ts_audio_end": 2.5, '
                         '"payload": {"segment": {"id": 0, "start": 0.0, "end": 2.5, '
@@ -428,61 +432,7 @@ async def transcribe_audio_streaming(
         ),
     ] = False,
 ) -> StreamingResponse:
-    """
-    Stream transcription results as Server-Sent Events (SSE).
-
-    This endpoint provides real-time streaming of transcription results,
-    emitting events as each segment is transcribed. Events use the same
-    envelope format as WebSocket streaming for API consistency.
-
-    Event types (in envelope.type field):
-    - `PARTIAL`: Intermediate segment during transcription
-    - `FINALIZED`: Final segment with complete transcription
-    - `SESSION_ENDED`: Stream complete with statistics and metadata
-    - `ERROR`: Error occurred, includes code, message, and recoverable flag
-
-    Event envelope format:
-        {
-            "event_id": 1,           // Monotonically increasing per stream
-            "stream_id": "sse-...",  // Unique stream identifier
-            "type": "PARTIAL",       // Event type
-            "ts_server": 17051...,   // Server timestamp (ms)
-            "segment_id": "seg-0",   // Segment ID (for segment events)
-            "ts_audio_start": 0.0,   // Audio timestamp start (seconds)
-            "ts_audio_end": 2.5,     // Audio timestamp end (seconds)
-            "payload": {...}         // Event-specific data
-        }
-
-    Example SSE format:
-        data: {"event_id": 1, "type": "PARTIAL", "payload": {"segment": {...}}}
-
-        data: {"event_id": 2, "type": "FINALIZED", "payload": {"segment": {...}}}
-
-        data: {"event_id": 3, "type": "SESSION_ENDED", "payload": {"stats": {...}}}
-
-    Args:
-        audio: Uploaded audio file (any format supported by ffmpeg)
-        model: Whisper model size (tiny, base, small, medium, large-v3)
-        language: Language code for transcription, or None for auto-detect
-        device: Device to use ('cuda' for GPU, 'cpu' for CPU)
-        compute_type: Precision for model inference
-        task: 'transcribe' or 'translate' (to English)
-        enable_diarization: Whether to run speaker diarization (pyannote.audio)
-        diarization_device: Device for diarization ('cuda', 'cpu', or 'auto')
-        min_speakers: Minimum expected speaker count hint
-        max_speakers: Maximum expected speaker count hint
-        overlap_threshold: Minimum overlap ratio required to assign a speaker
-        word_timestamps: Enable word-level timestamps in the response
-
-    Returns:
-        StreamingResponse with Content-Type: text/event-stream
-
-    Raises:
-        400: Invalid configuration or unsupported audio format
-        413: File too large
-        422: Validation error in request parameters
-        500: Internal transcription error
-    """
+    """Return a deprecated SSE response for one complete, request-owned transcription."""
 
     from .audio_io import normalize_single
 
@@ -552,10 +502,9 @@ async def transcribe_audio_streaming(
             detail="Invalid transcription configuration. Check parameter values.",
         ) from error
 
-    # Create temporary directory for processing
-    tmpdir = tempfile.mkdtemp()
-    tmpdir_path = Path(tmpdir)
-
+    source_name = safe_source_name(audio.filename)
+    temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    tmpdir_path = Path(temporary.name)
     try:
         safe_suffix = safe_audio_suffix(audio.filename)
         random_id = secrets.token_hex(16)
@@ -589,49 +538,32 @@ async def transcribe_audio_streaming(
                 detail="Audio normalization failed: output file not created.",
             )
 
-        # Create async generator for SSE events
         async def generate_with_cleanup() -> AsyncGenerator[str, None]:
-            """Wrapper that ensures cleanup after streaming completes."""
             try:
-                async for event in _generate_sse_transcription(norm_path, config, word_timestamps):
+                async for event in _generate_sse_transcription(
+                    norm_path, config, word_timestamps, source_name=source_name
+                ):
                     yield event
             finally:
-                # Clean up temporary directory
-                import shutil
-
-                try:
-                    shutil.rmtree(tmpdir, ignore_errors=True)
-                except Exception as cleanup_err:
-                    logger.debug("Failed to clean up temp dir: %s", cleanup_err)
-
-        logger.info(
-            "Starting SSE streaming transcription: model=%s, device=%s",
-            model,
-            device,
-        )
+                temporary.cleanup()
 
         return StreamingResponse(
             generate_with_cleanup(),
+            background=BackgroundTask(temporary.cleanup),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",  # Disable nginx buffering
+                "X-Accel-Buffering": "no",
+                "X-Transcription-Mode": "batch",
             },
         )
 
     except HTTPException:
-        # Clean up on HTTP errors
-        import shutil
-
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        temporary.cleanup()
         raise
     except Exception as e:
-        # Clean up on unexpected errors
-        import shutil
-
-        shutil.rmtree(tmpdir, ignore_errors=True)
-        logger.exception("Unexpected error setting up SSE stream")
+        temporary.cleanup()
+        logger.exception("Unexpected error setting up SSE batch results")
         raise HTTPException(
             status_code=500,
             detail="Unexpected error setting up transcription stream",

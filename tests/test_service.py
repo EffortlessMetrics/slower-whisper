@@ -1238,11 +1238,9 @@ class TestTranscribeStreamingEndpoint:
         assert response.status_code == 200
         content = response.text
 
-        # New envelope format uses data: {envelope_json}
-        # Should contain PARTIAL or FINALIZED segment events
-        assert '"type": "PARTIAL"' in content or '"type": "FINALIZED"' in content
-        # Should contain SESSION_ENDED event
-        assert '"type": "SESSION_ENDED"' in content
+        assert response.headers["x-transcription-mode"] == "batch"
+        events = _parse_sse_events(content)
+        assert [event["type"] for event in events] == ["FINALIZED", "FINALIZED", "SESSION_ENDED"]
 
     @patch("transcription.asr_engine.TranscriptionEngine")
     @patch("transcription.audio_io.normalize_single")
@@ -1374,7 +1372,7 @@ class TestTranscribeStreamingEndpoint:
     @patch("transcription.asr_engine.TranscriptionEngine")
     @patch("transcription.audio_io.normalize_single")
     @patch("transcription.service_transcribe.validate_audio_format")
-    def test_stream_progress_events(
+    def test_completed_sse_segment_counts(
         self,
         mock_validate_audio: MagicMock,
         mock_normalize: MagicMock,
@@ -1383,7 +1381,7 @@ class TestTranscribeStreamingEndpoint:
         sample_wav_bytes: bytes,
         sample_transcript: Transcript,
     ) -> None:
-        """Test that progress events are emitted."""
+        """Final statistics reflect the completed batch."""
         mock_engine = MagicMock()
         mock_engine.transcribe_file.return_value = sample_transcript
         mock_engine_class.return_value = mock_engine
@@ -1401,8 +1399,6 @@ class TestTranscribeStreamingEndpoint:
         )
 
         events = _parse_sse_events(response.text)
-        # New format doesn't have explicit progress events; uses PARTIAL/FINALIZED
-        # Verify we have segment events (PARTIAL or FINALIZED)
         segment_events = [e for e in events if e["type"] in ("PARTIAL", "FINALIZED")]
 
         # Should have at least one segment event
@@ -1413,7 +1409,8 @@ class TestTranscribeStreamingEndpoint:
         assert len(session_ended) == 1
         stats = session_ended[0]["data"].get("stats", {})
         # Stats should track segment counts
-        assert "segments_finalized" in stats or "segments_partial" in stats
+        assert stats["segments_finalized"] == len(sample_transcript.segments)
+        assert stats["segments_partial"] == 0
 
     @patch("transcription.audio_io.normalize_single")
     @patch("transcription.service_transcribe.validate_audio_format")

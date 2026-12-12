@@ -509,7 +509,7 @@ def test_wire_messages_validate_against_the_shipped_schema():
         .read_text(encoding="utf-8")
     )
     Draft202012Validator.check_schema(schema)
-    validator = Draft202012Validator(schema)
+    validator = Draft202012Validator(schema).evolve(schema={"$ref": "#StableWebSocketEvent"})
     with TestClient(application()) as client, client.websocket_connect("/stream") as connection:
         connection.send_json(start_message())
         connection.send_json(audio_message(pcm(16_000, 900), 1))
@@ -524,6 +524,14 @@ def test_wire_messages_validate_against_the_shipped_schema():
             assert not errors, (kind, errors)
             if kind in {"PARTIAL", "FINALIZED"}:
                 assert event["payload"]["segment"]["speaker_id"] is None
+                without_revision = dict(event["payload"])
+                without_revision.pop("revision")
+                assert not validator.is_valid({**event, "payload": without_revision})
+                for extra in ({"speaker_id": "spk_0"}, {"audio_state": {}}):
+                    segment = {**event["payload"]["segment"], **extra}
+                    assert not validator.is_valid(
+                        {**event, "payload": {**event["payload"], "segment": segment}}
+                    )
                 assert not validator.is_valid(
                     {**event, "payload": {**event["payload"], "final": kind == "PARTIAL"}}
                 )
@@ -615,3 +623,71 @@ def test_server_honors_ten_second_gap_independent_of_ingress_message_limit():
         assert final["type"] == "FINALIZED" and final["payload"]["text"] == "samples:8000"
         connection.send_json({"type": "END_SESSION"})
         assert receive_json_bounded(connection)["type"] == "SESSION_ENDED"
+
+
+def test_stable_config_schema_matches_negotiation_and_defaults():
+    import json
+    from importlib.resources import files
+
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(
+        files("transcription").joinpath("schemas/stream_event.schema.json").read_text()
+    )
+    config_validator = Draft202012Validator(schema).evolve(
+        schema={"$ref": "#StableWebSocketConfig"}
+    )
+    stable = schema["$defs"]["StableWebSocketConfig"]["properties"]
+    defaults = {k: v.get("const", v.get("default")) for k, v in stable.items()}
+    config_validator.validate({})
+    config_validator.validate(defaults)
+    client_defaults = StreamingConfig()
+    assert all(
+        getattr(client_defaults, k) == v for k, v in defaults.items() if hasattr(client_defaults, k)
+    )
+    with TestClient(application()) as client:
+        response = client.get("/stream/config").json()
+        assert response["default_config"] == defaults
+        assert response["schemas"] == {
+            "config": "stream_event.schema.json#StableWebSocketConfig",
+            "server": "stream_event.schema.json#StableWebSocketEvent",
+        }
+        assert (
+            response["message_types"]["server"]
+            == schema["$defs"]["StableWebSocketEvent"]["properties"]["type"]["enum"]
+        )
+        assert response["supported_sample_rates"] == [defaults["sample_rate"]]
+        assert response["supported_audio_formats"] == [defaults["audio_format"]]
+        assert response["supported_channels"] == [defaults["channels"]]
+        gap = stable["max_gap_sec"]
+        assert response["max_gap_sec_range"] == [gap["minimum"], gap["maximum"]]
+        assert response["optional_live_enrichment"] is False
+        assert response["resume"] == {
+            "scope": "process",
+            "requires_attach_token": True,
+            "max_live_attachments": 1,
+        }
+        with client.websocket_connect("/stream") as socket:
+            socket.send_json({"type": "START_SESSION", "config": defaults})
+            assert receive_json_bounded(socket)["type"] == "SESSION_STARTED"
+            socket.send_json({"type": "END_SESSION"})
+            assert receive_json_bounded(socket)["type"] == "SESSION_ENDED"
+        for invalid in (
+            {"enable_diarization": True},
+            {"enable_prosody": True},
+            {"enable_emotion": True},
+            {"enable_categorical_emotion": True},
+            {"enable_semantics": True},
+            {"channels": 2},
+            {"sample_rate": 44100},
+            {"audio_format": "mp3"},
+            {"max_gap_sec": 10.1},
+        ):
+            assert not config_validator.is_valid(invalid)
+            assert client.post("/stream/sessions", params=invalid).status_code == 422
+            with client.websocket_connect("/stream") as socket:
+                socket.send_json({"type": "START_SESSION", "config": invalid})
+                error = receive_json_bounded(socket)
+                assert error["type"] == "ERROR"
+                assert error["payload"]["code"] == "streaming_audio_unsupported"
+    assert DeterministicEngine.calls == []

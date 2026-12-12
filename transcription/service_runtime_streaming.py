@@ -741,6 +741,10 @@ async def get_stream_config(request: Request) -> JSONResponse:
             "supported_sample_rates": [16_000],
             "supported_channels": [1],
             "optional_live_enrichment": False,
+            "schemas": {
+                "config": "stream_event.schema.json#StableWebSocketConfig",
+                "server": "stream_event.schema.json#StableWebSocketEvent",
+            },
             "resume": {
                 "scope": "process",
                 "requires_attach_token": True,
