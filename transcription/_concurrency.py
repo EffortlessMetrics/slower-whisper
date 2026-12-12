@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import islice
 from typing import TypeVar
@@ -30,7 +30,9 @@ def completed_results(fn: Callable[[_T], _R], items: Iterable[_T], *, workers: i
             pending.update(executor.submit(fn, item) for item in islice(source, len(done)))
 
 
-def ordered_results(fn: Callable[[_T], _R], items: Iterable[_T], *, workers: int) -> Iterator[_R]:
+def ordered_results(
+    fn: Callable[[_T], _R], items: Iterable[_T], *, workers: int
+) -> Generator[_R, None, None]:
     """Keep input order while bounding the number of unconsumed results on Python 3.12+."""
     if workers < 1:
         raise ValueError("workers must be positive")
