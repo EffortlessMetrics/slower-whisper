@@ -32,7 +32,14 @@ PROBE = ROOT / "scripts" / "installed_public_capability_probe.py"
 
 
 def exercise(
-    *, artifact: Path, profile: str, python: str, constraints: Path, results: Path, real: bool
+    *,
+    artifact: Path,
+    profile: str,
+    python: str,
+    constraints: Path,
+    results: Path,
+    real: bool,
+    document: dict,
 ) -> None:
     kind = "wheel" if artifact.suffix == ".whl" else "sdist"
     label = f"{kind}-{profile}-{python}"
@@ -85,12 +92,29 @@ def exercise(
             )
             install("httpx")
         probe = shutil.copy(PROBE, work)
-        run(isolated, "-I", probe, profile)
+        run(
+            isolated,
+            "-I",
+            probe,
+            profile,
+            "--version",
+            document["version"],
+            "--build-id",
+            document["build_id"],
+            "--commit",
+            document["commit"],
+        )
 
         tests = []
         options = []
         if profile == "base":
-            tests = ["test_semantic_async_bridge.py", "test_compat_contract.py"]
+            tests = [
+                "test_semantic_async_bridge.py",
+                "test_compat_contract.py",
+                "test_asr_engine.py",
+                "test_asr_vad_negotiation.py",
+                "test_store_blank_text.py",
+            ]
             options = ["-W", "error"]
             if real:
                 tests.append("test_smoke_compat.py")
@@ -99,10 +123,32 @@ def exercise(
                 shutil.copy(ROOT / audio, work / audio)
         elif profile == "api":
             install("pytest-asyncio")
+            env["SLOWER_WHISPER_INSTALLED_CLI_PARITY"] = "1"
+            env["PATH"] = str(isolated.parent) + os.pathsep + env["PATH"]
             tests = [
+                # Runtime readiness, REST and the public result surfaces.
+                "test_service_lifecycle.py",
+                "test_service_runtime.py",
+                "test_service_health.py",
+                "test_service_runtime_transcribe.py",
+                "test_service_serialization.py",
+                "test_service_source_identity.py",
+                "test_sse_batch_contract.py",
+                "test_cli_surface_parity.py",
+                "test_pipeline_surface_parity.py",
+                "test_provenance_surfaces.py",
+                "test_surface_parity.py",
+                # VAD, one-writer transport, replay, reconnect and the client.
+                "test_incremental_asr.py",
+                "test_streaming_packetization.py",
                 "test_public_streaming_real_asr.py",
                 "test_streaming_reconnect.py",
-                "test_sse_batch_contract.py",
+                "test_streaming_delivery_edges.py",
+                "test_streaming_rest.py",
+                "test_streaming_client.py",
+                "test_streaming_transport.py",
+                "test_websocket_streaming.py",
+                "test_websocket_real_asr_source_policy.py",
             ]
             options = ["-p", "pytest_asyncio.plugin"]
         elif profile in ("emotion", "full", "enrich"):
@@ -144,7 +190,7 @@ def main() -> None:
     parser.add_argument("--sha256", required=True, help="Input receipt hash from the build job")
     parser.add_argument("--commit", required=True)
     parser.add_argument("--python", choices=["3.12", "3.13"], required=True)
-    parser.add_argument("--group", choices=PROFILES)
+    parser.add_argument("--group", choices=[*PROFILES, "published"])
     parser.add_argument("--results", type=Path, default=Path("qualification"))
     parser.add_argument("--real", action="store_true", help="Run real tiny CPU compatibility smoke")
     args = parser.parse_args()
@@ -154,7 +200,10 @@ def main() -> None:
     if sorted(all_profiles) != sorted(expected):
         raise ValueError("Classify and exercise every declared runtime extra exactly once")
     document = verify(args.dist, args.sha256, args.commit)
-    profiles = PROFILES[args.group] if args.group else all_profiles
+    if args.group == "published":
+        profiles = ("base", "api")
+    else:
+        profiles = PROFILES[args.group] if args.group else all_profiles
     results = args.results.resolve()
     results.mkdir(parents=True, exist_ok=True)
     constraints = results / "constraints.txt"
@@ -182,6 +231,7 @@ def main() -> None:
                 constraints=constraints,
                 results=results,
                 real=args.real,
+                document=document,
             )
     summary = dict(
         document, python=args.python, profiles=profiles, real_cpu=args.real and "base" in profiles

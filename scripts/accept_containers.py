@@ -11,16 +11,18 @@ import json
 import os
 import shutil
 import subprocess
-import sys
-import tarfile
 import tempfile
 import time
 from pathlib import Path
 
 if __package__:
-    from .qualify_artifacts import ROOT, digest, record, verify
+    from .build_distributions import build as build_pair
+    from .build_distributions import checkout_commit
+    from .qualify_artifacts import ROOT, digest, verify
 else:
-    from qualify_artifacts import ROOT, digest, record, verify
+    from build_distributions import build as build_pair
+    from build_distributions import checkout_commit
+    from qualify_artifacts import ROOT, digest, verify
 
 # target, dependency profile, device
 IMAGES = {
@@ -45,29 +47,10 @@ def output(*cmd: str, stdin: str | None = None, timeout: int = 240) -> str:
 
 def local_pair(work: Path) -> tuple[Path, str, str]:
     """Keep generated package identity, lock checks and build products out of the checkout."""
-    commit = output("git", "rev-parse", "HEAD")
+    commit = checkout_commit()
     print(f"Building the committed product at {commit}", flush=True)
-    archive = work / "source.tar"
-    output("git", "archive", "--format=tar", "-o", str(archive), commit)
-    src = work / "source"
-    with tarfile.open(archive) as tar:
-        tar.extractall(src, filter="data")
-    build_id = "local-" + commit[:12]
-    subprocess.run(
-        [
-            sys.executable,
-            "scripts/write_build_info.py",
-            "--source-commit",
-            commit,
-            "--build-id",
-            build_id,
-        ],
-        check=True,
-        cwd=src,
-    )
-    subprocess.run(["uv", "build", "--python", "3.12"], cwd=src, check=True, timeout=300)
-    dist = src / "dist"
-    return dist, commit, record(dist, commit, build_id)
+    dist = work / "dist"
+    return dist, commit, build_pair(dist, commit, "local-" + commit[:12])
 
 
 def stage_inputs(context: Path, dist: Path, manifest: dict) -> dict[str, str]:

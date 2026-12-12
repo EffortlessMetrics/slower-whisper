@@ -12,6 +12,11 @@ import zipfile
 from email.parser import BytesParser
 from pathlib import Path
 
+if __package__:
+    from .release_version import artifact_version
+else:
+    from release_version import artifact_version
+
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
 REQUIRED = {
@@ -74,8 +79,11 @@ def inventory(
     else:
         metadata = files["PKG-INFO"]
     package = BytesParser().parsebytes(metadata, headersonly=True)
-    if (package["Name"], package["Version"]) != (PROJECT["name"], PROJECT["version"]):
-        raise ValueError("Distribution name or version differs from pyproject.toml")
+    if (package["Name"], package["Version"]) != (
+        PROJECT["name"],
+        artifact_version(PROJECT["version"], build_id),
+    ):
+        raise ValueError("Distribution name or version differs from the intended package")
     if not package.get_payload().strip():
         raise ValueError("Missing distribution description")
     if set(package.get_all("Provides-Extra", [])) != set(PROJECT["optional-dependencies"]):
@@ -109,7 +117,7 @@ def receipt(directory: Path, commit: str, build_id: str) -> dict:
     return {
         "commit": commit,
         "build_id": build_id,
-        "version": PROJECT["version"],
+        "version": artifact_version(PROJECT["version"], build_id),
         "artifacts": {path.name: digest(path) for path in (wheel, sdist)},
     }
 

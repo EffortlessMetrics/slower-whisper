@@ -1,6 +1,14 @@
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        type: string
+        required: true
+      manifest-sha256:
+        type: string
+        required: true
   push:
     branches: [main]
   pull_request:
@@ -30,8 +38,8 @@ on:
 
 # Cancel in-progress runs when a new workflow with the same group name is triggered
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: source-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
@@ -239,8 +247,20 @@ jobs:
       - name: Set up Python
         run: uv python install 3.12
 
-      - name: Build wheel
+      - name: Build a development wheel
+        if: inputs.artifact-name == ''
         run: uv build
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: inputs.artifact-name != ''
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: dist
+      - name: Verify the accepted release pair before the wheel smoke
+        if: inputs.artifact-name != ''
+        env:
+          MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+        run: python scripts/qualify_artifacts.py --commit "$GITHUB_SHA" --verify "$MANIFEST_SHA256"
 
       - name: Install wheel in clean environment
         run: |
@@ -306,7 +326,8 @@ jobs:
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
-        if: matrix.python-version == '3.12'
+        # Reusable release runs verify the same code without sending another report.
+        if: matrix.python-version == '3.12' && inputs.artifact-name == ''
         with:
           files: ./coverage.xml
           flags: unittests

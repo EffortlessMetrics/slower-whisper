@@ -289,15 +289,23 @@ def _probe_audio(profile: str) -> None:
 def main() -> None:
     import slower_whisper
     import transcription
+    from transcription.build_info import get_package_build_info
 
     parser = argparse.ArgumentParser()
     parser.add_argument("profile")
-    profile = parser.parse_args().profile
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--build-id", required=True)
+    args = parser.parse_args()
+    profile = args.profile
+    identity = get_package_build_info()
+    assert identity.build_id == args.build_id
+    assert identity.source_commit == args.commit[:12]
     assert sys.flags.isolated and __debug__
     for module in (slower_whisper, transcription):
         path = Path(module.__file__).resolve()
         assert path.is_relative_to(sys.prefix) and "site-packages" in path.parts, path
-        assert module.__version__ == version("slower-whisper")
+        assert module.__version__ == version("slower-whisper") == args.version
     assert find_spec("transcription.historian") is None
     if profile == "base":
         _probe_base()
