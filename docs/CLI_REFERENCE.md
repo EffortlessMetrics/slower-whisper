@@ -194,16 +194,29 @@ checks both outcomes using a small fixture.
 Convert a saved transcript into one output file. Choose the required
 `--format` from `csv`, `html`, `textgrid` and `vtt`. The default output
 replaces the input extension with `.csv`, `.html`, `.TextGrid` or `.vtt`.
-Use `--output PATH` to choose another destination. Existing output is replaced.
+Use `--output PATH` to choose another destination. Select a different file from
+the source transcript. The CLI rejects aliases including hard links. A writer
+replaces an existing file only after the whole export has been written and
+closed successfully.
 
 ```bash
 slower-whisper export whisper_json/meeting.json --format vtt
+slower-whisper export whisper_json/meeting.json --format html
 slower-whisper export whisper_json/meeting.json --format csv --unit turns --output turns.csv
 ```
 
 The default `--unit segments` emits one row or cue per ASR segment.
 `--unit turns` uses speaker turns when present and falls back to segments
 otherwise. The command prints the output path when it succeeds.
+
+Open the HTML file offline or print it from your browser. It contains the
+transcript, speaker labels, timestamps and styles in one file. Text and
+speakers follow their own reading direction. Timestamps stay left to right.
+The file includes the source filename and transcript text, so share it only
+with people authorized to read the transcript.
+
+The HTML, CSV and WebVTT writers process one row at a time. Loading the source
+JSON still requires memory proportional to its size.
 
 ---
 

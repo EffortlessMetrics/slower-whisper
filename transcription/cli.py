@@ -864,9 +864,17 @@ def _default_export_path(input_path: Path, fmt: str) -> Path:
 
 
 def _handle_export_command(args: argparse.Namespace) -> int:
-    transcript = api_module.load_transcript(args.transcript)
     output_path = args.output or _default_export_path(args.transcript, args.format)
-    export_transcript(transcript, args.format, output_path, unit=args.unit)
+    try:
+        # A missing directory in "new/../input.json" can appear during export.
+        if output_path.resolve() == args.transcript.resolve() or (
+            output_path.exists() and output_path.samefile(args.transcript)
+        ):
+            raise ConfigurationError("Choose an export destination different from the input.")
+        transcript = api_module.load_transcript(args.transcript)
+        export_transcript(transcript, args.format, output_path, unit=args.unit)
+    except (OSError, ValueError) as exc:
+        raise ConfigurationError(f"Could not export transcript: {exc}") from exc
     print(f"[done] Wrote {args.format} to {output_path}")
     return 0
 

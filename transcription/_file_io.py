@@ -13,10 +13,15 @@ from typing import IO
 
 
 @contextmanager
-def atomic_text(destination: Path) -> Iterator[IO[str]]:
+def atomic_text(destination: Path, *, newline: str | None = None) -> Iterator[IO[str]]:
     """Keep the last complete file visible until the replacement is closed."""
     stream = NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=destination.parent, prefix=".slower-whisper-", delete=False
+        mode="w",
+        encoding="utf-8",
+        newline=newline,
+        dir=destination.parent,
+        prefix=".slower-whisper-",
+        delete=False,
     )
     temporary = Path(stream.name)
     try:
