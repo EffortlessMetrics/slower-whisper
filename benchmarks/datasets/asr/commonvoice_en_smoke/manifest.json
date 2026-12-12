@@ -3,7 +3,7 @@
   "id": "commonvoice_en_smoke",
   "track": "asr",
   "split": "smoke",
-  "description": "Common Voice English smoke slice - 15 fixed clips covering accent/noise variance for ASR regression testing",
+  "description": "English smoke selection template for 15 separately staged Common Voice clips",
   "source": {
     "name": "Mozilla Common Voice",
     "url": "https://commonvoice.mozilla.org/",
@@ -16,12 +16,13 @@
     "notes": "Audio is CC0. IMPORTANT: Do not attempt to identify speakers. Do not redistribute the dataset."
   },
   "download": {
-    "method": "huggingface",
+    "method": "manual",
+    "instructions_url": "https://commonvoice.mozilla.org/",
     "dataset": "mozilla-foundation/common_voice_17_0",
     "config": "en",
     "split": "test",
     "requires_auth": true,
-    "notes": "Requires accepting terms on Hugging Face. Use stage_commonvoice.py to download selected clips."
+    "notes": "Supply an authorized selection and matching recordings. The repository includes example IDs and prompts only."
   },
   "audio_format": {
     "sample_rate": 48000,
@@ -38,17 +39,16 @@
   "sample_source": {
     "method": "selection_file",
     "file": "selection.csv",
-    "notes": "Fixed 15 clips selected for deterministic regression testing. Clips chosen for accent/quality variance."
+    "notes": "The example rows demonstrate the local format. Use path and sentence columns for a provider selection."
   },
   "meta": {
     "created_at": "2026-01-21T00:00:00Z",
-    "total_duration_s": 180,
     "sample_count": 15,
     "language": "en",
     "domain": "diverse",
-    "speech_type": "spontaneous",
+    "speech_type": "read",
     "quality": "mixed",
     "pinned_cv_version": "17.0",
-    "notes": "Messy real-world audio with accent variance, mic variance, and background noise. Complements clean LibriSpeech for realistic ASR evaluation."
+    "notes": "Actual duration, accent mix and audio quality depend on the separately staged selection."
   }
 }

@@ -18,91 +18,24 @@ Usage:
 
 import argparse
 import json
+import sys
 from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from transcription._file_io import atomic_text
+from transcription.benchmark.recordings import read_ami_annotation
 
 
 def fix_annotation_file(path: Path, dry_run: bool = False) -> dict:
-    """Fix field names in a single annotation file.
-
-    Args:
-        path: Path to annotation JSON file
-        dry_run: If True, don't modify the file
-
-    Returns:
-        Dict with keys:
-        - 'changed': bool, whether any changes were made
-        - 'fixes': list of field name changes applied
-    """
-    with open(path) as f:
-        data = json.load(f)
-
-    fixes = []
-    changed = False
-
-    # Fix reference_summary -> summary
-    if "reference_summary" in data and "summary" not in data:
-        data["summary"] = data.pop("reference_summary")
-        fixes.append("reference_summary → summary")
-        changed = True
-
-    # Fix reference_transcript -> transcript
-    if "reference_transcript" in data and "transcript" not in data:
-        data["transcript"] = data.pop("reference_transcript")
-        fixes.append("reference_transcript → transcript")
-        changed = True
-
-    # Fix reference_speakers -> speakers (less common)
-    if "reference_speakers" in data and "speakers" not in data:
-        data["speakers"] = data.pop("reference_speakers")
-        fixes.append("reference_speakers → speakers")
-        changed = True
-
-    # Remove redundant fields that are just duplicates
-    removed = []
-    if "meeting_id" in data:
-        # meeting_id is redundant (encoded in filename)
-        removed.append("meeting_id")
-        data.pop("meeting_id")
-        changed = True
-
-    if "participants" in data and "metadata" in data:
-        # Move participants to metadata if metadata exists
-        if "num_speakers" not in data["metadata"]:
-            data["metadata"]["num_speakers"] = data.pop("participants")
-            removed.append("participants (moved to metadata.num_speakers)")
-            changed = True
-
-    if "scenario" in data and "metadata" in data:
-        # Move scenario to metadata if metadata exists
-        if "scenario" not in data["metadata"]:
-            data["metadata"]["scenario"] = data.pop("scenario")
-            removed.append("scenario (moved to metadata.scenario)")
-            changed = True
-
-    # Ensure metadata exists if we need to add top-level fields to it
-    if "metadata" not in data:
-        # Collect any top-level fields that should be in metadata
-        metadata_fields = {}
-        for key in ["scenario", "participants", "duration", "roles"]:
-            if key in data:
-                metadata_fields[key] = data.pop(key)
-                removed.append(f"{key} (moved to metadata)")
-                changed = True
-
-        if metadata_fields:
-            data["metadata"] = metadata_fields
-
-    if changed and not dry_run:
-        # Write back with clean formatting
-        with open(path, "w") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")  # Add trailing newline
-
-    return {
-        "changed": changed,
-        "fixes": fixes,
-        "removed": removed,
-    }
+    """Rename only documented legacy keys and keep all other annotation data."""
+    data, fixes = read_ami_annotation(path)
+    if fixes and not dry_run:
+        with atomic_text(path) as stream:
+            json.dump(data, stream, indent=2, ensure_ascii=False, allow_nan=False)
+            stream.write("\n")
+    return {"changed": bool(fixes), "fixes": fixes, "removed": []}
 
 
 def main():
@@ -153,8 +86,14 @@ def main():
         return 0
 
     total_changed = 0
+    failed = False
     for json_file in sorted(json_files):
-        result = fix_annotation_file(json_file, dry_run=args.dry_run)
+        try:
+            result = fix_annotation_file(json_file, dry_run=args.dry_run)
+        except (ValueError, OSError) as exc:
+            print(f"Could not convert {json_file.name} ({exc})", file=sys.stderr)
+            failed = True
+            continue
 
         if result["changed"]:
             total_changed += 1
@@ -174,10 +113,8 @@ def main():
     else:
         print(f"Summary: {total_changed}/{len(json_files)} files modified")
 
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.exit(main())

@@ -29,6 +29,7 @@
     {
       "id": "smoke_neutral_001",
       "audio": "audio/smoke_neutral_001.wav",
+      "sha256": "f751e57d3c1009755bc8b5ddf14826a71a2e49e747e621c85e957104bb3be258",
       "duration_s": 3.0,
       "language": "en",
       "emotion_label": "neutral",
@@ -41,6 +42,7 @@
     {
       "id": "smoke_happy_001",
       "audio": "audio/smoke_happy_001.wav",
+      "sha256": "8a4923965331b44ed912f2c91da907ad1c9a4bfc20627abeec7c9e89240d961e",
       "duration_s": 3.0,
       "language": "en",
       "emotion_label": "happy",
@@ -53,6 +55,7 @@
     {
       "id": "smoke_sad_001",
       "audio": "audio/smoke_sad_001.wav",
+      "sha256": "91a18b0817832ab8bf87cbee305b6f65387b7d7202d9ccaf626d812fa91fb5b5",
       "duration_s": 3.0,
       "language": "en",
       "emotion_label": "sad",

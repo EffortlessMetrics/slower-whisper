@@ -30,9 +30,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -42,25 +45,6 @@ from scripts import benchmark_corpus as corpus
 get_cache_dir = corpus.get_cache_dir
 MANIFEST_DIR = corpus.fixture_root() / "datasets"
 LIBRISPEECH_SPLITS = corpus.SPLITS
-
-AMI_TEST_MEETINGS = [
-    "ES2002a",
-    "ES2002b",
-    "ES2002c",
-    "ES2002d",
-    "ES2003a",
-    "ES2003b",
-    "ES2003c",
-    "ES2003d",
-    "ES2004a",
-    "ES2004b",
-    "ES2004c",
-    "ES2004d",
-    "ES2005a",
-    "ES2005b",
-    "ES2005c",
-    "ES2005d",
-]
 
 AMI_DEV_MEETINGS = [
     "ES2006a",
@@ -127,121 +111,75 @@ def verify_librispeech(split: str) -> tuple[bool, list[str]]:
 
 
 def check_ami_status() -> DatasetStatus:
-    """Check AMI Meeting Corpus installation status."""
-    cache_dir = get_cache_dir()
-    ami_dir = cache_dir / "diarization" / "ami-headset"
+    """Check the selected pairs rather than treating a directory as a usable dataset."""
+    path = get_cache_dir() / "diarization" / "ami-headset"
+    try:
+        from transcription.benchmark.inventory import selected_samples
+        from transcription.benchmark.recordings import ami_root
 
-    if not ami_dir.exists():
+        path = ami_root(get_cache_dir())
+        samples = selected_samples("diarization", "ami", "test")
+        size_mb = sum(row.audio_path.stat().st_size for row in samples) / (1024 * 1024)
         return DatasetStatus(
-            id="ami-headset",
-            track="diarization",
-            available=False,
-            path=None,
-            sample_count=None,
-            size_on_disk_mb=None,
-            notes="Not downloaded. See docs/AMI_SETUP.md for instructions.",
+            "ami-headset",
+            "diarization",
+            True,
+            path,
+            len(samples),
+            size_mb,
+            f"{len(samples)} local test recordings paired with speaker references",
         )
-
-    audio_dir = ami_dir / "audio"
-    rttm_dir = ami_dir / "rttm"
-
-    if not audio_dir.exists():
-        return DatasetStatus(
-            id="ami-headset",
-            track="diarization",
-            available=False,
-            path=ami_dir,
-            sample_count=None,
-            size_on_disk_mb=None,
-            notes="Directory exists but audio/ subdirectory missing.",
-        )
-
-    # Count audio files
-    wav_files = list(audio_dir.glob("*.wav"))
-    rttm_files = list(rttm_dir.glob("*.rttm")) if rttm_dir.exists() else []
-
-    # Calculate size
-    total_size = sum(f.stat().st_size for f in wav_files)
-    size_mb = total_size / (1024 * 1024)
-
-    notes = f"Found {len(wav_files)} audio files, {len(rttm_files)} RTTM files"
-    if len(wav_files) < 16:
-        notes += " (expected 16 for test split)"
-
-    return DatasetStatus(
-        id="ami-headset",
-        track="diarization",
-        available=len(wav_files) > 0,
-        path=ami_dir,
-        sample_count=len(wav_files),
-        size_on_disk_mb=size_mb,
-        notes=notes,
-    )
+    except (ValueError, OSError, KeyError, TypeError, ImportError) as exc:
+        return DatasetStatus("ami-headset", "diarization", False, path, 0, None, str(exc))
 
 
-def setup_ami_rttm(force: bool = False) -> bool:
-    """Download and setup AMI RTTM reference files.
-
-    The AMI audio files must be downloaded manually due to license requirements,
-    but the RTTM reference annotations can be generated from public sources.
-
-    Args:
-        force: Force regeneration even if exists
-
-    Returns:
-        True if successful
-    """
-    cache_dir = get_cache_dir()
-    ami_dir = cache_dir / "diarization" / "ami-headset"
-    rttm_dir = ami_dir / "rttm"
-
-    print(f"\n{'=' * 60}")
-    print("AMI RTTM Reference Annotations")
-    print("=" * 60)
-
-    if rttm_dir.exists() and not force:
-        rttm_files = list(rttm_dir.glob("*.rttm"))
-        if len(rttm_files) >= 16:
-            print(f"  RTTM files already exist: {rttm_dir}")
-            print(f"  Found {len(rttm_files)} RTTM files")
-            print("  Use --force to regenerate")
-            return True
-
-    print("  NOTE: AMI audio files require manual download.")
-    print("  See docs/AMI_SETUP.md for complete instructions.")
-    print()
-    print("  To download RTTM reference files, you can use pyannote.database:")
-    print()
-    print("    pip install pyannote.database")
-    print("    pip install pyannote.audio")
-    print()
-    print("  Or download from the AMI website:")
-    print("    https://groups.inf.ed.ac.uk/ami/download/")
-    print()
-    print("  Expected RTTM location: {rttm_dir}")
-
-    # Create directory structure
-    rttm_dir.mkdir(parents=True, exist_ok=True)
-    (ami_dir / "audio").mkdir(parents=True, exist_ok=True)
-    (ami_dir / "splits").mkdir(parents=True, exist_ok=True)
-
-    # Create split files
-    test_split = ami_dir / "splits" / "test.txt"
-    dev_split = ami_dir / "splits" / "dev.txt"
-
-    test_split.write_text("\n".join(AMI_TEST_MEETINGS) + "\n")
-    dev_split.write_text("\n".join(AMI_DEV_MEETINGS) + "\n")
-
-    print("\n  Created split files:")
-    print(f"    {test_split} ({len(AMI_TEST_MEETINGS)} meetings)")
-    print(f"    {dev_split} ({len(AMI_DEV_MEETINGS)} meetings)")
-
+def _create_split(path: Path, ids: list[str]) -> bool:
+    """Publish a complete file without replacing a concurrently created selection."""
+    if path.exists():
+        return False
+    with TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_text("\n".join(ids) + "\n", encoding="utf-8")
+        try:
+            path.hardlink_to(staged)
+        except FileExistsError:
+            return False
     return True
 
 
-# =============================================================================
-# CALLHOME Notes
-# =============================================================================
+def setup_ami_rttm(force: bool = False) -> bool:
+    """Prepare empty directories and missing split lists. Never rewrite a local selection."""
+    root = get_cache_dir() / "diarization" / "ami-headset"
+    try:
+        manifest = corpus.fixture_root() / "datasets/diarization/ami-headset/manifest.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        meetings = data["test_meetings"]
+        if (
+            not isinstance(meetings, list)
+            or not meetings
+            or len(set(meetings)) != len(meetings)
+            or len(meetings) != data["meta"]["sample_count"]
+            or not all(
+                isinstance(key, str) and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]*", key)
+                for key in meetings
+            )
+        ):
+            raise ValueError("Invalid AMI test selection")
+        for name in ("audio", "rttm", "splits"):
+            (root / name).mkdir(parents=True, exist_ok=True)
+        for split, ids in (("test", meetings), ("dev", AMI_DEV_MEETINGS)):
+            path = root / "splits" / f"{split}.txt"
+            if _create_split(path, ids):
+                print(f"Created {path} ({len(ids)} meetings)")
+            else:
+                print(f"Kept existing split {path}")
+    except corpus.STAGING_ERRORS as exc:
+        print(f"Failed to prepare AMI layout. {exc}", file=sys.stderr)
+        return False
+    print(
+        f"Prepared {root}. Stage licensed audio and RTTM files as described in docs/AMI_SETUP.md."
+    )
+    return True
 
 
 def print_callhome_info():
@@ -260,7 +198,6 @@ def print_callhome_info():
     print("  - Complements AMI's meeting recordings")
     print()
     print("  License: LDC User Agreement")
-    print("  Cost: $0 for LDC members, ~$250 for non-members")
     print("  URL: https://catalog.ldc.upenn.edu/LDC97S42")
     print()
     print("  If your institution has LDC membership, contact your library")
@@ -339,15 +276,12 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     # Smoke datasets
     print()
-    print("Smoke Datasets (always available)")
-    print("-" * 70)
-    smoke_asr = MANIFEST_DIR / "asr" / "smoke" / "manifest.json"
-    smoke_diar = MANIFEST_DIR / "diarization" / "smoke" / "manifest.json"
-    smoke_diar_tones = MANIFEST_DIR / "diarization" / "smoke_tones" / "manifest.json"
-    print(f"  asr-smoke        {'OK' if smoke_asr.exists() else 'Missing'}")
-    print(f"  diarization-smoke {'OK' if smoke_diar.exists() else 'Missing'}")
-    print(f"  diarization-smoke-tones {'OK' if smoke_diar_tones.exists() else 'Missing'}")
+    from scripts.fetch_datasets import load_all_manifests
 
+    print("Smoke datasets")
+    for dataset in load_all_manifests():
+        if dataset.is_smoke:
+            print(f"  {dataset.id} " + ("staged" if dataset.is_available else "missing files"))
     return 0
 
 
@@ -409,6 +343,24 @@ def cmd_verify(args: argparse.Namespace) -> int:
     """Verify a benchmark dataset installation."""
     dataset = args.dataset.lower()
 
+    if dataset == "ami":
+        from transcription.benchmark.inventory import selected_samples
+        from transcription.benchmark.recordings import ami_root
+
+        root = ami_root(get_cache_dir())
+        annotated = root.name == "ami" and not any((root / "rttm").glob("*.rttm"))
+        track = args.track or ("semantic" if annotated else "diarization")
+        try:
+            selected = selected_samples(track, "ami", args.split or "test")
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            print(f"Invalid AMI {track} selection ({exc})", file=sys.stderr)
+            return 1
+        print(f"Verified {len(selected)} AMI recordings for {track}.")
+        return 0
+    if args.track or args.split:
+        print("The --track and --split options apply to verify ami.", file=sys.stderr)
+        return 1
+
     if dataset.startswith("librispeech-"):
         split = dataset.replace("librispeech-", "")
         if split not in LIBRISPEECH_SPLITS:
@@ -426,15 +378,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 print(f"    - {err}")
             return 1
 
-    if dataset in ("ami", "ami-headset"):
-        print("Verifying AMI headset...")
-        status = check_ami_status()
-        if status.available:
-            print(f"  PASSED: {status.notes}")
-            return 0
-        else:
-            print(f"  FAILED: {status.notes}")
-            return 1
+    from scripts.fetch_datasets import find_dataset, verify_dataset
+
+    name = {"callhome": "callhome-english"}.get(dataset, dataset)
+    info = find_dataset(name)
+    if info:
+        valid, errors = verify_dataset(info)
+        print("Selection verified" if valid else "\n".join(errors))
+        return 0 if valid else 1
 
     print(f"ERROR: Unknown dataset: {dataset}")
     return 1
@@ -519,6 +470,12 @@ Environment:
     # verify command
     verify_parser = subparsers.add_parser("verify", help="Verify a dataset installation")
     verify_parser.add_argument("dataset", help="Dataset ID to verify")
+    verify_parser.add_argument(
+        "--track", choices=["semantic", "diarization", "streaming"], help="AMI task to verify"
+    )
+    verify_parser.add_argument(
+        "--split", choices=["train", "dev", "test", "all"], help="AMI selection (default test)"
+    )
 
     # hash command
     hash_parser = subparsers.add_parser("hash", help="Calculate SHA256 hash of a file")

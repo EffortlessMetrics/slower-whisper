@@ -2,13 +2,9 @@
 """
 Common Voice smoke slice staging script.
 
-Downloads and stages the fixed Common Voice EN smoke slice for ASR benchmarking.
-Only downloads the specific clips listed in selection.csv to ensure deterministic
-regression testing.
-
-Requirements:
-    - Hugging Face account with Common Voice terms accepted
-    - HF_TOKEN environment variable or huggingface-cli login
+Verify a local selection with the standard library. The example clip IDs are
+placeholders. Downloading requires provider paths selected from a version
+of Common Voice you are authorized to use and the optional datasets library.
 
 Usage:
     python benchmarks/scripts/stage_commonvoice.py
@@ -35,8 +31,14 @@ import json
 import logging
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.benchmark_corpus import fixture_root, get_cache_dir
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +48,7 @@ CV_DATASET = "mozilla-foundation/common_voice_17_0"
 CV_CONFIG = "en"
 CV_SPLIT = "test"
 
-# Default cache location
-DEFAULT_CACHE_DIR = (
-    Path.home() / ".cache" / "slower-whisper" / "benchmarks" / "commonvoice_en_smoke"
-)
+DATASET = "commonvoice_en_smoke"
 
 # Deterministic seed for clip selection
 SELECTION_SEED = "slower-whisper-commonvoice-en-smoke-v1"
@@ -96,34 +95,38 @@ SELECTION_SLOTS = [
 ]
 
 
-def get_selection_file() -> Path:
-    """Get path to selection.csv."""
-    return (
-        Path(__file__).parent.parent / "datasets" / "asr" / "commonvoice_en_smoke" / "selection.csv"
-    )
-
-
 def get_manifest_file() -> Path:
-    """Get path to manifest.json."""
-    return (
-        Path(__file__).parent.parent / "datasets" / "asr" / "commonvoice_en_smoke" / "manifest.json"
-    )
+    return fixture_root() / "datasets" / "asr" / DATASET / "manifest.json"
+
+
+def get_selection_file() -> Path:
+    path = get_manifest_file()
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    return path.parent / manifest["sample_source"]["file"]
 
 
 def load_selection() -> list[dict]:
-    """Load clip selection from CSV."""
-    selection_file = get_selection_file()
-    if not selection_file.exists():
-        raise FileNotFoundError(f"Selection file not found: {selection_file}")
-
-    clips = []
-    with open(selection_file) as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            clips.append(row)
-
-    logger.info(f"Loaded {len(clips)} clips from selection")
+    with get_selection_file().open(encoding="utf-8", newline="") as stream:
+        clips = list(csv.DictReader(stream))
+    names = set()
+    for row in clips:
+        key = _clip_id(row)
+        reference = row.get("expected_transcript") or row.get("sentence")
+        if not key or key in names or not reference or not reference.strip():
+            raise ValueError("Missing or duplicate clip identifier or missing reference")
+        names.add(key)
+    manifest = json.loads(get_manifest_file().read_text(encoding="utf-8"))
+    if not clips or len(clips) != manifest["meta"]["sample_count"]:
+        raise ValueError("Selection length does not match the manifest")
     return clips
+
+
+def _clip_id(row: dict) -> str:
+    path = (row.get("path") or "").strip()
+    name = Path(path).stem if path else (row.get("clip_id") or "").strip()
+    if Path(name).name != name:
+        raise ValueError("Invalid clip name")
+    return name
 
 
 def compute_sha256(filepath: Path) -> str:
@@ -374,7 +377,6 @@ def write_selection_csv(clips: list[dict[str, Any]], output_path: Path) -> None:
         "slot_bucket",
         "slot_feature",
         "path",
-        "client_id",
         "accent",
         "sentence",
         "up_votes",
@@ -402,50 +404,36 @@ def stage_clips(output_dir: Path, verify: bool = False) -> dict:
     Returns:
         Dict with staging results including any errors
     """
-    try:
-        from datasets import load_dataset
-    except ImportError:
-        logger.error("datasets library not installed. Run: pip install datasets")
-        sys.exit(1)
-
     selection = load_selection()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     results: dict[str, list] = {"staged": [], "verified": [], "errors": [], "skipped": []}
-
-    # Support both old format (clip_id) and new format (path)
-    def get_clip_path(clip: dict) -> str:
-        """Extract the clip path/filename from selection row."""
-        if "path" in clip and clip["path"]:
-            return clip["path"]
-        # Fallback to old clip_id format
-        return clip.get("clip_id", "")
+    metadata = json.loads(get_manifest_file().read_text(encoding="utf-8"))
+    hashes = metadata["sample_source"].get("audio_sha256")
 
     if verify:
-        # Verify mode: check existing files
         for clip in selection:
-            clip_path = get_clip_path(clip)
-            clip_name = Path(clip_path).name if clip_path else ""
-
-            if not clip_name:
+            key = _clip_id(clip)
+            audio = output_dir / f"{key}.wav"
+            if not audio.is_file():
+                original = clip.get("path") or f"{key}.mp3"
+                audio = output_dir / Path(original).name
+            if not audio.is_file() or not audio.stat().st_size:
+                results["errors"].append({"clip_id": key, "error": "missing_or_empty_file"})
                 continue
-
-            # Try both .mp3 and .wav extensions
-            audio_path_wav = output_dir / clip_name.replace(".mp3", ".wav")
-            audio_path_mp3 = output_dir / clip_name
-
-            if audio_path_wav.exists():
-                results["verified"].append(clip_name)
-                logger.info(f"Verified: {clip_name}")
-            elif audio_path_mp3.exists():
-                results["verified"].append(clip_name)
-                logger.info(f"Verified: {clip_name}")
-            else:
-                results["errors"].append({"clip_id": clip_name, "error": "file_not_found"})
-
+            digest = compute_sha256(audio)
+            if hashes is not None and digest != hashes.get(key):
+                results["errors"].append({"clip_id": key, "error": "hash_mismatch"})
+                continue
+            results["verified"].append({"clip_id": key, "sha256": digest})
         return results
 
-    # Download mode
+    if any(not row.get("path") for row in selection):
+        raise ValueError(
+            "Example clip IDs are local placeholders. Use --verify for local audio or "
+            "supply a selection with licensed provider paths before downloading."
+        )
+    from datasets import load_dataset
+
+    output_dir.mkdir(parents=True, exist_ok=True)
     logger.info(f"Loading Common Voice {CV_VERSION} ({CV_CONFIG}) from Hugging Face...")
     logger.info(
         "Note: This requires accepting terms at "
@@ -465,7 +453,7 @@ def stage_clips(output_dir: Path, verify: bool = False) -> dict:
     # Support both old clip_id and new path column
     clip_paths = set()
     for clip in selection:
-        clip_path = get_clip_path(clip)
+        clip_path = clip["path"]
         if clip_path:
             # Store both full path and just the filename for matching
             clip_paths.add(clip_path)
@@ -487,14 +475,18 @@ def stage_clips(output_dir: Path, verify: bool = False) -> dict:
 
             if audio_array is not None:
                 # Save as WAV for consistency
-                output_path = output_dir / clip_name.replace(".mp3", ".wav")
+                output_path = output_dir / (Path(clip_name).stem + ".wav")
 
                 try:
                     import soundfile as sf
 
-                    sf.write(output_path, audio_array, sample_rate)
-
-                    sha256 = compute_sha256(output_path)
+                    with tempfile.TemporaryDirectory(dir=output_dir) as temp:
+                        staged = Path(temp) / output_path.name
+                        sf.write(staged, audio_array, sample_rate)
+                        sha256 = compute_sha256(staged)
+                        if hashes is not None and hashes.get(output_path.stem) != sha256:
+                            raise ValueError("Staged clip hash mismatch")
+                        staged.replace(output_path)
                     results["staged"].append(
                         {
                             "clip_id": clip_name,
@@ -517,7 +509,7 @@ def stage_clips(output_dir: Path, verify: bool = False) -> dict:
     found_names = {Path(p).name for p in found_paths if p}
 
     for clip in selection:
-        clip_path = get_clip_path(clip)
+        clip_path = clip["path"]
         clip_name = Path(clip_path).name if clip_path else ""
 
         if clip_path not in found_paths and clip_name not in found_names:
@@ -528,58 +520,21 @@ def stage_clips(output_dir: Path, verify: bool = False) -> dict:
 
 
 def update_manifest_with_hashes(results: dict) -> None:
-    """Update manifest.json with SHA256 hashes from staged files."""
+    """Record only portable hashes, after all selected local files pass validation."""
     manifest_file = get_manifest_file()
-    if not manifest_file.exists():
-        logger.warning("Manifest file not found, skipping hash update")
-        return
-
-    with open(manifest_file) as f:
-        manifest = json.load(f)
-
-    # Build samples list from staged results
-    samples = []
-    selection = load_selection()
-
-    # Build index supporting both old (clip_id) and new (path) formats
-    selection_by_id: dict[str, dict] = {}
-    for c in selection:
-        # Index by filename (from path or clip_id)
-        if "path" in c and c["path"]:
-            filename = Path(c["path"]).name
-            selection_by_id[filename] = c
-        if "clip_id" in c:
-            selection_by_id[c["clip_id"]] = c
-
-    for staged in results.get("staged", []):
-        clip_id = staged["clip_id"]
-        sel = selection_by_id.get(clip_id, {})
-
-        # Support both old format (expected_transcript) and new format (sentence)
-        transcript = sel.get("sentence", sel.get("expected_transcript", ""))
-
-        samples.append(
-            {
-                "id": clip_id.replace(".mp3", "").replace(".wav", ""),
-                "audio": staged["output_path"],
-                "sha256": staged["sha256"],
-                "duration_s": float(sel.get("duration_s", 0)),
-                "language": "en",
-                "reference_transcript": transcript,
-                "license": "CC0-1.0",
-                "source": "common-voice",
-                "accent": sel.get("accent", ""),
-                "notes": sel.get("slot_bucket", "") + "/" + sel.get("slot_feature", ""),
-            }
-        )
-
-    manifest["samples"] = samples
-    manifest["meta"]["sample_count"] = len(samples)
-
-    with open(manifest_file, "w") as f:
-        json.dump(manifest, f, indent=2)
-
-    logger.info(f"Updated manifest with {len(samples)} samples")
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    hashes = {_clip_id(clip): clip["sha256"] for clip in results["staged"] + results["verified"]}
+    if (
+        results["errors"]
+        or results["skipped"]
+        or set(hashes) != {_clip_id(row) for row in load_selection()}
+    ):
+        raise ValueError("Refusing to replace a complete selection with a partial one")
+    manifest["sample_source"]["audio_sha256"] = hashes
+    with tempfile.TemporaryDirectory(dir=manifest_file.parent) as temp:
+        replacement = Path(temp) / manifest_file.name
+        replacement.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        replacement.replace(manifest_file)
 
 
 def main() -> int:
@@ -590,8 +545,8 @@ def main() -> int:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=DEFAULT_CACHE_DIR,
-        help=f"Output directory for audio files (default: {DEFAULT_CACHE_DIR})",
+        default=get_cache_dir() / DATASET,
+        help="Directory for the selected recordings in the benchmark cache",
     )
     parser.add_argument(
         "--verify", action="store_true", help="Only verify existing files, don't download"
@@ -646,7 +601,13 @@ def main() -> int:
     logger.info(f"  Output: {args.output_dir}")
     logger.info(f"  Mode: {'verify' if args.verify else 'download'}")
 
-    results = stage_clips(args.output_dir, verify=args.verify)
+    try:
+        results = stage_clips(args.output_dir, verify=args.verify)
+        if args.update_manifest and not (results["errors"] or results["skipped"]):
+            update_manifest_with_hashes(results)
+    except (OSError, KeyError, TypeError, ValueError, ImportError) as exc:
+        logger.error("Cannot stage the selection. %s", exc)
+        return 1
 
     # Print summary
     print("\n" + "=" * 60)
@@ -667,12 +628,7 @@ def main() -> int:
         for skip in results["skipped"]:
             print(f"  - {skip['clip_id']}: {skip['reason']}")
 
-    # Update manifest if requested
-    if args.update_manifest and results["staged"]:
-        update_manifest_with_hashes(results)
-
-    # Exit with error if any clips failed
-    if results["errors"]:
+    if results["errors"] or results["skipped"]:
         return 1
 
     return 0

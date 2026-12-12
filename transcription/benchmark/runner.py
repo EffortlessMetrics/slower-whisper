@@ -27,12 +27,16 @@ class BenchmarkRunner:
     def __init__(self, track: str, dataset: str, split: str = "test"):
         self.track = track
         self.dataset = dataset
-        self.split = "smoke" if dataset in {"smoke", "smoke_tones"} else split
+        self.split = (
+            "smoke" if dataset in {"smoke", "smoke_tones", "commonvoice_en_smoke"} else split
+        )
         self.options: dict[str, Any] = {}
         self.runtime: dict[str, str] = {}
 
     def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        raise NotImplementedError
+        from .inventory import selected_samples
+
+        return selected_samples(self.track, self.dataset, self.split, limit)
 
     def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
         raise NotImplementedError

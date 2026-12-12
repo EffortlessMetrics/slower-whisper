@@ -28,7 +28,7 @@ In an **installed** environment, use `slower-whisper` directly. The wheel and sd
 | `diarization` | `smoke`, `smoke_tones`, `ami`, `callhome`, `libricss` | DER and JER against reference turns. The default smoke pipeline is a stub. |
 | `streaming` | `smoke`, `librispeech`, `ami` | Time to first text, completion time, throughput and RTF through the service's incremental revision controller. |
 | `semantic` | `ami` | Local tag evaluation against gold labels by default. Summary scoring requires a configured external service. |
-| `emotion` | `iemocap` | Categorical accuracy and weighted F1 on clips with reference labels. |
+| `emotion` | `iemocap`, `smoke` | Categorical accuracy and weighted F1 on clips with reference labels. The bundled tones check the pipeline only. |
 
 Run examples after staging the corresponding data and dependencies.
 
@@ -57,7 +57,9 @@ The streaming workload has no microphone pacing, network, send queue or concurre
 
 ## Supported datasets
 
-The offline smoke set uses committed synthetic speech. `smoke_tones` exercises diarization mechanics. The Common Voice smoke selection needs separately staged recordings. Use `--dry-run` for manifest validation before starting a run. It cannot guarantee a model download, inference or provider access.
+See the [dataset inventory](../benchmarks/DATASETS.md) for the available selections and access terms. Offline ASR and streaming share the synthetic speech fixtures. `smoke_tones` exercises diarization mechanics. Use `--dry-run` to preview the exact ordered selection without loading a model. Each track accepts the applicable manifest ID or its short CLI name.
+
+A valid catalog entry can describe an unstaged corpus. Check the staged count and the first IDs printed. A listed external dataset has a readable first selection. Use `uv run --locked python scripts/fetch_datasets.py verify --dataset ID` to check the complete selected set. For split-specific selections, a preview with `--limit` checks only the requested prefix.
 
 | Corpus | Setup | Notes |
 | --- | --- | --- |
@@ -66,6 +68,7 @@ The offline smoke set uses committed synthetic speech. `smoke_tones` exercises d
 | [CALLHOME](CALLHOME_SETUP.md) | Requires LDC access. | American English telephone conversations. |
 | [LibriCSS](LIBRICSS_SETUP.md) | Follow the corpus instructions. | Overlapped speech. |
 | [IEMOCAP](IEMOCAP_SETUP.md) | Requires registration and a signed agreement. | Emotion references across sessions. |
+| [Common Voice](COMMONVOICE_SETUP.md) | Stage a private CSV and matching recordings. | The example rows are a template. |
 
 Use `python scripts/setup_benchmark_datasets.py status` to inspect the external data layout from a checkout. Do not commit restricted recordings, reference transcripts or provider responses.
 

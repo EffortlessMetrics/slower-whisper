@@ -43,6 +43,7 @@ from .benchmark.baselines import (
     compare_with_baseline,
     create_baseline_from_result,
 )
+from .benchmark.inventory import supported_datasets
 from .benchmark.results import BenchmarkMetric, BenchmarkReceipt, BenchmarkResult, write_document
 from .benchmark.runner import BenchmarkRunner
 from .benchmark.semantic_metrics import (
@@ -55,12 +56,6 @@ from .benchmarks import (
     EvalSample,
     benchmark_fixtures,
     get_benchmarks_root,
-    iter_ami_meetings,
-    iter_callhome,
-    iter_iemocap_clips,
-    iter_libricss,
-    iter_smoke_diarization,
-    iter_smoke_diarization_tones,
     list_available_benchmarks,
 )
 from .semantic import KeywordSemanticAnnotator
@@ -125,35 +120,35 @@ BENCHMARK_TRACKS: dict[str, TrackConfig] = {
     "asr": TrackConfig(
         name="ASR (Automatic Speech Recognition)",
         description="Evaluate transcription accuracy using WER/CER metrics",
-        supported_datasets=["smoke", "librispeech", "commonvoice_en_smoke"],
+        supported_datasets=supported_datasets("asr"),
         metrics=["wer", "cer", "completion_p50", "rtf", "throughput"],
         default_dataset="smoke",
     ),
     "diarization": TrackConfig(
         name="Speaker Diarization",
         description="Evaluate speaker segmentation using DER metrics",
-        supported_datasets=["smoke", "smoke_tones", "ami", "callhome", "libricss"],
+        supported_datasets=supported_datasets("diarization"),
         metrics=["der", "jer", "speaker_count_accuracy"],
         default_dataset="smoke",
     ),
     "streaming": TrackConfig(
         name="Streaming Performance",
         description="Evaluate latency and throughput for streaming transcription",
-        supported_datasets=["smoke", "librispeech", "ami"],
+        supported_datasets=supported_datasets("streaming"),
         metrics=["latency_p50", "latency_p99", "completion_p50", "throughput", "rtf"],
         default_dataset="smoke",
     ),
     "semantic": TrackConfig(
         name="Semantic Annotation",
         description="Evaluate semantic enrichment quality (summaries, actions, etc.)",
-        supported_datasets=["ami"],
+        supported_datasets=supported_datasets("semantic"),
         metrics=["faithfulness", "coverage", "clarity"],
         default_dataset="ami",
     ),
     "emotion": TrackConfig(
         name="Emotion Recognition",
         description="Evaluate emotion classification accuracy",
-        supported_datasets=["iemocap"],
+        supported_datasets=supported_datasets("emotion"),
         metrics=["accuracy", "f1_weighted", "confusion_matrix"],
         default_dataset="iemocap",
     ),
@@ -289,22 +284,9 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
             else:
                 os.environ[key] = previous
 
-    def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        if self.dataset == "smoke":
-            return list(iter_smoke_diarization(limit=limit))
-        elif self.dataset == "smoke_tones":
-            return list(iter_smoke_diarization_tones(limit=limit))
-        elif self.dataset == "ami":
-            return list(iter_ami_meetings(split=self.split, limit=limit))
-        elif self.dataset == "callhome":
-            return list(iter_callhome(split=self.split, limit=limit))
-        elif self.dataset == "libricss":
-            return list(iter_libricss(split=self.split, limit=limit))
-        raise ValueError(f"Dataset {self.dataset} not supported for diarization track")
-
     def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
         try:
-            from pyannote.core import Annotation, Segment
+            from pyannote.core import Segment, Timeline
             from pyannote.metrics.diarization import DiarizationErrorRate, JaccardErrorRate
         except ImportError as e:
             raise ImportError(
@@ -339,40 +321,27 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
             if device is not None:
                 self.runtime["device"] = str(device)
 
-        # 2. Prepare reference annotation
-        ref = Annotation()
-        ref_speakers = set()
-        for s in sample.reference_speakers:
-            ref[Segment(s["start"], s["end"])] = s["speaker_id"]
-            ref_speakers.add(s["speaker_id"])
+        from .benchmark.recordings import speaker_annotation
+        from .benchmark.timing import duration_seconds
 
-        # 3. Prepare hypothesis annotation
-        hyp = Annotation()
-        hyp_speakers = set()
-        for turn in turns:
-            hyp[Segment(turn.start, turn.end)] = turn.speaker_id
-            hyp_speakers.add(turn.speaker_id)
-
-        # 4. Calculate metrics
-        der_metric = DiarizationErrorRate()
-        jer_metric = JaccardErrorRate()
-
-        # pyannote.metrics handles speaker permutation automatically
-        try:
-            der = der_metric(ref, hyp)
-            jer = jer_metric(ref, hyp)
-        except Exception as e:
-            logger.error(f"Error calculating metrics: {e}")
-            logger.error(f"Ref: {ref}")
-            logger.error(f"Hyp: {hyp}")
-            raise
+        ref = speaker_annotation(
+            (s["start"], s["end"], s["speaker_id"]) for s in sample.reference_speakers
+        )
+        hyp = speaker_annotation((turn.start, turn.end, turn.speaker_id) for turn in turns)
+        duration = duration_seconds(sample.audio_path)
+        if duration <= 0:
+            raise ValueError("Cannot score an empty recording")
+        region = Timeline([Segment(0, duration)])
+        self.options["evaluation_region"] = "full-recording"
+        der = DiarizationErrorRate()(ref, hyp, uem=region)
+        jer = JaccardErrorRate()(ref, hyp, uem=region)
 
         return {
             "id": sample.id,
             "der": der * 100.0,  # Convert to percentage
             "jer": jer * 100.0,  # Convert to percentage
-            "speaker_count_ref": len(ref_speakers),
-            "speaker_count_hyp": len(hyp_speakers),
+            "speaker_count_ref": len(ref.labels()),
+            "speaker_count_hyp": len(hyp.labels()),
         }
 
     def aggregate_metrics(self, sample_results: list[dict[str, Any]]) -> list[BenchmarkMetric]:
@@ -501,11 +470,6 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
         """
         # Project root's benchmarks/data/speaker_analytics_samples directory
         return benchmark_fixtures() / "data" / "speaker_analytics_samples"
-
-    def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        if self.dataset == "ami":
-            return list(iter_ami_meetings(split=self.split, limit=limit, require_summary=True))
-        raise ValueError(f"Dataset {self.dataset} not supported for semantic track")
 
     def _load_gold_labels(self, meeting_id: str) -> dict[str, Any] | None:
         """Load gold labels from benchmarks/gold/semantic/{meeting_id}.json if exists."""
@@ -945,11 +909,6 @@ class EmotionBenchmarkRunner(BenchmarkRunner):
         "calm": "neutral",  # Best approximation
     }
 
-    def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        if self.dataset == "iemocap":
-            return list(iter_iemocap_clips(limit=limit))
-        raise ValueError(f"Dataset {self.dataset} not supported for emotion track")
-
     def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
         import librosa
 
@@ -1096,6 +1055,9 @@ def _select_dataset(track: str, dataset: str | None, split: str) -> tuple[str, s
     dataset = dataset or config.default_dataset
     if not dataset:
         raise ValueError(f"No default dataset for {track}")
+    from .benchmark.manifests import dataset_alias
+
+    dataset = dataset_alias(track, dataset)
     if dataset.startswith("librispeech-"):
         selected = dataset.removeprefix("librispeech-")
         if split not in ("test", selected):
@@ -1118,7 +1080,9 @@ def _select_dataset(track: str, dataset: str | None, split: str) -> tuple[str, s
             "train-other-500",
         }:
             raise ValueError(f"Unknown LibriSpeech split '{split}'")
-    if dataset in {"smoke", "smoke_tones"}:
+    if dataset == "iemocap" and split != "test":
+        raise ValueError("IEMOCAP uses the test selection defined in the manifest")
+    if dataset in {"smoke", "smoke_tones", "commonvoice_en_smoke"}:
         split = "smoke"
     return dataset, split
 
@@ -1189,6 +1153,8 @@ def handle_benchmark_list() -> int:
         print(f"     {info['description']}")
         print(f"     Path: {info['path']}")
         print(f"     Tasks: {', '.join(info.get('tasks', []))}")
+        if info.get("available_tasks") and info["available_tasks"] != info["tasks"]:
+            print(f"     Staged for: {', '.join(info['available_tasks'])}")
         if not info["available"]:
             print(f"     Setup: See {info['setup_doc']}")
 
@@ -1201,188 +1167,15 @@ def handle_benchmark_list() -> int:
 def _perform_dry_run_validation(
     track: str, dataset: str, split: str = "test", limit: int | None = None
 ) -> int:
-    """Perform dry-run validation for a benchmark dataset.
-
-    Validates manifest and configuration without running actual benchmarks.
-    Reports validation status, sample counts, and staging status.
-
-    Output format:
-        Dry-run validation for {track}/{dataset}:
-        [checkmark] Manifest found: {manifest_path}
-        [checkmark] Schema version: {version}
-        [checkmark] Samples defined: {count}
-        [warning] Audio files staged: {staged_count}/{total_count}
-
-        To stage audio: {staging_command}
-
-    Args:
-        track: Benchmark track name
-        dataset: Dataset name
-
-    Returns:
-        Exit code (0 = manifest valid, 1 = manifest invalid/missing)
-    """
-    import csv
-
-    # Unicode symbols for output
-    CHECK = "\u2713"  # checkmark
-    WARN = "\u26a0"  # warning sign
-
-    fixtures = benchmark_fixtures()
+    """Validate the same selection used by the runner without loading a model."""
+    from .benchmark.inventory import preview
 
     print(f"Dry-run validation for {track}/{dataset}:")
-
-    # Find manifest path based on track/dataset
-    if dataset == "commonvoice_en_smoke":
-        manifest_dir = fixtures / "datasets" / "asr" / "commonvoice_en_smoke"
-        manifest_path = manifest_dir / "manifest.json"
-    elif dataset == "smoke":
-        if track in {"asr", "streaming"}:
-            manifest_dir = fixtures / "datasets" / "asr" / "smoke"
-        elif track == "diarization":
-            manifest_dir = fixtures / "datasets" / "diarization" / "smoke"
-        else:
-            print(f"{WARN} Manifest found: No (unsupported track '{track}' for smoke dataset)")
-            return 1
-        manifest_path = manifest_dir / "manifest.json"
-    elif dataset == "smoke_tones":
-        if track != "diarization":
-            print(f"{WARN} Manifest found: No (dataset '{dataset}' only valid for diarization)")
-            return 1
-        manifest_dir = fixtures / "datasets" / "diarization" / "smoke_tones"
-        manifest_path = manifest_dir / "manifest.json"
-    elif dataset == "librispeech":
-        from .benchmark.inputs import preview_librispeech
-
-        try:
-            preview_librispeech(split, limit)
-            return 0
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            print(f"Invalid LibriSpeech selection ({exc})", file=sys.stderr)
-            return 1
-    elif dataset == "ami":
-        benchmarks_root = get_benchmarks_root()
-        ami_path = benchmarks_root / "ami"
-        if ami_path.exists():
-            print(f"{CHECK} Manifest found: {ami_path} (directory-based)")
-            print(f"{CHECK} Schema version: N/A (file-based dataset)")
-            # Count audio files
-            audio_files = list(ami_path.rglob("*.wav")) + list(ami_path.rglob("*.mp3"))
-            print(f"{CHECK} Samples defined: {len(audio_files)}")
-            print(f"{CHECK} Audio files staged: {len(audio_files)}/{len(audio_files)}")
-            print()
-            print("To stage audio: See docs/AMI_SETUP.md")
-            return 0
-        else:
-            print(f"{WARN} Manifest found: No (expected directory at {ami_path})")
-            print()
-            print("To stage audio: See docs/AMI_SETUP.md")
-            return 1
-    elif dataset == "iemocap":
-        benchmarks_root = get_benchmarks_root()
-        iemocap_path = benchmarks_root / "iemocap"
-        if iemocap_path.exists():
-            print(f"{CHECK} Manifest found: {iemocap_path} (directory-based)")
-            print(f"{CHECK} Schema version: N/A (file-based dataset)")
-            audio_files = list(iemocap_path.rglob("*.wav"))
-            print(f"{CHECK} Samples defined: {len(audio_files)}")
-            print(f"{CHECK} Audio files staged: {len(audio_files)}/{len(audio_files)}")
-            print()
-            print("To stage audio: See docs/IEMOCAP_SETUP.md")
-            return 0
-        else:
-            print(f"{WARN} Manifest found: No (expected directory at {iemocap_path})")
-            print()
-            print("To stage audio: See docs/IEMOCAP_SETUP.md")
-            return 1
-    else:
-        print(f"{WARN} Manifest found: No (unsupported dataset: {dataset})")
-        return 1
-
-    # For manifest-based datasets (commonvoice_en_smoke)
-    if not manifest_path.exists():
-        print(f"{WARN} Manifest found: No (expected at {manifest_path})")
-        return 1
-
     try:
-        with open(manifest_path, encoding="utf-8") as f:
-            manifest = json.load(f)
-    except json.JSONDecodeError as e:
-        print(f"{CHECK} Manifest found: {manifest_path}")
-        print(f"{WARN} Schema version: ERROR (invalid JSON: {e})")
+        preview(track, dataset, split, limit)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"Invalid selection ({exc})", file=sys.stderr)
         return 1
-
-    print(f"{CHECK} Manifest found: {manifest_path}")
-
-    schema_version = manifest.get("schema_version", "unknown")
-    print(f"{CHECK} Schema version: {schema_version}")
-
-    # Determine sample count
-    samples_in_manifest = manifest.get("samples", [])
-    sample_source = manifest.get("sample_source", {})
-    selection_file = sample_source.get("file")
-
-    total_count = 0
-    staged_count = 0
-
-    if samples_in_manifest:
-        # Samples are directly in the manifest
-        total_count = len(samples_in_manifest)
-        for sample in samples_in_manifest:
-            audio_rel = sample.get("audio")
-            if audio_rel:
-                audio_path = manifest_dir / audio_rel
-                if audio_path.exists():
-                    staged_count += 1
-        print(f"{CHECK} Samples defined: {total_count}")
-    elif selection_file:
-        # Samples are in a selection file (like commonvoice_en_smoke)
-        selection_path = manifest_dir / selection_file
-        if selection_path.exists():
-            try:
-                with open(selection_path, encoding="utf-8", newline="") as f:
-                    reader = csv.DictReader(f)
-                    rows = list(reader)
-                    total_count = len(rows)
-
-                    # Check for staged audio files
-                    audio_dir = manifest_dir / "audio"
-                    for row in rows:
-                        clip_id = row.get("clip_id", "")
-                        # Check common audio extensions
-                        for ext in [".mp3", ".wav", ".flac"]:
-                            audio_path = audio_dir / f"{clip_id}{ext}"
-                            if audio_path.exists():
-                                staged_count += 1
-                                break
-            except Exception as e:
-                print(f"{WARN} Samples defined: ERROR (failed to read {selection_file}: {e})")
-                return 1
-            print(f"{CHECK} Samples defined: {total_count} (from {selection_file})")
-        else:
-            print(f"{WARN} Samples defined: ERROR (selection file not found: {selection_path})")
-            return 1
-    else:
-        # Try to get count from meta
-        meta = manifest.get("meta", {})
-        total_count = meta.get("sample_count", 0)
-        print(f"{CHECK} Samples defined: {total_count} (from meta.sample_count)")
-
-    # Report staging status
-    if staged_count == total_count and total_count > 0:
-        print(f"{CHECK} Audio files staged: {staged_count}/{total_count}")
-    else:
-        print(f"{WARN} Audio files staged: {staged_count}/{total_count}")
-
-    print()
-
-    # Provide staging command
-    if dataset == "commonvoice_en_smoke":
-        staging_script = fixtures / "scripts" / "stage_commonvoice.py"
-        print(f"To stage audio: python {staging_script}")
-    else:
-        print(f"To stage audio: See documentation for {dataset}")
-
     return 0
 
 
@@ -1499,20 +1292,6 @@ def handle_benchmark_run(
     # Handle dry-run mode - validate manifest and exit early
     if dry_run:
         return _perform_dry_run_validation(track, dataset, split, limit)
-
-    # Check dataset availability
-    availability_key = dataset
-    if track == "diarization" and dataset == "smoke":
-        availability_key = "diarization-smoke"
-
-    available = list_available_benchmarks()
-    if availability_key in available and not available[availability_key]["available"]:
-        print(f"Warning: Dataset '{dataset}' is not staged.", file=sys.stderr)
-        print(
-            f"See {available[availability_key]['setup_doc']} for setup instructions.",
-            file=sys.stderr,
-        )
-        # Continue anyway - runner will fail with helpful error
 
     print(f"Running benchmark: {track}")
     print(f"  Dataset: {dataset}")
@@ -1631,6 +1410,8 @@ def handle_benchmark_status() -> int:
     for name, info in datasets.items():
         status = "[OK]" if info["available"] else "[MISSING]"
         print(f"  {status} {name}")
+        if info.get("available_tasks") and info["available_tasks"] != info["tasks"]:
+            print(f"     Staged for: {', '.join(info['available_tasks'])}")
 
     # Show baseline status
     baselines_dir = get_baselines_dir()

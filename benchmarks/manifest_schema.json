@@ -291,12 +291,27 @@
           "type": "string",
           "description": "Selection file name (for selection_file method)"
         },
+        "audio_sha256": {
+          "type": "object",
+          "description": "Optional full set of staged audio digests keyed by selection ID",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
         "notes": {
           "type": "string",
           "description": "Additional notes about sample source"
         }
       },
       "description": "Sample discovery configuration (alternative to explicit samples)"
+    },
+    "test_meetings": {
+      "description": "Ordered AMI meeting IDs for the default test selection",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"}
     },
     "sample_discovery": {
       "type": "object",

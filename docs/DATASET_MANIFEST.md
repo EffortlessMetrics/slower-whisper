@@ -1,330 +1,74 @@
-# Dataset Manifest Infrastructure
+# Dataset manifest contract
 
-This document describes the benchmark dataset manifest infrastructure for reproducible benchmarks.
+Keep one versioned `manifest.json` in `benchmarks/datasets/<track>/<dataset>/`. The [JSON Schema](../benchmarks/manifest_schema.json) uses draft 2020-12. The manifest describes the inputs. A [benchmark result](BENCHMARKS.md#output-format) records the actual selection and measurements. The [dataset inventory](../benchmarks/DATASETS.md) lists all supported IDs, access requirements and setup guides.
 
-## Overview
+## Quick start
 
-The manifest infrastructure provides:
-
-1. **Standardized schema** for describing benchmark datasets
-2. **Smoke datasets** committed to the repo for CI (always available)
-3. **Fetch script** for downloading datasets by name
-4. **Baseline store** for regression testing
-5. **CI integration** using manifests
-
-## Quick Start
+From a checkout with Python 3.12 or 3.13, use the development environment for schema checks, preview and scoring.
 
 ```bash
-# List all datasets
-python scripts/fetch_datasets.py list
-
-# Verify smoke datasets
-python scripts/fetch_datasets.py fetch --smoke
-
-# Run ASR benchmark on smoke dataset
-slower-whisper benchmark run --track asr --dataset smoke
-
-# Compare against baseline
-slower-whisper benchmark compare --track asr --dataset smoke
+uv sync --locked --extra dev
+uv run --locked python scripts/fetch_datasets.py list
+uv run --locked python scripts/fetch_datasets.py validate
+uv run --locked python scripts/fetch_datasets.py fetch --smoke
+uv run --locked python scripts/fetch_datasets.py verify --dataset asr-smoke
+uv run --locked slower-whisper benchmark run --track streaming --dataset smoke --limit 1 --dry-run
 ```
 
-## Directory Structure
+`fetch --smoke` checks the bundled fixtures. It leaves separately licensed data alone. `validate` checks catalog metadata and download declarations without requesting a model or corpus. `verify` checks the staged files. The preview uses the same readers and ordered selection as the runner.
 
-```
-benchmarks/
-├── manifest_schema.json           # JSON Schema for manifest validation
-├── baselines/                     # Baseline results for regression testing
-│   ├── asr/
-│   │   ├── librispeech.json       # Full dataset baseline
-│   │   └── smoke.json             # Smoke test baseline
-│   └── diarization/
-│       ├── ami.json
-│       └── smoke.json
-├── datasets/                      # Dataset manifests
-│   ├── asr/
-│   │   ├── smoke/                 # CI smoke tests (always available)
-│   │   │   └── manifest.json
-│   │   ├── librispeech-test-clean/
-│   │   │   └── manifest.json
-│   │   └── commonvoice_en_smoke/
-│   │       ├── manifest.json
-│   │       └── selection.csv
-│   └── diarization/
-│       ├── smoke/
-│       │   └── manifest.json
-│       ├── ami-headset/
-│       │   └── manifest.json
-│       └── callhome-english/
-│           └── manifest.json
-└── data/                          # Committed smoke test data
-    ├── asr/audio/
-    │   ├── call_center_narrowband.wav
-    │   ├── team_sync_meeting.wav
-    │   └── status_update_clean.wav
-    └── diarization/
-        ├── synthetic_2speaker.wav
-        ├── synthetic_2speaker.rttm
-        └── ...
-```
+## Required fields
 
-## Manifest Schema
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | Integer `1`. A breaking format change requires a new version and migration plan. |
+| `id` | Unique lowercase identifier. The CLI also accepts historical aliases such as `ami` for `ami-headset`. |
+| `track` | Owning track, matching the containing directory. Streaming reuses ASR or meeting recordings. |
+| `split` | `train`, `dev`, `test` or `smoke`. An archive such as `librispeech-test-clean` identifies its specific split in the ID and extraction path. |
+| `source` | Source name. Supply the upstream URL, release and citation where available. |
+| `license` | ID and name. Include applicable access and redistribution conditions and a link to the terms. |
+| `meta` | Creation date and sample count. Document units, selection rules and the scope of totals. |
 
-All manifests follow `benchmarks/manifest_schema.json` (JSON Schema draft 2020-12).
+A committed fixture's count is exact. For an external corpus, distinguish the full catalog size, the target subset and the number of pairs actually scored. An ID or license entry confers no access rights.
 
-### Required Fields
+## Explicit samples
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `schema_version` | int | Always 1 |
-| `id` | string | Unique dataset identifier |
-| `track` | string | Benchmark track (asr, diarization, etc.) |
-| `split` | string | Dataset split (smoke, test, dev, train) |
-| `source` | object | Dataset provenance |
-| `license` | object | License information |
-| `meta` | object | Aggregate statistics |
+Use [ASR smoke](../benchmarks/datasets/asr/smoke/manifest.json) or [diarization smoke](../benchmarks/datasets/diarization/smoke/manifest.json) as a working example. Each entry in `samples` has a unique `id` and an `audio` path relative to the manifest. Bundled fixtures include a lowercase SHA-256 digest of the actual audio bytes, duration in seconds, language and source. Document the default audio format. Use a per-sample `sample_rate` for exceptions.
 
-### Sample Definition
+| Track | Reference and verification |
+| --- | --- |
+| ASR | `reference_transcript` and `sha256`. Use a nonempty transcript in the language of the recording. |
+| Streaming | The same ASR recordings and references, or explicitly staged meeting audio. Latency and throughput are measured at run time. |
+| Diarization | `reference_rttm`, `audio_sha256` and `rttm_sha256`. Use one recording ID per file. Each RTTM speaker row supplies a start and a positive duration in seconds. |
+| Emotion | `emotion_label` and `sha256`. The included labels are assigned to synthetic tones. |
 
-Smoke datasets list individual samples. `audio_format.sample_rate` is the default in Hz. A sample's `sample_rate` overrides it for mixed-rate fixtures such as the 8 kHz support call in the ASR smoke set. Durations describe the original recordings.
+The reader verifies selected fixture hashes before inference. Missing files, duplicate selected IDs or mismatched references stop the run. A partial selection cannot silently skip an unavailable recording and substitute another.
 
-```json
-{
-  "samples": [
-    {
-      "id": "sample_001",
-      "audio": "../../../data/asr/audio/sample.wav",
-      "sha256": "abc123...",
-      "duration_s": 6.5,
-      "language": "en",
-      "reference_transcript": "Ground truth text.",
-      "license": "MIT",
-      "source": "synthetic-tts"
-    }
-  ]
-}
-```
+## Discovered samples
 
-### Sample Discovery
+Use an empty `samples` list when recordings live outside the checkout. The following discovery methods are in use.
 
-For large datasets, samples are discovered dynamically:
+- [LibriSpeech](LIBRISPEECH_SETUP.md) uses the default HTTP download method with an official URL, `size_bytes`, `sha256` and `extraction_path`. The installer validates the archive and each chapter. It records a per-file index. A later `verify` rechecks the index, every recording and transcript, pair counts and speaker totals.
+- [AMI](AMI_SETUP.md), [CALLHOME](CALLHOME_SETUP.md) and [LibriCSS](LIBRICSS_SETUP.md) describe an ordered local selection under `splits/`. Use the same ID for audio and RTTM. Named split files take precedence over directory enumeration. A directory with no split files can serve as one local test selection.
+- [IEMOCAP](IEMOCAP_SETUP.md) uses session folders and tab-separated consensus rows. The reader orders recordings by session and path and omits explicit no-consensus clips.
+- [Common Voice](COMMONVOICE_SETUP.md) uses `sample_source.method` set to `selection_file` and a CSV path in `sample_source.file`. A private selection can include `sample_source.audio_sha256`, a map of clip IDs to file hashes.
 
-```json
-{
-  "samples": [],
-  "sample_discovery": {
-    "method": "filesystem",
-    "pattern": "**/*.flac",
-    "transcript_pattern": "**/*.trans.txt",
-    "transcript_format": "librispeech"
-  }
-}
-```
+Download authorization and annotation provenance remain the operator's responsibility. For manually staged material, verification checks the selected local files and references. It cannot certify a provider's complete release. Keep private IDs, licenses and recordings outside version control.
 
-Or using a splits file:
+## Portable paths and results
 
-```json
-{
-  "samples": [],
-  "sample_discovery": {
-    "method": "splits_file",
-    "splits_file": "splits/test.txt",
-    "audio_pattern": "audio/{meeting_id}.wav",
-    "rttm_pattern": "rttm/{meeting_id}.rttm"
-  }
-}
-```
+`SLOWER_WHISPER_BENCHMARK_FIXTURES` points to the root containing `manifest_schema.json`, `datasets/` and `data/`. The source tree supplies it by default. Use a separate copy when running an installed wheel. `SLOWER_WHISPER_BENCHMARKS` points to the external corpus directory. It overrides `$SLOWER_WHISPER_CACHE_ROOT/benchmarks`.
 
-### Expected Baseline
+A receipt includes the digest of the applicable manifest and a separate digest over the ordered samples and reference content. A local selection with no corresponding manifest can still be identified by its sample digest. Input limits, compute settings and the actual backend matter when comparing results. Historical `expected_baseline` values in a manifest have no gating authority. Use a [retained reference](../benchmarks/baselines/README.md) and the [CI replay instructions](CI_CHECKS.md#inspect-the-evidence).
 
-Manifests may contain historical estimates for context. Only a [verified reference](BENCHMARKS.md#baselines) supplies the measurements used by the CI gate.
+## Adding a dataset
 
-```json
-{
-  "expected_baseline": {
-    "wer": {
-      "value": 5.0,
-      "tolerance": 5.0,
-      "unit": "%",
-      "notes": "TTS audio is clean; WER should be low."
-    }
-  }
-}
-```
-
-## Smoke Datasets
-
-Smoke datasets are minimal datasets committed to the repository for quick CI validation.
-
-### Characteristics
-
-- Small (few seconds of audio)
-- Always available (no download required)
-- Synthetic or permissively licensed
-- Deterministic results
-- Fast to run (typically <60 seconds)
-
-### Available Smoke Datasets
-
-| Dataset | Track | Samples | Duration | Description |
-|---------|-------|---------|----------|-------------|
-| asr-smoke | ASR and streaming | 3 | 21.144s | Synthetic TTS audio |
-| diarization-smoke | Diarization | 3 | 39.47s | Synthetic dual-voice speech |
-| diarization-smoke-tones | Diarization | 3 | 34.1s | Legacy deterministic tone fixtures |
-
-### Using Smoke Datasets
+1. Check licensing and source attribution. Choose a stable ID and create the manifest. Keep full corpora out of the package and repository.
+2. Implement the reader in `transcription/benchmarks.py` or a dedicated benchmark module. Add manifest resolution, inventory metadata and accepted CLI names. Reuse the reader for preview and evaluation.
+3. For downloads, obtain the original digest and size independently. Verify the archive before extraction. Test interruption, incomplete selections and replacement of a previously verified copy.
+4. Add an inventory entry, setup instructions and tests for correct selection and rejection of broken inputs. A model-free preview must work from a clean installation with the catalog staged separately.
 
 ```bash
-# Run both performance tracks and check accuracy against the retained reference
-./scripts/ci-benchmarks.sh --gate
+uv run --locked pytest -q tests/test_dataset_manifests.py tests/test_benchmark_inventory.py \
+  tests/test_benchmark_staging.py tests/test_benchmark_selection.py
 ```
-
-## Fetch Script
-
-The `scripts/fetch_datasets.py` script provides unified dataset management.
-
-### Commands
-
-```bash
-# List all datasets
-python scripts/fetch_datasets.py list
-python scripts/fetch_datasets.py list --smoke-only
-python scripts/fetch_datasets.py list --track asr
-
-# Fetch datasets
-python scripts/fetch_datasets.py fetch --dataset librispeech-test-clean
-python scripts/fetch_datasets.py fetch --smoke
-python scripts/fetch_datasets.py fetch --track asr
-python scripts/fetch_datasets.py fetch --dataset ami-headset --force
-
-# Verify integrity
-python scripts/fetch_datasets.py verify --dataset asr-smoke
-
-# Show license info
-python scripts/fetch_datasets.py license --dataset commonvoice_en_smoke
-
-# Validate manifests
-python scripts/fetch_datasets.py validate
-
-# Show status
-python scripts/fetch_datasets.py status
-```
-
-### Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `SLOWER_WHISPER_BENCHMARKS` | `~/.cache/slower-whisper/benchmarks` | Cache directory for downloaded datasets |
-
-## Baselines
-
-The [reference format](BENCHMARKS.md#baselines) retains a complete measured result, its receipt and a digest. Manifest and selection digests must agree. Version 1 references can provide historical context only. See [maintaining baselines](../benchmarks/baselines/README.md) before changing one.
-
-## CI Integration
-
-The [benchmark workflow](../.github/workflows/benchmark.yml) measures ASR and incremental streaming on the same committed clips. Pull requests receive a report. The main branch also checks relative regressions in WER and CER. See [CI checks](CI_CHECKS.md#benchmark-ci-integration) for the commands, artifacts and tolerances.
-
-## Adding New Datasets
-
-### 1. Create Manifest
-
-Create `benchmarks/datasets/<track>/<dataset-name>/manifest.json`:
-
-```json
-{
-  "schema_version": 1,
-  "id": "my-dataset",
-  "track": "asr",
-  "split": "test",
-  "description": "My custom dataset",
-  "source": {
-    "name": "My Dataset",
-    "url": "https://example.com/dataset"
-  },
-  "license": {
-    "id": "CC-BY-4.0",
-    "name": "Creative Commons Attribution 4.0",
-    "url": "https://creativecommons.org/licenses/by/4.0/"
-  },
-  "download": {
-    "url": "https://example.com/dataset.tar.gz",
-    "sha256": "...",
-    "format": "tar.gz"
-  },
-  "meta": {
-    "created_at": "2026-01-26T00:00:00Z",
-    "sample_count": 100
-  }
-}
-```
-
-### 2. Validate Manifest
-
-```bash
-python scripts/fetch_datasets.py validate
-```
-
-### 3. Add Iterator (if needed)
-
-For custom sample loading, add an iterator in `transcription/benchmarks.py`:
-
-```python
-def iter_my_dataset(limit: int | None = None) -> Iterable[EvalSample]:
-    """Iterate over my dataset samples."""
-    # Load samples from manifest or filesystem
-    ...
-```
-
-### 4. Register in Benchmark Runner
-
-Update the appropriate runner in `transcription/benchmark_cli.py`:
-
-```python
-def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-    if self.dataset == "my-dataset":
-        return list(iter_my_dataset(limit=limit))
-    ...
-```
-
-### 5. Create Baseline
-
-```bash
-slower-whisper benchmark save-baseline --track asr --dataset my-dataset
-```
-
-## Troubleshooting
-
-### Dataset not found
-
-```bash
-# Check dataset status
-python scripts/fetch_datasets.py list
-
-# Verify smoke datasets
-python scripts/fetch_datasets.py verify --dataset asr-smoke
-```
-
-### Manifest validation errors
-
-```bash
-# Validate all manifests
-python scripts/fetch_datasets.py validate
-
-# Check schema
-cat benchmarks/manifest_schema.json
-```
-
-### Baseline comparison fails
-
-```bash
-# List available baselines
-slower-whisper benchmark baselines
-
-# Inspect inputs, configuration and scores before considering any reference change
-./scripts/ci-benchmarks.sh --track asr --output benchmark-results/investigation
-```
-
-## Related Documentation
-
-- [Benchmark CLI](BENCHMARKS.md)
-- [Baselines README](../benchmarks/baselines/README.md)
-- [Datasets README](../benchmarks/datasets/README.md)

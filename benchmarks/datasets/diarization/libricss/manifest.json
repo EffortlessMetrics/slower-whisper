@@ -34,10 +34,11 @@
   },
   "samples": [],
   "sample_discovery": {
-    "method": "filesystem",
-    "pattern": "*/overlap_ratio_*/*.wav",
-    "rttm_pattern": "*/overlap_ratio_*/*.rttm",
-    "notes": "Sessions organized by overlap ratio (0.0S to 40.0S). Each session is ~60 seconds."
+    "method": "splits_file",
+    "splits_file": "splits/test.txt",
+    "audio_pattern": "audio/{recording_id}.wav",
+    "rttm_pattern": "rttm/{recording_id}.rttm",
+    "notes": "Each local recording must have a distinct ID, including the overlap condition when needed."
   },
   "overlap_conditions": [
     {"id": "0S", "overlap_ratio": 0.0, "description": "No overlap"},
