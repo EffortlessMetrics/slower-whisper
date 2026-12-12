@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -95,11 +96,11 @@ def analyze_chunk_health(
     clipped_count = np.count_nonzero(np.abs(samples_float) >= _CLIPPING_THRESHOLD)
     clipping_ratio = float(clipped_count / n_samples)
 
-    # 2. Compute RMS energy
-    rms_energy = float(np.sqrt(np.mean(samples_float**2)))
-
-    # 3. Compute SNR proxy (ratio of top 10% energy to bottom 10%)
-    snr_proxy = _compute_snr_proxy(samples_float)
+    # The two statistics can share one disposable array. Compute RMS before
+    # percentile selection partitions the energy values in place.
+    energy = np.square(samples_float)
+    rms_energy = float(np.sqrt(np.mean(energy)))
+    snr_proxy = _snr_from_energy(energy)
 
     # 4. Compute spectral centroid using FFT (if enough samples)
     spectral_centroid: float | None = None
@@ -130,21 +131,12 @@ def analyze_chunk_health(
     )
 
 
-def _compute_snr_proxy(samples: np.ndarray) -> float:
-    """Compute SNR proxy as ratio of high to low energy percentiles.
-
-    Args:
-        samples: Float32 audio samples normalized to [-1.0, 1.0].
-
-    Returns:
-        SNR proxy in dB. Returns 0.0 if computation fails.
-    """
-    # Compute energy of samples
-    energy = samples**2
-
-    # Get percentiles
-    high_energy = np.percentile(energy, _SNR_PERCENTILE_HIGH)
-    low_energy = np.percentile(energy, _SNR_PERCENTILE_LOW)
+def _snr_from_energy(energy: np.ndarray) -> float:
+    """Consume the scratch energy array, retaining NumPy's scalar interpolation."""
+    # On supported NumPy releases, passing a list of percentiles can promote
+    # float32 data differently from two scalar requests.
+    high_energy = np.percentile(energy, _SNR_PERCENTILE_HIGH, overwrite_input=True)
+    low_energy = np.percentile(energy, _SNR_PERCENTILE_LOW, overwrite_input=True)
 
     # Avoid division by zero and log of zero
     if low_energy < 1e-10:
@@ -157,6 +149,19 @@ def _compute_snr_proxy(samples: np.ndarray) -> float:
 
     # Clamp to reasonable range
     return float(np.clip(snr_db, 0.0, 60.0))
+
+
+def _fft_grid(size: int, sample_rate: int) -> tuple[np.ndarray, np.ndarray]:
+    window = np.hanning(size)
+    frequencies = np.fft.rfftfreq(size, d=1.0 / sample_rate)
+    window.flags.writeable = False
+    frequencies.flags.writeable = False
+    return window, frequencies
+
+
+# Only the geometry depends on the stream format. Cap the retained arrays
+# below 1 MiB even if every entry has the largest cacheable frame.
+_cached_grid = lru_cache(maxsize=16)(_fft_grid)
 
 
 def _compute_spectral_centroid(samples: np.ndarray, sample_rate: int) -> float | None:
@@ -174,16 +179,14 @@ def _compute_spectral_centroid(samples: np.ndarray, sample_rate: int) -> float |
     """
     n_samples = len(samples)
 
-    # Apply Hann window to reduce spectral leakage
-    window = np.hanning(n_samples)
+    # Keep the long tail of variable-size recordings out of the frame cache.
+    grid = _cached_grid if n_samples <= 4096 else _fft_grid
+    window, freqs = grid(n_samples, sample_rate)
     windowed = samples * window
 
     # Compute FFT magnitude spectrum (only positive frequencies)
     fft_result = np.fft.rfft(windowed)
     magnitude = np.abs(fft_result)
-
-    # Compute frequency bins
-    freqs = np.fft.rfftfreq(n_samples, d=1.0 / sample_rate)
 
     # Compute spectral centroid: sum(f * mag) / sum(mag)
     total_magnitude = np.sum(magnitude)

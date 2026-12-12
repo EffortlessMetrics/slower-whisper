@@ -288,9 +288,13 @@ def analyze_monotony(
     if pitch_values is None or len(pitch_values) < 3:
         return MonotonyState(level="normal", range_utilization=50.0)
 
-    # Calculate actual range (use percentiles to be robust to outliers)
-    p10 = np.percentile(pitch_values, 10)
-    p90 = np.percentile(pitch_values, 90)
+    # Pitch extraction returns float64. A vector query sorts its two order
+    # statistics together. Keep scalar promotion for other caller dtypes.
+    if getattr(pitch_values, "dtype", None) == np.float64:
+        p10, p90 = np.percentile(pitch_values, [10, 90])
+    else:
+        p10 = np.percentile(pitch_values, 10)
+        p90 = np.percentile(pitch_values, 90)
     actual_range = p90 - p10
 
     # Get expected range
