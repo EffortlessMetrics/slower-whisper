@@ -9,6 +9,7 @@ from pathlib import Path
 from ._export_rows import ExportRow, iter_rows
 from ._file_io import atomic_text
 from ._html_export import write_html
+from ._textgrid import write_textgrid
 from .models import Transcript
 from .writers import format_subtitle_time
 
@@ -57,45 +58,10 @@ def export_html(transcript: Transcript, output_path: Path, unit: str = "segments
 
 
 def export_textgrid(transcript: Transcript, output_path: Path, unit: str = "segments") -> None:
-    """Write a simple single-tier TextGrid."""
-    rows = list(iter_rows(transcript, unit))
+    """Write a Praat TextGrid without dropping overlaps or zero-duration annotations."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    xmin = 0.0
-    xmax = max((row.end for row in rows), default=0.0)
-
-    lines = [
-        'File type = "ooTextFile"',
-        'Object class = "TextGrid"',
-        "",
-        f"xmin = {xmin:.6f}",
-        f"xmax = {xmax:.6f}",
-        "tiers? <exists>",
-        "size = 1",
-        "item []:",
-        "    item [1]:",
-        '        class = "IntervalTier"',
-        '        name = "segments"',
-        f"        xmin = {xmin:.6f}",
-        f"        xmax = {xmax:.6f}",
-        f"        intervals: size = {len(rows)}",
-    ]
-
-    for idx, row in enumerate(rows, start=1):
-        # Escape quotes for TextGrid format (Praat uses '' for literal quotes)
-        speaker_escaped = row.speaker.replace('"', "''")
-        text_escaped = row.text.replace('"', "''")
-        label = f"{speaker_escaped}: {text_escaped}".strip()
-        lines.extend(
-            [
-                f"        intervals [{idx}]:",
-                f"            xmin = {row.start:.6f}",
-                f"            xmax = {row.end:.6f}",
-                f'            text = "{label}"',
-            ]
-        )
-
     with atomic_text(output_path) as stream:
-        stream.write("\n".join(lines))
+        write_textgrid(stream, transcript, unit)
 
 
 def export_transcript(

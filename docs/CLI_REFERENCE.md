@@ -218,6 +218,25 @@ with people authorized to read the transcript.
 The HTML, CSV and WebVTT writers process one row at a time. Loading the source
 JSON still requires memory proportional to its size.
 
+### Praat TextGrid
+
+`slower-whisper export whisper_json/meeting.json --format textgrid` writes a
+long-format TextGrid. Each interval tier spans the recording from zero to the
+latest annotation. Pauses have empty labels. Overlaps use additional tiers
+such as `segments_2` so Praat can preserve simultaneous speech. Touching
+intervals share a tier.
+
+A zero-duration annotation goes on the `segments_points` point tier. Duplicate
+points at the same time use additional numbered tiers. With `--unit turns`,
+the tier names start with `turns` when the transcript has turns. Read all
+tiers when collecting annotations. Each nonempty label starts with the
+speaker followed by a colon.
+
+Times are in seconds. The writer keeps sub-microsecond differences and
+doubles literal quotation marks for Praat. It normalizes line endings to LF.
+Negative, reversed or nonfinite times and NUL characters in labels fail the
+export. An empty transcript produces no tiers.
+
 ---
 
 ## Command: `slower-whisper cache`

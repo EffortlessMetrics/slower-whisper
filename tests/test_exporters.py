@@ -64,7 +64,9 @@ def test_export_formats(tmp_path: Path) -> None:
     export_textgrid(transcript, tg_path, unit="segments")
     tg_text = tg_path.read_text(encoding="utf-8")
     assert 'class = "IntervalTier"' in tg_text
-    assert "intervals: size = 2" in tg_text
+    # Praat interval tiers partition the entire range, including the 0.1 s pause.
+    assert "intervals: size = 3" in tg_text
+    assert 'text = ""' in tg_text
 
 
 def test_validate_round_trip(tmp_path: Path) -> None:
@@ -147,10 +149,41 @@ def test_xss_protection(tmp_path: Path) -> None:
     export_textgrid(transcript, tg_path)
     tg_content = tg_path.read_text(encoding="utf-8")
 
-    # TextGrid uses Praat-style escaping ('' for quotes), but HTML tags should still be present
-    # since TextGrid is not an HTML format - this is expected behavior
-    # Check for escaped versions since TextGrid replaces " with '' (double quotes only)
-    malicious_speaker_escaped = malicious_speaker.replace('"', "''")
-    malicious_text_escaped = malicious_text.replace('"', "''")
+    # Praat represents one quote by two adjacent double quotes.
+    malicious_speaker_escaped = malicious_speaker.replace('"', '""')
+    malicious_text_escaped = malicious_text.replace('"', '""')
     assert malicious_speaker_escaped in tg_content
     assert malicious_text_escaped in tg_content
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (-1, 0),
+        (3, 2),
+        (float("nan"), 2),
+        (0, float("nan")),
+        (0, float("inf")),
+        (float("inf"), float("inf")),
+    ],
+)
+def test_invalid_textgrid_time_leaves_previous_file(tmp_path, start, end):
+    path = tmp_path / "last.TextGrid"
+    path.write_bytes(b"intact")
+    transcript = Transcript("interview.wav", "en", [Segment(0, start, end, "turn")])
+    with pytest.raises(ValueError, match="TextGrid times"):
+        export_textgrid(transcript, path)
+    assert path.read_bytes() == b"intact"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("field", ["speaker", "text"])
+def test_textgrid_cannot_truncate_a_label_at_nul(tmp_path, field):
+    segment = Segment(0, 0.0, 1.0, "speech")
+    if field == "speaker":
+        segment.speaker = {"label": "Jo\x00A"}
+    else:
+        segment.text = "before\x00after"
+    with pytest.raises(ValueError, match="NUL"):
+        export_textgrid(Transcript("a.wav", "en", [segment]), tmp_path / "a.TextGrid")
+    assert not list(tmp_path.iterdir())

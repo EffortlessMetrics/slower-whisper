@@ -191,6 +191,7 @@ def exercise(
             tests.append("test_prosody_frames.py")
         if profile in ("enrich-prosody", "full", "enrich"):
             tests.extend(("test_enrichment_parallel.py", "test_enrichment_cache.py"))
+            tests.append("test_textgrid_roundtrip.py")
         if tests:
             # Install tooling only after first use. Limit discovery and imports to this clean directory.
             install("pytest")
