@@ -3,8 +3,8 @@
 Complete Workflow Example: Transcribe, Enrich, Query, and Report.
 
 This example demonstrates the full pipeline:
-1. Transcribe audio files (calls transcribe_pipeline)
-2. Enrich with audio features (calls audio_enrich)
+1. Transcribe audio files
+2. Enrich with audio features
 3. Query/analyze enriched transcripts
 4. Generate comprehensive reports
 

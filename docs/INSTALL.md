@@ -1,4 +1,4 @@
-# INSTALL.md
+# Install slower-whisper
 
 Quick paths for getting slower-whisper running locally. Use Nix for a
 reproducible setup that mirrors CI; fall back to a plain Python + ffmpeg
@@ -6,11 +6,10 @@ environment if you prefer.
 
 ## Prerequisites
 
-- OS: Linux, macOS, or Windows (WSL supported)
-- Python: 3.12+ (managed by Nix or your system manager)
+- The [installed distribution checks](INSTALLED_PRODUCT.md) cover Linux with Python 3.12 and 3.13. Other versions and operating systems are outside this acceptance matrix.
 - System deps: `ffmpeg` and `libsndfile`
 - Python package manager: `uv` (recommended)
-- Optional GPU: NVIDIA GPU with recent drivers + CUDA for best performance
+- The [CPU quickstart](QUICKSTART.md) works without a GPU. [CUDA setup](GPU_SETUP.md) needs separate validation on your hardware.
 
 ## Option A: Nix (recommended)
 
@@ -26,7 +25,7 @@ echo "experimental-features = nix-command flakes" >> ~/.config/nix/nix.conf
 nix develop
 
 # 4) Install Python deps (full feature set for contributors)
-make install  # runs uv sync --extra dev (includes full + integrations)
+make install  # runs uv sync --locked --extra dev (includes full + integrations)
 
 # 5) Sanity-check the install
 uv run slower-whisper --version
@@ -37,15 +36,13 @@ uv run slower-whisper transcribe --help
 
 ```bash
 # 1) Install system deps (examples)
-# macOS: brew install ffmpeg libsndfile
 # Ubuntu: sudo apt-get install ffmpeg libsndfile1
-# Windows: choco install ffmpeg
 
 # 2) Install uv
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 3) Install Python deps for contributors
-make install  # runs uv sync --extra dev (includes full + integrations)
+make install  # runs uv sync --locked --extra dev (includes full + integrations)
 # For runtime-only installs, use: uv sync --extra full
 
 # 4) Verify CLI
@@ -53,30 +50,24 @@ uv run slower-whisper --version
 uv run slower-whisper transcribe --help
 ```
 
-## Feature Extras
+## Feature extras
 
-- Minimal transcription only: `uv sync`
-- Prosody/emotion/diarization: `uv sync --extra full`
-- Real pyannote diarization requires a HuggingFace token: export `HF_TOKEN=...`
-- Optional diarization modes for tests/CI:
-  - `export SLOWER_WHISPER_PYANNOTE_MODE=stub` (fake backend, no HF_TOKEN needed)
-  - `export SLOWER_WHISPER_PYANNOTE_MODE=missing` (simulate missing dependency)
-- API server: `uv sync --extra api`
+See [installed profiles](INSTALLED_PRODUCT.md) for dependency groups, tested entry points and model access. The `full` extra combines the audio analysis profiles. Add `api`, `integrations` or provider SDKs separately if needed.
 
-## Quick Test
+## Quick test
+
+From the project root, put one recording under `raw_audio/` and run the CLI from the environment you installed.
 
 ```bash
-mkdir -p raw_audio
-cp path/to/audio.wav raw_audio/
-uv run slower-whisper transcribe raw_audio/audio.wav
-# Outputs land in whisper_json/ and transcripts/
+uv run slower-whisper transcribe --root . --device cpu --model base
+uv run slower-whisper validate whisper_json/*.json
 ```
 
 ## Common Tasks
 
 - Update deps: `uv sync --upgrade`
-- Dev shell with tools: `nix develop` then `uv sync --extra dev`
-- Clean install: remove `.venv` then rerun `uv sync --extra dev`
+- Dev shell with tools: `nix develop` then `uv sync --locked --extra dev`
+- Clean install: remove `.venv` then rerun `uv sync --locked --extra dev`
 
 ## Troubleshooting
 

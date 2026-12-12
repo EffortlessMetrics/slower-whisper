@@ -1,25 +1,25 @@
-# slower-whisper Roadmap
+# slower-whisper roadmap
 
-**Current Version:** v2.0.2
-**Last Updated:** 2026-02-17
-<!-- cspell:ignore backpressure smollm CALLHOME qwen pyannote Libri librispeech rttm RTTM acks goldens -->
-
-Roadmap = forward-looking execution plan.
-History lives in [CHANGELOG.md](CHANGELOG.md).
-Vision and strategic positioning live in [VISION.md](VISION.md).
-
----
+**Current status** — `main` is an unreleased v2 candidate. Release recovery is tracked in [#620](https://github.com/EffortlessMetrics/slower-whisper/issues/620). The version in project metadata identifies the code under test. Qualification and publication are separate steps.
 
 ## Quick Status
 
-| Area | Status | Next |
-|------|--------|------|
-| v2.0 core (streaming, benchmarks, semantics, post-processing) | ✅ Shipped | Maintenance |
-| Expanded benchmark datasets | ⬜ Open | [#48](https://github.com/EffortlessMetrics/slower-whisper/issues/48) |
-| Incremental diarization | ⬜ Open | [#86](https://github.com/EffortlessMetrics/slower-whisper/issues/86) |
-| Semantic quality benchmark (Topic F1) | ⬜ Open | [#98](https://github.com/EffortlessMetrics/slower-whisper/issues/98) |
+| Track | Status | Next Action |
+|-------|--------|-------------|
+| Release recovery | Open | #620 |
+| Persistent speaker identity | Open | #647 |
+| Benchmark evidence | Open | #135 |
+| Dataset coverage | Open | #48 |
 
----
+## Candidate scope
+
+- **Batch transcription** covers files, bytes, directories, the CLI and complete REST uploads. Verify [installed profiles](docs/INSTALLED_PRODUCT.md) before relying on optional features. The [migration wrapper](docs/FASTER_WHISPER_MIGRATION.md) implements a documented subset.
+- **Live WebSocket** covers mono 16 kHz PCM S16LE, revision replacement, immutable finals, bounded delivery and process-local reconnect. Use the [wire reference](docs/STREAMING_API.md) and the service's `/stream/config`.
+- **Deferred live features** include speaker attribution, prosody, emotion, semantics and cross-process resume. File-based analysis and direct Python experiments have their own interfaces.
+- **Experimental batch SSE** is deprecated. It emits results after the uploaded file has been processed.
+- **Release work** must identify the candidate commit, qualify the wheel and source archive, and pass the same distribution bytes through container checks and publication. A source checkout or green smoke test alone cannot establish release readiness.
+
+Performance and model-quality measurements depend on the corpus, model, device, software stack and operation. See [benchmarks](docs/BENCHMARKS.md) and the [performance guide](docs/PERFORMANCE.md). Dataset expansion and quality targets remain open work.
 
 ## Execution Standards
 
@@ -42,43 +42,59 @@ nix-clean flake check        # Nix checks
 
 ---
 
-## Recently Shipped
+## Later: v3.0 (2027+)
 
-| Version | Highlights |
-|---------|------------|
-| **v2.0.1** | Post-processing orchestration, topic segmentation, turn-taking policies |
-| **v2.0.0** | WebSocket streaming API, REST session management, semantic adapter protocol, benchmark evaluation framework (ASR/DER/emotion/streaming), LLM guardrails, baseline infrastructure |
-| **v1.9.2** | Version constant fix (`transcription.__version__` now correct) |
-| **v1.9.1** | GPU UX (`--device auto` default, preflight banner), CI caching fixes |
-| **v1.9.0** | Streaming callbacks (`StreamCallbacks` protocol), safe callback execution |
-| **v1.8.0** | Word-level timestamps, word-speaker alignment |
-| **v1.7.0** | Streaming enrichment, live semantics, `Config.from_sources()` |
-
-Full history: [CHANGELOG.md](CHANGELOG.md)
+| Feature | Issue | Notes |
+|---------|-------|-------|
+| Intent detection (prosody + text fusion) | [#60](https://github.com/EffortlessMetrics/slower-whisper/issues/60) | Multimodal intent from acoustic + text signals |
+| Clinical speech domain pack | [#61](https://github.com/EffortlessMetrics/slower-whisper/issues/61) | Healthcare-specific models and vocabulary |
+| Acoustic scene analysis | [#62](https://github.com/EffortlessMetrics/slower-whisper/issues/62) | Environment and noise classification |
+| Discourse structure analysis | [#65](https://github.com/EffortlessMetrics/slower-whisper/issues/65) | Conversation structure beyond turns |
+| Domain pack plugin architecture | — | Pluggable vertical packs |
 
 ---
 
-## Shipped in v2.0
+## How We Execute
 
-All five development tracks completed and released.
+### Issues
 
-| Track | What Shipped | Key Modules |
-|-------|-------------|-------------|
-| **Benchmarks** | ASR WER, DER, emotion, streaming latency runners; baseline infrastructure; gate mode (`--gate`, `--threshold`) | `benchmarks.py`, `benchmark_cli.py` |
-| **Streaming** | WebSocket + SSE endpoints, event envelope (IDs, ordering, backpressure), Python client, session registry | `streaming_ws.py`, `streaming_client.py`, `session_registry.py` |
-| **Semantics** | 5 adapters (local keywords, local LLM, OpenAI, Anthropic, noop), LLM guardrails, golden file contract tests | `semantic_adapter.py`, `llm_guardrails.py` |
-| **Cleanup** | Deprecated APIs removed (`--enrich-config`, legacy scripts) | [#59](https://github.com/EffortlessMetrics/slower-whisper/issues/59) |
-| **Post-Processing** | `PostProcessor` orchestration, topic segmentation (TF-IDF), turn-taking policies (aggressive/balanced/conservative), domain presets | `post_process.py`, `topic_segmentation.py`, `turn_taking_policy.py` |
+Every issue needs:
+- **Problem** — what's broken or missing
+- **DoD** — testable acceptance criteria
+- **Files touched** — help reviewers orient
+- **Validation** — commands to verify
 
-### Performance Targets
+### PRs
 
-| Metric | Target | Source |
-|--------|--------|--------|
-| ASR WER (LibriSpeech) | < 5% | Benchmarks |
-| Diarization DER (AMI) | < 15% | Benchmarks |
-| Streaming P95 latency | < 500ms | Streaming |
-| Semantic Topic F1 | > 0.8 | Semantics |
-| Concurrent streams/GPU | > 10 | Streaming |
+- Keep PRs coherent; stacking is fine
+- Include "review map" when > 5 files
+- Paste receipts in PR body
+
+### Quality Gate
+
+```bash
+./scripts/ci-local.sh        # full gate
+./scripts/ci-local.sh fast   # quick check
+nix-clean flake check        # Nix checks
+```
+
+---
+
+## Links
+
+| Document | Purpose |
+|----------|---------|
+| [CHANGELOG.md](CHANGELOG.md) | Release history |
+| [VISION.md](VISION.md) | Strategic positioning |
+| [CLAUDE.md](CLAUDE.md) | Repo guide + invariants |
+| [docs/STREAMING_ARCHITECTURE.md](docs/STREAMING_ARCHITECTURE.md) | Streaming model |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guide |
+| [GitHub Issues](https://github.com/EffortlessMetrics/slower-whisper/issues) | Bug reports + features |
+
+
+## Historical design notes
+
+These early design drafts describe proposals. For current behavior use the candidate scope and linked contracts above. In particular, session identifiers now survive a socket and the service supports an explicitly limited subset of the component event catalog.
 
 <details>
 <summary><strong>Design Notes: Receipt Contract Specification</strong></summary>
@@ -433,177 +449,3 @@ confidence = (
 | `LONG_PAUSE` | Forced end due to max silence |
 
 </details>
-
----
-
-## Current: v2.0.x Maintenance
-
-**Goal:** Stabilize v2.0, close remaining gaps, expand dataset coverage.
-
-| Item | Issue | Status |
-|------|-------|--------|
-| Expanded benchmark datasets (AMI, CALLHOME, LibriSpeech full) | [#48](https://github.com/EffortlessMetrics/slower-whisper/issues/48) | ⬜ Open |
-| Semantic quality benchmark (Topic F1) | [#98](https://github.com/EffortlessMetrics/slower-whisper/issues/98) | ⬜ Open |
-| Incremental diarization hook for streaming | [#86](https://github.com/EffortlessMetrics/slower-whisper/issues/86) | ⬜ Open |
-| Real ASR smoke tests (engine + compat layer) | — | ✅ Done |
-| Nightly diarization CI with real pyannote | — | ✅ Done |
-| Test tier hardening (smoke/heavy/nightly stages) | — | ✅ Done |
-| Docs polish (streaming, post-processing, contributing) | — | ✅ Done |
-
----
-
-## Next: v2.1+
-
-| Feature | Issue | Notes |
-|---------|-------|-------|
-| Full incremental diarization for streaming | [#86](https://github.com/EffortlessMetrics/slower-whisper/issues/86) | Real-time speaker updates as audio arrives |
-| Semantic quality benchmark (Topic F1) | [#98](https://github.com/EffortlessMetrics/slower-whisper/issues/98) | Measure annotation quality against golden sets |
-| Expanded benchmark datasets | [#48](https://github.com/EffortlessMetrics/slower-whisper/issues/48) | AMI, CALLHOME, LibriSpeech full evaluation |
-| Additional cloud LLM backends | — | Beyond OpenAI/Anthropic |
-| Domain-specific prompt templates | — | Vertical-specific semantic prompts |
-| Streaming authentication | — | Bearer token or WS subprotocol auth |
-
-## Later: v3.0 (2027+)
-
-| Feature | Issue | Notes |
-|---------|-------|-------|
-| Intent detection (prosody + text fusion) | [#60](https://github.com/EffortlessMetrics/slower-whisper/issues/60) | Multimodal intent from acoustic + text signals |
-| Clinical speech domain pack | [#61](https://github.com/EffortlessMetrics/slower-whisper/issues/61) | Healthcare-specific models and vocabulary |
-| Acoustic scene analysis | [#62](https://github.com/EffortlessMetrics/slower-whisper/issues/62) | Environment and noise classification |
-| Discourse structure analysis | [#65](https://github.com/EffortlessMetrics/slower-whisper/issues/65) | Conversation structure beyond turns |
-| Domain pack plugin architecture | — | Pluggable vertical packs |
-
----
-
-## Dependency Map (v2.0 — historical reference)
-
-```
-                    ┌─────────────────────┐
-                    │ API Polish Bundle   │
-                    │ (#70, #71, #72, #78)│
-                    └──────────┬──────────┘
-                               │
-                    ┌──────────▼──────────┐
-                    │   Track 1:          │
-                    │   Benchmarks        │
-                    │ (#95 → #137 → #97)  │
-                    └──────────┬──────────┘
-                               │
-          ┌────────────────────┼────────────────────┐
-          │                    │                    │
-          ▼                    ▼                    ▼
-┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐
-│  Track 2:       │  │  Track 3:       │  │  Track 4:       │
-│  Streaming      │  │  Semantics      │  │  Cleanup        │
-│ (#133 → #84)    │  │ (#88 → #89)     │  │ (#59, #48)      │
-└────────┬────────┘  └────────┬────────┘  └─────────────────┘
-         │                    │
-         └─────────┬──────────┘
-                   │
-          ┌────────▼────────┐
-          │  Track 5:       │
-          │  Post-Process   │
-          │ (topics, turns) │
-          └────────┬────────┘
-                   │
-          ┌────────▼────────┐
-          │    v2.0.0       │
-          │    Release      │
-          └─────────────────┘
-```
-
----
-
-## Backlog
-
-Community contribution opportunities. See [Backlog milestone](https://github.com/EffortlessMetrics/slower-whisper/milestone/4).
-
-### High Priority
-
-| Issue | Description |
-|-------|-------------|
-| [#67](https://github.com/EffortlessMetrics/slower-whisper/issues/67) | Security scanning (pip-audit, bandit) |
-| [#68](https://github.com/EffortlessMetrics/slower-whisper/issues/68) | Docker vulnerability scanning (Trivy) |
-| [#69](https://github.com/EffortlessMetrics/slower-whisper/issues/69) | Parallelize segment processing |
-| [#73](https://github.com/EffortlessMetrics/slower-whisper/issues/73) | Diarization standalone example |
-| [#63](https://github.com/EffortlessMetrics/slower-whisper/issues/63) | Enable GitHub Discussions |
-
-### Good First Issues
-
-| Issue | Description |
-|-------|-------------|
-| [#72](https://github.com/EffortlessMetrics/slower-whisper/issues/72) | Word-level timestamps example |
-| [#74](https://github.com/EffortlessMetrics/slower-whisper/issues/74) | Export and validation example |
-| [#75](https://github.com/EffortlessMetrics/slower-whisper/issues/75) | `--dry-run` CLI option |
-
----
-
-## How We Execute
-
-### Issues
-
-Every issue needs:
-- **Problem** — what's broken or missing
-- **DoD** — testable acceptance criteria
-- **Files touched** — help reviewers orient
-- **Validation** — commands to verify
-
-### PRs
-
-- Keep PRs coherent; stacking is fine
-- Include "review map" when > 5 files
-- Paste receipts in PR body
-
-### Quality Gate
-
-```bash
-./scripts/ci-local.sh        # full gate
-./scripts/ci-local.sh fast   # quick check
-nix-clean flake check        # Nix checks
-```
-
----
-
-## Versioning
-
-| Version | Theme |
-|---------|-------|
-| **v1.x** | Stabilize, enrich, polish |
-| **v2.x** | Real-time streaming + benchmarks + semantic adapters (current) |
-| **v3.x** | Semantic understanding + domain packs |
-
-**Principle:** Each major version adds **layers**, not rewrites. v1.x JSON is forward-compatible with v2.x readers.
-
-### Deprecation Policy
-
-- Announced ≥2 minor versions before removal
-- Warnings logged during usage
-- Removed only in major versions
-
-**Removed in v2.0.0 (#59):**
-- `--enrich-config` (use `--config`)
-- `transcribe_pipeline.py` (use `slower-whisper transcribe`)
-- `audio_enrich.py` (use `slower-whisper enrich`)
-- `slower-whisper-enrich` entry point (use `slower-whisper enrich`)
-- `transcription/audio_enrich_cli.py` module
-
-### Stability Guarantees
-
-| Surface | Guarantee |
-|---------|-----------|
-| JSON Schema v2 | Forward-compatible through v2.x |
-| Python API | `transcribe_directory()`, `enrich_directory()` stable |
-| CLI | Core subcommands stable (`transcribe`, `enrich`, `export`, `validate`) |
-
----
-
-## Links
-
-| Document | Purpose |
-|----------|---------|
-| [CHANGELOG.md](CHANGELOG.md) | Release history |
-| [VISION.md](VISION.md) | Strategic positioning |
-| [CLAUDE.md](CLAUDE.md) | Repo guide + invariants |
-| [docs/STREAMING_ARCHITECTURE.md](docs/STREAMING_ARCHITECTURE.md) | Streaming model |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guide |
-| [GitHub Issues](https://github.com/EffortlessMetrics/slower-whisper/issues) | Bug reports + features |

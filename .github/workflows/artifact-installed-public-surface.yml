@@ -95,6 +95,10 @@ jobs:
           path: dist
       - name: Verify and exercise each profile in a fresh environment outside the checkout
         env:
+          # Keep large model dependencies on the cache filesystem. uv can then
+          # hard-link files instead of copying each library into every profile.
+          TMPDIR: ${{ runner.temp }}
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
           UV_LINK_MODE: hardlink
           MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
           PYTHON: ${{ matrix.python }}
@@ -122,3 +126,34 @@ jobs:
         run: |
           test '${{ needs.build.result }}' = success
           test '${{ needs.qualify.result }}' = success
+
+  public-claim-audit:
+    name: public-claim-audit
+    needs: [build, artifact-installed-public-surface]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.12.23"
+          enable-cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.build.outputs.artifact-name }}
+          path: dist
+      - name: Check current examples against the qualified base wheel
+        env:
+          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          python scripts/qualify_artifacts.py --commit "$GITHUB_SHA" --verify "$MANIFEST_SHA256"
+          uv export --locked --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/base.txt" >/dev/null
+          envdir="$RUNNER_TEMP/public-guides"
+          uv venv --python 3.12 "$envdir"
+          uv pip install --python "$envdir/bin/python" --constraint "$RUNNER_TEMP/base.txt" dist/*.whl
+          uv pip check --python "$envdir/bin/python"
+          cd "$RUNNER_TEMP"
+          "$envdir/bin/python" -I "$GITHUB_WORKSPACE/scripts/verify_code_examples.py"

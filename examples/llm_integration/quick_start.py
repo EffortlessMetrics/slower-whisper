@@ -23,6 +23,12 @@ def print_section(title: str):
     print("=" * 80 + "\n")
 
 
+def advance() -> None:
+    """Pause only when a person is reading interactively."""
+    if sys.stdin.isatty():
+        input("Press Enter to continue...")
+
+
 def main():
     print_section("LLM INTEGRATION QUICK START")
 
@@ -48,7 +54,7 @@ def main():
     print("   }")
     print()
 
-    input("Press Enter to continue...")
+    advance()
 
     # Step 2: Building Prompts
     print_section("STEP 2: Building LLM Prompts")
@@ -94,7 +100,7 @@ File: meeting.wav
     print("-" * 80)
     print()
 
-    input("Press Enter to continue...")
+    advance()
 
     # Step 3: Pre-Built Queries
     print_section("STEP 3: Using Pre-Built Query Templates")
@@ -131,7 +137,7 @@ prompt = templates.summarize_emotional_arc()
     print("-" * 80)
     print()
 
-    input("Press Enter to continue...")
+    advance()
 
     # Step 4: LLM Integration
     print_section("STEP 4: Integrating with LLM APIs")
@@ -172,7 +178,7 @@ print(f"Tokens used: {result['usage']['total_tokens']}")
     print("-" * 80)
     print()
 
-    input("Press Enter to continue...")
+    advance()
 
     # Step 5: Comparison
     print_section("STEP 5: Benefits of Audio Enrichment")
@@ -203,7 +209,7 @@ print(f"Tokens used: {result['usage']['total_tokens']}")
     print("  ✓ Quantitative metrics for emotional intensity")
     print()
 
-    input("Press Enter to continue...")
+    advance()
 
     # Step 6: Common Use Cases
     print_section("STEP 6: Common Use Cases")
@@ -234,7 +240,7 @@ print(f"Tokens used: {result['usage']['total_tokens']}")
     print("   • Monitor treatment progress")
     print()
 
-    input("Press Enter to continue...")
+    advance()
 
     # Step 7: Next Steps
     print_section("STEP 7: Next Steps")
@@ -249,19 +255,20 @@ print(f"Tokens used: {result['usage']['total_tokens']}")
     print("   $ python comparison_demo.py --demo")
     print()
     print("2. Process your own transcript:")
-    print("   # First, enrich your transcript")
-    print("   $ python audio_enrich.py your_audio.wav")
+    print("   # Put your_audio.wav under raw_audio/ and install the enrich-prosody extra")
+    print("   $ slower-whisper transcribe --root . --model base --device cpu")
+    print("   $ slower-whisper enrich --root . --device cpu --enable-prosody --no-enable-emotion")
     print()
     print("   # Then build prompts")
-    print("   $ python prompt_builder.py output/your_audio.json")
+    print("   $ python prompt_builder.py whisper_json/your_audio.json")
     print()
     print("3. Generate specific queries:")
-    print("   $ python analysis_queries.py output/your_audio.json --query escalation")
-    print("   $ python analysis_queries.py output/your_audio.json --query sarcasm")
+    print("   $ python analysis_queries.py whisper_json/your_audio.json --query escalation")
+    print("   $ python analysis_queries.py whisper_json/your_audio.json --query sarcasm")
     print()
     print("4. Integrate with LLM (set API key first):")
     print("   $ export OPENAI_API_KEY='your-key-here'")
-    print("   $ python llm_integration_demo.py output/your_audio.json --provider openai")
+    print("   $ python llm_integration_demo.py whisper_json/your_audio.json --provider openai")
     print()
     print("5. Read the full documentation:")
     print("   $ cat README.md")

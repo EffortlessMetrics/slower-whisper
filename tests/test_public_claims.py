@@ -1,0 +1,107 @@
+"""Keep current instructions aligned with the installed and mounted interfaces."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from scripts import verify_code_examples as examples
+from transcription import transcribe_bytes
+from transcription.cli import build_parser
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_current_guides_match_python_and_cli_interfaces():
+    assert not (issues := examples.verify(ROOT)), "\n".join(map(str, issues))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python transcribe_pipeline.py --audio meeting.wav",
+        "python3 ./scripts/audio_enrich.py",
+        "uv run python -m scripts.transcribe_pipeline",
+        "python -m scripts.audio_enrich --skip-existing",
+        "slower-whisper enrich --enrich-config=stage.json",
+        'logger.error("Use slower-whisper-enrich here")',
+    ],
+)
+def test_removed_commands_fail_in_text_and_help(command):
+    for filename in ("README.md", "examples/demo.py", "docs/MIGRATION_V2.md"):
+        findings = list(examples.check_removed(Path(filename), f"Instructions\n{command}"))
+        assert len(findings) == 1 and findings[0].line == 2
+
+
+def test_historical_reference_cannot_mask_a_broken_replacement(tmp_path):
+    archive = tmp_path / "docs" / "archive" / "prior.md"
+    archive.parent.mkdir(parents=True)
+    archive.touch()
+    guide = tmp_path / "docs" / "current.md"
+    guide.touch()
+    current = set(examples.current_files(tmp_path))
+    assert Path("docs/current.md") in current
+    assert Path("docs/archive/prior.md") not in current
+
+    migration = Path("docs/MIGRATION_V2.md")
+    row = "| `audio_enrich.py` | `slower-whisper enrich` |"
+    assert not list(examples.check_removed(migration, row))
+    assert list(
+        examples.check_removed(migration, row.replace("slower-whisper enrich", "audio_enrich.py"))
+    )
+    assert list(
+        examples.check_removed(migration, row.replace("audio_enrich.py", "python audio_enrich.py"))
+    )
+
+
+def test_python_and_shell_examples_fail_on_drift_without_running_commands():
+    guide = Path("README.md")
+    code = "from transcription import transcribe_bytes as tx, missing\nx = tx(data, format='wav')"
+    findings = list(examples.check_python(guide, 10, code, {"transcribe_bytes": transcribe_bytes}))
+    assert [i.line for i in findings] == [11, 12]
+    assert "missing" in findings[0].message and "format" in findings[1].message
+    assert list(examples.check_python(guide, 10, "from import", {}))
+    issues = list(examples.check_cli(guide, 3, "slower-whisper export data.json", build_parser()))
+    assert len(issues) == 1 and "--format" in issues[0].message
+
+
+def test_documented_events_and_start_config_match_shipped_schema():
+    schema = json.loads((ROOT / "transcription/schemas/stream_event.schema.json").read_text())
+    validator = Draft202012Validator(schema)
+    server = validator.evolve(schema={"$ref": "#StableWebSocketEvent"})
+    config = validator.evolve(schema={"$ref": "#StableWebSocketConfig"})
+    guide = (ROOT / "docs/STREAMING_API.md").read_text()
+    supported = schema["$defs"]["StableWebSocketEvent"]["properties"]["type"]["enum"]
+    table = guide.split("| Server message |", 1)[1].split("\n\n", 1)[0]
+    assert sorted(re.findall(r"^\| `([A-Z_]+)` \|", table, re.M)) == sorted(supported)
+    messages = [
+        json.loads(match[2]) for match in examples.FENCE.finditer(guide) if match[1] == "json"
+    ]
+    assert {"START_SESSION", "FINALIZED", "RESUME_SESSION"} <= {msg["type"] for msg in messages}
+    for message in messages:
+        if message["type"] == "START_SESSION":
+            config.validate(message["config"])
+        if message["type"] in supported:
+            server.validate(message)
+    assert "#StableWebSocketConfig" in guide and "#StableWebSocketEvent" in guide
+
+
+def test_current_support_matrix_and_limits_are_visible():
+    for path in ("README.md", "docs/INDEX.md", "ROADMAP.md", "CHANGELOG.md"):
+        content = (ROOT / path).read_text().split("## Historical design notes")[0]
+        current = re.split(r"^## \[\d", content, maxsplit=1, flags=re.M)[0].lower()
+        assert "candidate" in current and "installed_product.md" in current
+        assert "deprecated" in current and "sse" in current and "deferred" in current
+        assert "process" in current
+    matrix = (ROOT / "docs/INSTALLED_PRODUCT.md").read_text()
+    assert all(term in matrix for term in ("Linux", "3.12", "3.13", "GPU", "CPU", "WebSocket"))
+    assert "public-claim-audit" in matrix
+    guide = (ROOT / "docs/STREAMING_API.md").read_text()
+    sse = guide.split("## REST SSE API", 1)[1]
+    assert "Experimental and deprecated" in sse
+    assert "X-Transcription-Mode: batch" in sse
+    assert all(f"Event: `{event}`" not in sse for event in ["progress", "segment_update", "done"])

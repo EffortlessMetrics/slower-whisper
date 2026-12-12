@@ -1,178 +1,45 @@
-# GPU Setup Guide
+# CUDA setup and device checks
 
-This guide covers GPU configuration for faster transcription with slower-whisper.
+The [installed candidate matrix](INSTALLED_PRODUCT.md) covers Linux on Python 3.12 and 3.13 with CPU speech recognition. GPU execution needs separate verification on your target host. A CUDA image build checks packaging. It does not run inference on a GPU.
 
-## Quick Start
+## Verify the backend
 
-### Local (with CUDA)
-
-```bash
-# Auto-detect CUDA (recommended)
-slower-whisper transcribe --device auto
-
-# Explicitly use CUDA
-slower-whisper transcribe --device cuda
-```
-
-Output shows device selection:
-```
-[Device] CUDA | compute_type=float16 | model=large-v3
-```
-
-### Local (CPU fallback)
-
-If CUDA is unavailable, the banner shows why:
-```
-[Device] CPU (fallback from auto) | compute_type=int8 | model=large-v3
-         └─ Reason: No CUDA devices found by CTranslate2
-```
-
-### Docker GPU
+Install a compatible NVIDIA driver and the CUDA and cuDNN libraries required by your installed CTranslate2 build. See the [CTranslate2 installation guide](https://opennmt.net/CTranslate2/installation.html) for version requirements. Inspect the same Python environment that runs transcription.
 
 ```bash
-# Build GPU image
-docker build -f config/Dockerfile.gpu -t slower-whisper:gpu .
-
-# Run with GPU
-docker run --rm --gpus all \
-  -v $(pwd)/raw_audio:/app/raw_audio \
-  -v $(pwd)/whisper_json:/app/whisper_json \
-  slower-whisper:gpu \
-  transcribe --device auto
+nvidia-smi
+python -c 'import ctranslate2 as ct; print(ct.__version__, ct.get_cuda_device_count())'
 ```
 
-## Model Cache Location
+For PyTorch-based optional features, check their runtime separately after installing the corresponding extra.
 
-Models are downloaded on first use and cached:
-
-| Component | Default Location |
-|-----------|------------------|
-| Whisper models | `~/.cache/slower-whisper/whisper/` |
-| HuggingFace models | `~/.cache/slower-whisper/huggingface/` |
-| Torch models | `~/.cache/slower-whisper/torch/` |
-
-Override with environment variable:
 ```bash
-export SLOWER_WHISPER_CACHE_ROOT=/path/to/cache
+python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())'
 ```
 
-View cache status:
+Device discovery and model loading are separate steps. Try a small recording under `raw_audio/` in a fresh project directory. Reusing existing output can skip inference.
+
 ```bash
-slower-whisper cache --show
+slower-whisper transcribe --root . --model base --device cuda --compute-type float16
 ```
+
+Inspect the preflight banner and the run metadata. With `--device auto`, the CLI selects a device based on backend availability. A fallback to the CPU may change the compute type. For a deliberate CPU control, use a fresh copy of the same input.
+
+```bash
+slower-whisper transcribe --root . --model base --device cpu --compute-type int8
+```
+
+For the [service](API_SERVICE.md), use `SLOWER_WHISPER_DEVICE=cuda` and a compatible `SLOWER_WHISPER_COMPUTE_TYPE` at startup. Inspect `checks.runtime.selected` and `checks.runtime.attempts` at `/health/ready` before benchmarking. Compare a real file upload with the CPU control.
+
+## Model cache location
+
+Inspect cache paths with `slower-whisper cache --show`. To share model downloads across runs, set `SLOWER_WHISPER_CACHE_ROOT` to a directory writable by the service account. Keep gated weights private. For containers, follow the [Docker guide](DOCKER.md) and ensure the runtime exposes an actual GPU to the process.
 
 ## Troubleshooting
 
-### "CPU fallback" when CUDA should work
+- If the host sees the GPU and the container cannot, check the NVIDIA container runtime and device assignment.
+- If PyTorch detects CUDA but CTranslate2 cannot load the model, check the CUDA libraries required by the installed CTranslate2 version.
+- For out-of-memory failures, measure the peak during transcription. Try a smaller model, fewer concurrent inferences or a supported lower-precision compute type. Each worker can load its own copy of the model.
+- If a request fails with 409, compare its settings with the service profile. Change the worker configuration at startup to use a different model or device.
 
-**Check 1: CTranslate2 CUDA support**
-
-slower-whisper uses CTranslate2 (via faster-whisper), not PyTorch, for ASR.
-Verify CTranslate2 sees your GPU:
-
-```python
-import ctranslate2
-print(f"CUDA devices: {ctranslate2.get_cuda_device_count()}")
-```
-
-If this returns 0 but `nvidia-smi` works, reinstall ctranslate2 with CUDA:
-```bash
-pip install --force-reinstall ctranslate2
-```
-
-**Check 2: NVIDIA driver version**
-
-CTranslate2 requires NVIDIA driver >= 525 for CUDA 12.x:
-```bash
-nvidia-smi  # Check "Driver Version" in header
-```
-
-**Check 3: Correct CUDA version**
-
-Verify torch and ctranslate2 were built for your CUDA version:
-```bash
-python -c "import torch; print(torch.version.cuda)"
-```
-
-### Docker: "could not select device driver"
-
-Install NVIDIA Container Toolkit:
-```bash
-# Ubuntu/Debian
-sudo apt-get install nvidia-container-toolkit
-sudo systemctl restart docker
-```
-
-Test:
-```bash
-docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu22.04 nvidia-smi
-```
-
-### Performance tips
-
-1. **Use float16 on CUDA** (default): Best speed/quality balance
-2. **Use int8 on CPU** (default): Fastest CPU inference
-3. **large-v3 model**: Best accuracy, requires ~3GB VRAM
-4. **base model**: Fastest, ~150MB, good for testing
-
-```bash
-# Fast testing
-slower-whisper transcribe --model base --device auto
-
-# Production quality
-slower-whisper transcribe --model large-v3 --device auto
-```
-
-## VRAM Requirements by Model
-
-| Model | Model Size | Min VRAM (float16) | Recommended VRAM | Speed (RTF) |
-|-------|------------|-------------------|------------------|-------------|
-| tiny | 39M | ~1 GB | 2 GB | ~32x |
-| base | 74M | ~1 GB | 2 GB | ~16x |
-| small | 244M | ~2 GB | 4 GB | ~6x |
-| medium | 769M | ~5 GB | 8 GB | ~2x |
-| large-v2 | 1.5B | ~10 GB | 12 GB | ~1x |
-| large-v3 | 1.5B | ~10 GB | 12 GB | ~1x |
-
-**RTF** = Real-Time Factor (e.g., 16x means 16 minutes of audio processed per minute)
-
-**With diarization enabled**, add ~2-3 GB additional VRAM for the pyannote model.
-
-**With emotion enrichment**, add ~1.5 GB for the dimensional model, ~1.5 GB for categorical.
-
-## CUDA Compatibility Matrix
-
-| NVIDIA Driver | CUDA Version | CTranslate2 Support | PyTorch Support |
-|---------------|--------------|---------------------|-----------------|
-| 525+ | CUDA 12.x | Yes | Yes (2.0+) |
-| 515+ | CUDA 11.8 | Yes | Yes (1.13+) |
-| 470+ | CUDA 11.4 | Yes | Yes (1.10+) |
-| < 470 | CUDA 11.x | Partial | Limited |
-
-Check your driver version:
-```bash
-nvidia-smi  # Look for "Driver Version" in header
-```
-
-Check CUDA version seen by Python:
-```bash
-python -c "import torch; print(f'CUDA: {torch.version.cuda}')"
-python -c "import ctranslate2; print(f'CTranslate2 CUDA devices: {ctranslate2.get_cuda_device_count()}')"
-```
-
-## Compute Types
-
-| Compute Type | Device | Speed | Quality | VRAM |
-|--------------|--------|-------|---------|------|
-| float16 | CUDA | Fast | Best | Higher |
-| int8 | CPU/CUDA | Fastest | Good | Lower |
-| float32 | CPU | Slow | Best | N/A |
-
-Auto-selection defaults:
-- CUDA → float16
-- CPU → int8
-
-Override:
-```bash
-slower-whisper transcribe --device cuda --compute-type int8_float16
-```
+Record the model revision, backend, selected compute type and input duration with each measurement. See [performance guidance](PERFORMANCE.md).

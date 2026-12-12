@@ -226,11 +226,12 @@ pip install openai anthropic
 ### Workflow 1: Analyze Single Transcript
 
 ```bash
-# 1. Enrich transcript (if not already enriched)
-python audio_enrich.py audio.wav
+# 1. Put audio.wav under raw_audio/ and install the enrich-prosody extra
+slower-whisper transcribe --root . --model base --device cpu
+slower-whisper enrich --root . --device cpu --enable-prosody --no-enable-emotion
 
 # 2. Generate analysis prompt
-python analysis_queries.py output/audio.json --query emotional_arc > prompt.txt
+python analysis_queries.py whisper_json/audio.json --query emotional_arc > prompt.txt
 
 # 3. Send to LLM (manual or via integration)
 # Manual: Copy prompt.txt to ChatGPT/Claude
@@ -329,7 +330,7 @@ export ANTHROPIC_API_KEY="your-key"
 ### Issue: No audio features
 Check that transcript is enriched:
 ```bash
-python audio_enrich.py audio.wav  # Creates enriched JSON
+slower-whisper enrich --root . --device cpu --enable-prosody --no-enable-emotion
 ```
 
 ## Performance Tips

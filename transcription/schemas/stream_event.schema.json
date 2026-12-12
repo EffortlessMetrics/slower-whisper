@@ -213,6 +213,7 @@
     "StableWebSocketEvent": {
       "$anchor": "StableWebSocketEvent",
       "$ref": "#",
+      "required": ["schema_version"],
       "description": "Wire events sent by /stream. The client redacts attach_token before public iteration.",
       "properties": {
         "type": {"enum": ["SESSION_STARTED", "PARTIAL", "FINALIZED", "ERROR", "SESSION_ENDED", "PONG"]}

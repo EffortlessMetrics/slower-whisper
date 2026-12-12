@@ -2,7 +2,7 @@
 
 This document describes the unified `slower-whisper` CLI and its subcommands.
 
-The CLI now uses a single entry point with subcommands:
+Run `slower-whisper --help` for the full set of commands in your installation. The [CPU quickstart](QUICKSTART.md) uses the unreleased v2 candidate. This page covers the main file-processing commands.
 
 - `slower-whisper transcribe` — Stage 1 transcription
 - `slower-whisper enrich` — Stage 2 enrichment (prosody/emotion)
@@ -55,7 +55,7 @@ slower-whisper --help
 Transcribe audio under a project root (creates/uses `raw_audio/`, `input_audio/`, `whisper_json/`, `transcripts/`).
 
 ```bash
-slower-whisper transcribe [OPTIONS]
+slower-whisper transcribe --help
 ```
 
 **Options**
@@ -115,7 +115,7 @@ slower-whisper transcribe --config config/transcribe.json --language en
 Enrich existing transcripts with prosody and emotion. Requires Stage 1 outputs (`whisper_json/`, `input_audio/`).
 
 ```bash
-slower-whisper enrich [OPTIONS]
+slower-whisper enrich --help
 ```
 
 **Options**
@@ -230,7 +230,7 @@ mkdir -p raw_audio
 cp /path/to/meeting.mp3 raw_audio/
 
 # Stage 1
-slower-whisper transcribe --language en
+slower-whisper transcribe --language en --device cpu --model base
 
 # Stage 2
 slower-whisper enrich --enable-categorical-emotion

@@ -522,6 +522,7 @@ def test_wire_messages_validate_against_the_shipped_schema():
             # Never include the private credential in an assertion message.
             errors = [(e.json_path, e.validator) for e in validator.iter_errors(event)]
             assert not errors, (kind, errors)
+            assert not validator.is_valid({k: v for k, v in event.items() if k != "schema_version"})
             if kind in {"PARTIAL", "FINALIZED"}:
                 assert event["payload"]["segment"]["speaker_id"] is None
                 without_revision = dict(event["payload"])

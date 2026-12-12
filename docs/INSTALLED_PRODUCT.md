@@ -15,7 +15,7 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | Install profile | First operation and scope |
 | --- | --- |
 | Base | Both console entry points, file and bytes transcription of silence with a controlled backend, validation using the shipped schema, keyword semantics, missing-SDK errors and the [migration wrapper](FASTER_WHISPER_MIGRATION.md). Real CPU smoke uses the tiny model. |
-| `api` | Application lifespan, readiness, REST upload and WebSocket start/end. Requires FFmpeg. Uses a controlled speech backend. |
+| `api` | Application lifespan, readiness, REST upload, live WebSocket negotiation, reconnect, schema validation and deprecated batch SSE behavior. Requires FFmpeg. Uses a controlled speech backend. |
 | `enrich-basic` | Read a time-bounded waveform segment. |
 | `enrich-prosody` | Measure pitch and energy on a 220 Hz tone. |
 | `emotion` | Preprocess 8 and 16 kHz PCM and floats. Load two small local checkpoints through Transformers and verify scores against known projections. |
@@ -25,7 +25,7 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, invoke its SDK boundary with a mocked response and normalize the result. Actual cloud calls send text to the provider and require credentials. |
 | `integrations` | Convert a saved transcript into LangChain and LlamaIndex documents. |
 
-These are installation, device selection and behavior checks. Model accuracy, GPU execution, cloud availability and cross-platform performance need separate evidence. The `docs`, `profiling`, `security` and `dev` profiles support repository tooling.
+The `public-claim-audit` job checks CLI syntax, public Python signatures and removed commands in the current guides against the verified base wheel. These are installation, device selection and behavior checks. Model accuracy, GPU execution, cloud availability and cross-platform performance need separate evidence. The `docs`, `profiling`, `security` and `dev` profiles support repository tooling.
 
 ## Integrations
 
@@ -42,7 +42,7 @@ nodes = SlowerWhisperReader(source).load_data()
 
 ## Reproduce the checks
 
-Use a clean, disposable checkout for the commands below. The identity writer updates the checkout's package-local build metadata. The model checks need several gigabytes of disk and the CPU smoke needs the tiny weights cached or downloadable.
+Use a clean, disposable checkout for the commands below. For large model profiles, put `TMPDIR` on the same filesystem as `UV_CACHE_DIR` and use `UV_LINK_MODE=hardlink` so that isolated environments can share cached package files. Allocate space for CPU and CUDA dependencies even on CPU-only hosts. The identity writer updates the checkout's package-local build metadata. The model checks need several gigabytes of disk and the CPU smoke needs the tiny weights cached or downloadable.
 
 ```bash
 uv lock --check

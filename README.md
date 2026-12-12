@@ -88,7 +88,7 @@ slower-whisper validate whisper_json/meeting.json
 
 - **Batch output** includes timestamped segments and a run receipt. JSON schema v2 defines the data format. Text and timing can vary with the model, hardware and decoding settings.
 - **Optional audio analysis** adds within-recording speaker labels, prosody or model-estimated emotion. Enable each explicitly.
-- **[Live transcription](docs/STREAMING_API.md)** accepts 16 kHz mono PCM S16LE with bounded delivery and authenticated, process-local resume. Use one service worker per instance or strict process affinity. File-based diarization is separate.
+- **[Live transcription](docs/STREAMING_API.md)** accepts 16 kHz mono PCM S16LE with bounded delivery and authenticated, process-local resume. Use one service worker per instance or strict process affinity. File-based diarization is separate. Live speaker attribution and enrichment are deferred. The experimental [SSE endpoint](docs/STREAMING_API.md#rest-sse-api) is deprecated and returns completed batch segments.
 - **[Benchmarks](docs/BENCHMARKS.md)** include smoke fixtures for checking that the runners work. Compare quality and latency only with an identified model, dataset and runtime.
 
 ## Documentation

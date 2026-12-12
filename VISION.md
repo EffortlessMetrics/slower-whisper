@@ -1,7 +1,6 @@
 # Vision: slower-whisper as ETL for Conversations
 
-**Last Updated:** 2026-02-17
-**Status:** Active Development (v2.0.1)
+The vision describes design goals. For the unreleased v2 candidate, see the [roadmap](ROADMAP.md), [installed profiles](docs/INSTALLED_PRODUCT.md) and [live streaming contract](docs/STREAMING_API.md). Base transcription is local. Cloud semantic adapters send text to the provider you select.
 
 ---
 
@@ -11,7 +10,7 @@
 
 Or more precisely:
 
-> Schema-versioned transformation pipeline that turns raw audio into **LLM-ready structured data**: text + timing + speakers + prosody + emotion, with deterministic ground truth that LLMs can't hallucinate.
+> Turn recordings into structured text and timestamps. Keep the model, settings and optional speaker and audio estimates with the transcript.
 
 ---
 
@@ -73,9 +72,9 @@ It's:
 
 It **is**:
 
-- **ETL for conversations** — deterministic transformation from audio to structured JSON
+- **ETL for conversations** — transformation from audio to versioned JSON
 - **FinOps for LLMs** — cheap triage layer (rules, DSP, local math) before expensive model inference
-- **Truth layer** — acoustic ground truth (timestamps, speaker math, prosody) that LLMs can't hallucinate
+- **Evidence for review** — align timestamps, speaker estimates and acoustic features to the original recording.
 - **Infrastructure** for building LLM-powered conversation tools
 
 ### Target Users
@@ -106,7 +105,7 @@ Analyzing conversations for academic research:
 
 **What they need:**
 - ✅ Accurate prosody/emotion features
-- ✅ Reproducible pipelines (same input → same output)
+- ✅ Retain run settings and provenance so researchers can compare results.
 - ✅ Export to research tools (Praat, ELAN)
 - ❌ Don't care about: Kubernetes, real-time streaming
 
@@ -131,7 +130,7 @@ Building conversation-aware LLM apps:
 
 - **B2C end-users** — They use products built *on* slower-whisper, not slower-whisper directly
 - **Enterprise SaaS buyers** — They want turn-key solutions, not infrastructure
-- **Real-time captioning consumers** — They need apps, not libraries (streaming shipped in v2.0 enables app builders to serve them)
+- **Captioning app developers** can consume WebSocket revisions and finalized segments.
 
 ---
 
@@ -170,7 +169,7 @@ This cuts API costs by filtering what needs cloud intelligence. The cheap layer 
 
 **Truth Layer:**
 
-LLMs hallucinate tone, pacing, and speaker attribution. They can't produce stable timestamps or reliably separate speakers. slower-whisper pre-computes these with deterministic math and hands the LLM hard facts:
+Acoustic measurements and model estimates help reviewers compare generated text with the recording. Useful examples include
 
 - `[5.8s - 9.2s]` — exact timing, not guessed
 - `speaker: "spk_0"` — IoU-assigned, not inferred
@@ -191,7 +190,7 @@ Even omnimodal LLMs benefit: they burn capacity doing ASR/diarization implicitly
 
 **Unique position:**
 
-> The only open, local, contract-driven pipeline that turns audio into **stable, LLM-ready conversational state** with deterministic ground truth.
+> Give downstream applications structured, traceable data for each recording.
 
 ---
 
@@ -202,7 +201,7 @@ Even omnimodal LLMs benefit: they burn capacity doing ASR/diarization implicitly
 Think in **layers**, not stages:
 
 - **Layer 0**: Ingestion (audio normalization, hashing, chunking)
-- **Layer 1**: ASR (Whisper) — fast, deterministic, local
+- **Layer 1**: ASR (Whisper) — local speech recognition
 - **Layer 2**: Acoustic enrichment (speaker, prosody, emotion, turns) — modular, cacheable, never re-runs L1
 - **Layer 3**: Semantic enrichment (small local SLMs) — optional, chunked, higher-level insights
 - **Layer 4**: Task outputs (meeting notes, QA, coaching) — consumer applications
@@ -289,7 +288,7 @@ Users pay only for what they use (latency, GPU memory, dependencies).
 
 **Evidence:**
 
-- Streaming, benchmarks, semantic adapters, post-processing all shipped
+- Qualify the installed streaming, benchmark, semantic and post-processing capabilities before release.
 - LangChain/LlamaIndex adapters available
 - Appears in "awesome lists" for LLM tooling and speech AI
 - Enterprise teams run it on-prem for regulated industries
@@ -441,7 +440,7 @@ Be the "standard input" for:
 
 See [ROADMAP.md](ROADMAP.md) for detailed feature timelines.
 
-**Current state (v2.0.1):** All tracks through v2.0 are shipped — diarization, streaming, semantic adapters, benchmarks, post-processing. Maintenance mode with expanded smoke tests, nightly diarization CI, and test tier hardening. See [ROADMAP.md](ROADMAP.md) for the forward plan.
+The [roadmap](ROADMAP.md) tracks v2 qualification. WebSocket transcription and optional batch analysis have distinct support boundaries. Live diarization is deferred. The experimental batch SSE endpoint is deprecated.
 
 ---
 
