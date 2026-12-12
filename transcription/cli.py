@@ -105,6 +105,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Project root (contains raw_audio/, input_audio/, whisper_json/, transcripts/).",
     )
     p_trans.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview input files, planned work and estimated audio duration without writing files or loading models.",
+    )
+    p_trans.add_argument(
         "--config",
         type=Path,
         default=None,
@@ -260,6 +265,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Project root.",
     )
     p_enrich.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview input files, planned work and estimated audio duration without writing files or loading models.",
+    )
+    p_enrich.add_argument(
         "--config",
         type=Path,
         default=None,
@@ -270,7 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--skip-existing",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Skip segments that already have audio_state (default: True).",
+        help="Reuse existing audio features and fill missing requested metadata (default: True).",
     )
     p_enrich.add_argument(
         "--progress",
@@ -941,6 +951,11 @@ def _handle_transcribe_command(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as e:
         raise ConfigurationError(f"Invalid transcription configuration: {e}") from e
 
+    if args.dry_run:
+        from .cli_commands.preview import preview
+
+        return preview(Path(args.root), cfg)
+
     # Configure progress logging based on --progress flag
     _setup_progress_logging(args.progress)
 
@@ -1043,6 +1058,11 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as e:
         raise ConfigurationError(f"Invalid enrichment configuration: {e}") from e
 
+    if args.dry_run:
+        from .cli_commands.preview import preview
+
+        return preview(Path(args.root), enrich_cfg)
+
     # Resolve "auto" device for emotion inference (uses torch, not ctranslate2)
     if enrich_cfg.device in (None, "auto"):
         resolved = resolve_device("auto", backend="torch")
@@ -1057,7 +1077,9 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
     # Configure progress logging based on --progress flag
     _setup_progress_logging(args.progress)
 
-    # Track success/failure counts by calling enrich_directory and checking for errors
+    from ._batch_plan import enrichment_action
+    from .writers import load_transcript_from_json, write_json
+
     root = Path(args.root)
     paths = Paths(root=root)
     json_dir = paths.json_dir
@@ -1088,26 +1110,17 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
             stem = json_path.stem
             wav_path = audio_dir / f"{stem}.wav"
 
-            if not wav_path.exists():
+            if not wav_path.is_file():
                 error_msg = f"Audio file not found: {wav_path}"
                 logger.warning(f"Audio file not found for {json_path.name}: {wav_path}")
                 failed_count += 1
                 failures.append((json_path.name, error_msg))
                 continue
 
-            # Use the single-file enrichment API
-            from .writers import load_transcript_from_json, write_json
-
             transcript = load_transcript_from_json(json_path)
-
-            # Check if already enriched when skip_existing is enabled
-            if enrich_cfg.skip_existing:
-                audio_ready = bool(transcript.segments) and all(
-                    seg.audio_state is not None for seg in transcript.segments
-                )
-                if audio_ready:
-                    skipped_count += 1
-                    continue
+            if enrichment_action(transcript, enrich_cfg) == "skip":
+                skipped_count += 1
+                continue
 
             enriched = api_module.enrich_transcript(transcript, wav_path, enrich_cfg)
             write_json(enriched, json_path)

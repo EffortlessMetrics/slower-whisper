@@ -20,9 +20,9 @@ from typing import Any
 
 from . import __version__ as PIPELINE_VERSION
 from . import audio_io, writers
+from ._batch_plan import normalized_inputs, raw_sources_by_stem, resume_actions
 from .asr_engine import TranscriptionEngine
-from .config import AppConfig, Paths, TranscriptionConfig
-from .exceptions import TranscriptionError
+from .config import AppConfig, TranscriptionConfig
 from .meta_utils import build_generation_metadata
 from .models import Transcript
 from .source_identity import safe_source_name
@@ -86,26 +86,6 @@ def _get_duration_seconds(path: Path) -> float:
         return 0.0
 
 
-def _raw_sources_by_stem(paths: Paths) -> dict[str, Path]:
-    """Index raw files by normalized output stem and reject collisions early."""
-    grouped: dict[str, list[Path]] = {}
-    for candidate in sorted(paths.raw_dir.iterdir()):
-        if candidate.is_file():
-            grouped.setdefault(candidate.stem.casefold(), []).append(candidate)
-
-    collisions = {stem: candidates for stem, candidates in grouped.items() if len(candidates) > 1}
-    if collisions:
-        details = "; ".join(
-            f"{stem}: {', '.join(candidate.name for candidate in candidates)}"
-            for stem, candidates in sorted(collisions.items())
-        )
-        raise TranscriptionError(
-            f"Raw audio files would overwrite the same normalized WAV: {details}"
-        )
-
-    return {stem: candidates[0] for stem, candidates in grouped.items()}
-
-
 def _source_name_for_normalized(
     raw_sources: dict[str, Path],
     wav: Path,
@@ -161,12 +141,12 @@ def run_pipeline(
     paths = cfg.paths
 
     audio_io.ensure_dirs(paths)
-    raw_sources = _raw_sources_by_stem(paths)
+    raw_sources = raw_sources_by_stem(paths)
     failures = audio_io.normalize_all(paths) or {}
 
     # Include failed destinations even when no WAV was created. A failed
     # refresh may have left an earlier WAV, which must not enter inference.
-    norm_files = sorted(set(paths.norm_dir.glob("*.wav")).union(failures))
+    norm_files = normalized_inputs(paths, failures)
     if not norm_files:
         logger.warning("No .wav files found in input_audio/. Nothing to transcribe.")
     if diarization_config is not None:
@@ -197,18 +177,12 @@ def _resume_file(
     stage = "Load"
     try:
         transcript = writers.load_transcript_from_json(json_path)
-        diarize = False
-        if config is not None and config.enable_diarization:
-            diar_meta = (transcript.meta or {}).get("diarization") or {}
-            diarize = diar_meta.get("status") not in {"success", "ok"}
-            if diarize:
-                from .diarization_orchestrator import _maybe_run_diarization
+        diarize, chunk = resume_actions(transcript, config)
+        if config is not None and diarize:
+            from .diarization_orchestrator import _maybe_run_diarization
 
-                stage = "Diarization"
-                transcript = _maybe_run_diarization(
-                    transcript=transcript, wav_path=wav, config=config
-                )
-        chunk = config is not None and config.enable_chunking
+            stage = "Diarization"
+            transcript = _maybe_run_diarization(transcript=transcript, wav_path=wav, config=config)
         if config is not None and chunk:
             from .transcription_helpers import _maybe_build_chunks
 

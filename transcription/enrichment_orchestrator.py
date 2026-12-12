@@ -11,8 +11,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from ._batch_plan import TurnsHaveMetadataFn, enrichment_action
 from .config import EnrichmentConfig, Paths
 from .exceptions import EnrichmentError
 from .models import AUDIO_STATE_VERSION, SCHEMA_VERSION, Transcript
@@ -20,7 +21,6 @@ from .writers import load_transcript_from_json, write_json
 
 logger = logging.getLogger(__name__)
 
-TurnsHaveMetadataFn = Callable[[Any], bool]
 RunSpeakerAnalyticsFn = Callable[[Transcript, EnrichmentConfig], Transcript]
 RunSemanticAnnotatorFn = Callable[[Transcript, EnrichmentConfig], Transcript]
 NeutralAudioStateFn = Callable[[str | None], dict[str, Any]]
@@ -205,6 +205,34 @@ def _run_post_processors(transcript: Transcript, config: EnrichmentConfig) -> Tr
     return transcript
 
 
+def _apply_enrichment(
+    transcript: Transcript,
+    wav_path: Path,
+    config: EnrichmentConfig,
+    action: Literal["enrich", "metadata"],
+    run_speaker_analytics: RunSpeakerAnalyticsFn,
+    run_semantic_annotator: RunSemanticAnnotatorFn,
+) -> Transcript:
+    """Run the audio pass only when needed, then apply the selected annotations."""
+    if action == "enrich":
+        from .audio_enrichment import enrich_transcript_audio
+
+        transcript = enrich_transcript_audio(
+            transcript=transcript,
+            wav_path=wav_path,
+            enable_prosody=config.enable_prosody,
+            enable_emotion=config.enable_emotion,
+            enable_categorical_emotion=config.enable_categorical_emotion,
+            compute_baseline=True,
+            device=config.device,
+            dimensional_model_name=config.dimensional_model_name,
+            categorical_model_name=config.categorical_model_name,
+        )
+    transcript = run_speaker_analytics(transcript, config)
+    transcript = run_semantic_annotator(transcript, config)
+    return _run_post_processors(transcript, config)
+
+
 def _enrich_directory_impl(
     root: str | Path,
     config: EnrichmentConfig,
@@ -256,52 +284,15 @@ def _enrich_directory_impl(
             errors.append(f"{json_path.name}: Failed to load transcript - {e}")
             continue
 
-        audio_ready = bool(transcript.segments) and all(
-            seg.audio_state is not None for seg in transcript.segments
-        )
-        turns_ready = turns_have_metadata(transcript.turns)
-        stats_ready = bool(transcript.speaker_stats)
-        semantic_ready = not getattr(config, "enable_semantic_annotator", False) or bool(
-            (getattr(transcript, "annotations", None) or {}).get("semantic")
-        )
-        already_enriched = (
-            audio_ready
-            and (not config.enable_turn_metadata or turns_ready)
-            and (not config.enable_speaker_stats or stats_ready)
-            and semantic_ready
-        )
-
-        if config.skip_existing:
-            if already_enriched:
-                enriched_transcripts.append(transcript)
-                continue
-
-            if audio_ready:
-                transcript = run_speaker_analytics(transcript, config)
-                transcript = run_semantic_annotator(transcript, config)
-                transcript = _run_post_processors(transcript, config)
-                write_json(transcript, json_path)
-                enriched_transcripts.append(transcript)
-                continue
+        action = enrichment_action(transcript, config, turns_have_metadata)
+        if action == "skip":
+            enriched_transcripts.append(transcript)
+            continue
 
         try:
-            from .audio_enrichment import enrich_transcript_audio as _enrich_transcript_internal
-
-            enriched = _enrich_transcript_internal(
-                transcript=transcript,
-                wav_path=wav_path,
-                enable_prosody=config.enable_prosody,
-                enable_emotion=config.enable_emotion,
-                enable_categorical_emotion=config.enable_categorical_emotion,
-                compute_baseline=True,
-                device=config.device,
-                dimensional_model_name=config.dimensional_model_name,
-                categorical_model_name=config.categorical_model_name,
+            enriched = _apply_enrichment(
+                transcript, wav_path, config, action, run_speaker_analytics, run_semantic_annotator
             )
-            enriched = run_speaker_analytics(enriched, config)
-            enriched = run_semantic_annotator(enriched, config)
-            enriched = _run_post_processors(enriched, config)
-
             write_json(enriched, json_path)
             enriched_transcripts.append(enriched)
 
@@ -336,22 +327,8 @@ def _enrich_transcript_impl(
 ) -> Transcript:
     audio_path = Path(audio_path)
 
-    audio_ready = bool(transcript.segments) and all(
-        seg.audio_state is not None for seg in transcript.segments
-    )
-    turns_ready = turns_have_metadata(transcript.turns)
-    stats_ready = bool(transcript.speaker_stats)
-    semantic_ready = not getattr(config, "enable_semantic_annotator", False) or bool(
-        (getattr(transcript, "annotations", None) or {}).get("semantic")
-    )
-    already_enriched = (
-        audio_ready
-        and (not config.enable_turn_metadata or turns_ready)
-        and (not config.enable_speaker_stats or stats_ready)
-        and semantic_ready
-    )
-
-    if config.skip_existing and already_enriched:
+    action = enrichment_action(transcript, config, turns_have_metadata)
+    if action == "skip":
         return transcript
 
     if not audio_path.exists():
@@ -361,31 +338,18 @@ def _enrich_transcript_impl(
         )
 
     try:
-        from .audio_enrichment import enrich_transcript_audio as _enrich_transcript_internal
+        return _apply_enrichment(
+            transcript, audio_path, config, action, run_speaker_analytics, run_semantic_annotator
+        )
     except ImportError as e:
         raise EnrichmentError(
             "Missing required dependencies for audio enrichment. "
             'Install with: uv sync --extra full (repo) or pip install "slower-whisper[full]". '
             f"Error: {e}"
         ) from e
-
-    try:
-        enriched = _enrich_transcript_internal(
-            transcript=transcript,
-            wav_path=audio_path,
-            enable_prosody=config.enable_prosody,
-            enable_emotion=config.enable_emotion,
-            enable_categorical_emotion=config.enable_categorical_emotion,
-            compute_baseline=True,
-            device=config.device,
-            dimensional_model_name=config.dimensional_model_name,
-            categorical_model_name=config.categorical_model_name,
-        )
-        enriched = run_speaker_analytics(enriched, config)
-        enriched = run_semantic_annotator(enriched, config)
-        enriched = _run_post_processors(enriched, config)
-        return enriched
     except Exception as e:
+        if action == "metadata":
+            raise EnrichmentError(f"Failed to update transcript metadata: {e}") from e
         logger.warning(
             "Enrichment failed for %s: %s; returning neutral audio_state",
             audio_path.name,
