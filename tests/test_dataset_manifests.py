@@ -657,7 +657,7 @@ def test_asr_gate_keeps_the_recording_selection_and_original_receipt(monkeypatch
     receipt = result.receipt
     assert receipt == baseline.receipt
     assert receipt.git_commit and receipt.build_id
-    assert (receipt.model, receipt.device, receipt.compute_type) == ("base", "cpu", "int8")
+    assert (receipt.model, receipt.device, receipt.compute_type) == ("base", "cpu", "float32")
     assert (receipt.evidence, receipt.measurement) == ("synthetic_smoke", "measured")
     samples = list(iter_smoke_asr())
     assert result.samples_evaluated == len(samples) == 3

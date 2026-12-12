@@ -16,14 +16,14 @@ on:
   workflow_dispatch:
     inputs:
       benchmark_gate:
-        description: 'Enforce the ASR smoke accuracy thresholds regardless of report track'
+        description: 'Enforce the ASR accuracy gate and report incremental timing'
         required: false
         default: false
         type: boolean
       benchmark_track:
-        description: 'Benchmark track to run (asr, diarization, streaming, semantic, emotion, all)'
+        description: 'Report track when the ASR gate is off. All measures ASR and streaming.'
         required: false
-        default: 'asr'
+        default: 'all'
         type: choice
         options:
           - asr
@@ -33,7 +33,7 @@ on:
           - emotion
           - all
   schedule:
-    # Run full benchmarks weekly on Sunday at 2am UTC
+    # Run the smoke benchmark gate weekly on Sunday at 2am UTC
     - cron: '0 2 * * 0'
 
 # Cancel in-progress runs when a new workflow with the same group name is triggered
@@ -571,253 +571,28 @@ jobs:
           name: bdd-api-results
           path: .pytest_cache/
 
-  # Benchmark regression testing (report-only mode)
+  # One report per run. Gate mode reuses the same ASR measurement and still reports timings.
   benchmark:
     name: Benchmark (smoke test)
-    runs-on: ubuntu-latest
-    needs: [lint, format]  # Run after quick checks pass
-    # Report-only mode: never fail CI, just report results
-    continue-on-error: true
+    if: |
+      github.event_name != 'schedule' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.benchmark_gate) &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+    needs: [lint, format]
+    uses: ./.github/workflows/benchmark.yml
+    with:
+      track: ${{ inputs.benchmark_track || 'all' }}
 
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
-
-      - name: Install dependencies
-        run: uv sync --extra dev
-
-      - name: Create benchmark results directory
-        run: mkdir -p benchmark-results
-
-      - name: Show benchmark infrastructure status
-        run: |
-          uv run slower-whisper benchmark status
-
-      - name: List available benchmarks and baselines
-        run: |
-          uv run slower-whisper benchmark list
-          echo ""
-          uv run slower-whisper benchmark baselines
-
-      - name: Run ASR benchmark smoke test (synthetic)
-        id: benchmark-asr
-        continue-on-error: true
-        run: |
-          # Generate a small synthetic test file for smoke testing
-          # This tests the benchmark infrastructure without requiring large datasets
-          python -c "
-          import numpy as np
-          import wave
-          import os
-
-          # Create a 2-second silent WAV file for infrastructure smoke test
-          sample_rate = 16000
-          duration = 2.0
-          samples = int(sample_rate * duration)
-          audio_data = np.zeros(samples, dtype=np.int16)
-
-          os.makedirs('benchmark-results/smoke-data', exist_ok=True)
-          with wave.open('benchmark-results/smoke-data/test.wav', 'w') as wav:
-              wav.setnchannels(1)
-              wav.setsampwidth(2)
-              wav.setframerate(sample_rate)
-              wav.writeframes(audio_data.tobytes())
-          print('Created synthetic test audio for smoke test')
-          "
-
-          # Test that benchmark CLI is functional
-          echo "Testing benchmark CLI functionality..."
-          uv run slower-whisper benchmark --help > benchmark-results/benchmark-help.txt
-          uv run slower-whisper benchmark run --help >> benchmark-results/benchmark-help.txt
-
-          # Record benchmark infrastructure test results
-          echo '{"test": "benchmark_cli_smoke", "status": "passed", "timestamp": "'$(date -Iseconds)'"}' > benchmark-results/smoke-test.json
-          echo "Benchmark infrastructure smoke test completed"
-
-      - name: Check baseline files exist
-        run: |
-          echo "Checking baseline files in benchmarks/baselines/..."
-          ls -la benchmarks/baselines/ || echo "No baselines directory"
-          find benchmarks/baselines -name "*.json" -type f 2>/dev/null | head -20 || echo "No baseline files found"
-
-          # Validate baseline JSON format
-          echo ""
-          echo "Validating baseline file formats..."
-          for f in benchmarks/baselines/*/*.json; do
-            if [ -f "$f" ]; then
-              echo "Checking $f..."
-              python -c "import json; json.load(open('$f'))" && echo "  Valid JSON" || echo "  INVALID JSON"
-            fi
-          done
-
-      - name: Generate benchmark summary
-        if: always()
-        run: |
-          echo "## Benchmark Summary" > benchmark-results/SUMMARY.md
-          echo "" >> benchmark-results/SUMMARY.md
-          echo "**Run Date:** $(date -Iseconds)" >> benchmark-results/SUMMARY.md
-          echo "**Commit:** ${{ github.sha }}" >> benchmark-results/SUMMARY.md
-          echo "**Branch:** ${{ github.ref_name }}" >> benchmark-results/SUMMARY.md
-          echo "" >> benchmark-results/SUMMARY.md
-
-          echo "### Infrastructure Status" >> benchmark-results/SUMMARY.md
-          uv run slower-whisper benchmark status >> benchmark-results/SUMMARY.md 2>&1 || true
-          echo "" >> benchmark-results/SUMMARY.md
-
-          echo "### Baseline Files" >> benchmark-results/SUMMARY.md
-          echo '```' >> benchmark-results/SUMMARY.md
-          find benchmarks/baselines -name "*.json" -type f 2>/dev/null || echo "No baselines found"
-          echo '```' >> benchmark-results/SUMMARY.md
-
-          echo "" >> benchmark-results/SUMMARY.md
-          echo "### Smoke Test Result" >> benchmark-results/SUMMARY.md
-          if [ -f "benchmark-results/smoke-test.json" ]; then
-            echo '```json' >> benchmark-results/SUMMARY.md
-            cat benchmark-results/smoke-test.json >> benchmark-results/SUMMARY.md
-            echo '```' >> benchmark-results/SUMMARY.md
-          else
-            echo "Smoke test did not complete" >> benchmark-results/SUMMARY.md
-          fi
-
-          cat benchmark-results/SUMMARY.md
-
-      - name: Upload benchmark results
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: benchmark-results
-          path: benchmark-results/
-          retention-days: 30
-
-  # Full benchmark with gate mode (scheduled or manual trigger)
   benchmark-gate:
     name: Benchmark (gate mode)
-    runs-on: ubuntu-latest
-    env:
-      SLOWER_WHISPER_MODEL: base
-      SLOWER_WHISPER_DEVICE: cpu
-      SLOWER_WHISPER_COMPUTE_TYPE: int8
-    # Only run on schedule, main branch push, or manual trigger with gate enabled
     if: |
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.benchmark_gate) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
     needs: [lint, format, test]
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
-
-      - name: Install dependencies
-        run: uv sync --extra dev
-
-      - name: Restore benchmark cache
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            ~/.cache/huggingface
-            benchmarks/.cache
-          key: benchmark-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            benchmark-${{ runner.os }}-
-
-      - name: Create benchmark results directory
-        run: mkdir -p benchmark-results
-
-      - name: Run benchmark with gate mode (ASR smoke)
-        id: benchmark-gate-run
-        shell: bash
-        run: |
-          echo "Running ASR benchmark in gate mode..."
-          uv run slower-whisper benchmark run \
-            --track asr \
-            --dataset smoke \
-            --gate \
-            --threshold wer=0.10 \
-            --threshold cer=0.05 \
-            --output benchmark-results/asr-gate-results.json \
-            2>&1 | tee benchmark-results/gate-output.log
-
-      - name: Generate gate summary
-        if: always()
-        run: |
-          echo "## Benchmark Gate Summary" > benchmark-results/GATE_SUMMARY.md
-          echo "" >> benchmark-results/GATE_SUMMARY.md
-          echo "**Run Date:** $(date -Iseconds)" >> benchmark-results/GATE_SUMMARY.md
-          echo "**Commit:** ${{ github.sha }}" >> benchmark-results/GATE_SUMMARY.md
-          echo "**Trigger:** ${{ github.event_name }}" >> benchmark-results/GATE_SUMMARY.md
-          echo "**Track:** asr" >> benchmark-results/GATE_SUMMARY.md
-          echo "" >> benchmark-results/GATE_SUMMARY.md
-
-          if [ "${{ steps.benchmark-gate-run.outcome }}" == "success" ]; then
-            echo "### Result: ✅ PASSED" >> benchmark-results/GATE_SUMMARY.md
-            echo "All benchmarks within regression thresholds." >> benchmark-results/GATE_SUMMARY.md
-          else
-            echo "### Result: ⚠️ ATTENTION NEEDED" >> benchmark-results/GATE_SUMMARY.md
-            echo "Benchmark may have regressed or had issues. Review output below." >> benchmark-results/GATE_SUMMARY.md
-          fi
-
-          echo "" >> benchmark-results/GATE_SUMMARY.md
-          echo "### Output Log" >> benchmark-results/GATE_SUMMARY.md
-          echo '```' >> benchmark-results/GATE_SUMMARY.md
-          cat benchmark-results/gate-output.log >> benchmark-results/GATE_SUMMARY.md 2>/dev/null || echo "No output log available" >> benchmark-results/GATE_SUMMARY.md
-          echo '```' >> benchmark-results/GATE_SUMMARY.md
-
-          cat benchmark-results/GATE_SUMMARY.md
-
-      - name: Save benchmark cache
-        if: always()
-        continue-on-error: true
-        uses: actions/cache/save@v5
-        with:
-          path: |
-            ~/.cache/huggingface
-            benchmarks/.cache
-          key: benchmark-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
-
-      - name: Upload gate results
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: benchmark-gate-results
-          path: benchmark-results/
-          retention-days: 90
-
-      - name: Fail on regression (scheduled runs only)
-        if: github.event_name == 'schedule' && steps.benchmark-gate-run.outcome == 'failure'
-        run: |
-          echo "::error::Benchmark regression detected in scheduled run!"
-          exit 1
+    uses: ./.github/workflows/benchmark.yml
+    with:
+      gate_mode: true
 
   # Nightly diarization smoke test (real pyannote, not stub)
   diarization-access:
@@ -927,6 +702,7 @@ jobs:
       - bdd-library
       - bdd-api
       - benchmark
+      - benchmark-gate
       - security-scan
       - docs
     runs-on: ubuntu-latest
@@ -948,15 +724,12 @@ jobs:
             exit 1
           fi
 
-          # Report benchmark status (informational only for PR, gated for schedule)
-          echo ""
-          if [[ "${{ needs.benchmark.result }}" == "failure" ]]; then
-            echo "⚠️ Benchmark smoke test had issues (informational only)"
-          elif [[ "${{ needs.benchmark.result }}" == "success" ]]; then
-            echo "✅ Benchmark smoke test passed"
-          else
-            echo "ℹ️ Benchmark smoke test: ${{ needs.benchmark.result }}"
+          if [[ "${{ needs.benchmark-gate.result }}" == "failure" || "${{ needs.benchmark-gate.result }}" == "cancelled" ]]; then
+            echo "ASR accuracy gate did not complete successfully"
+            exit 1
           fi
+          echo "Benchmark report (informational) ${{ needs.benchmark.outputs.measurement || needs.benchmark.result }}"
+          echo "ASR accuracy gate ${{ needs.benchmark-gate.result }}"
 
           # Report security scan status (informational)
           if [[ "${{ needs.security-scan.result }}" == "failure" ]]; then
@@ -982,5 +755,5 @@ jobs:
           echo "✅ API BDD contract enforced"
           echo "✅ Documentation builds cleanly"
           echo ""
-          echo "Note: Benchmark gate mode runs on schedule (weekly) and manual trigger."
+          echo "ASR accuracy is gated on pushes to main, weekly and on manual request."
           echo "      Use workflow_dispatch with benchmark_gate=true to test gate mode."

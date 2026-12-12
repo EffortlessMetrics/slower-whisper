@@ -172,97 +172,44 @@ The `diarization-nightly` job runs real pyannote diarization (not the stub backe
 
 ## Benchmark CI Integration
 
-The benchmark CI workflow (`.github/workflows/benchmark.yml`) runs quality evaluations to detect performance regressions. It operates in **report-only mode by default** and does not block merges.
+[CI](../.github/workflows/ci.yml) calls one [benchmark workflow](../.github/workflows/benchmark.yml). Each runner measures its selection once. The summary, comparison and any candidate baseline use that same run ID.
 
-### How It Works
+| Trigger | Measurements | Effect |
+| --- | --- | --- |
+| Pull request | Offline ASR and incremental streaming on three committed speech recordings | Report only. The job summary and artifact show failures. Same-repository PRs also receive an updated comparison comment. |
+| Push to main, weekly schedule or manual CI gate | Same two tracks | Require a comparable ASR reference. WER may increase by at most 10 percent and CER by at most 5 percent relative to it. |
+| Manual Benchmark workflow | Selected track, optional custom limit and optional baseline export | Report by default. Select gate mode only for a track with comparable quality measurements. |
 
-1. **Triggers**: Runs on pull requests to main and manual dispatch
-2. **Tracks**: ASR (transcription accuracy) and Semantic (annotation quality)
-3. **Datasets**: Uses smoke datasets by default (committed to repo, always available)
-4. **Baselines**: Compares against versioned baselines in `benchmarks/baselines/`
-5. **Artifacts**: Uploads results for 30-day retention
-6. **PR Comments**: Posts regression summary on pull requests
+The smoke gate uses floating-point inference because the integer kernels selected by different CPU libraries changed the decoded words in this small sample. Changing one word moved the average WER from 3.7037% to 5.4581%. The measured reference scores and tolerances stayed the same when switching to `float32`. CPU math overrides are part of the configuration hash. Library versions and thread counts appear in the result's system information. Installed-package tests also exercise `int8`.
 
-### Running Locally
+The ASR reference uses `base` on CPU with `float32`. Both error rates must be present. Changes to the dataset, manifest, sample count, split or normalized configuration invalidate the comparison. Processing speed and first-text latency remain informational. The streaming smoke report marks p99 unavailable because the sample count is too small. See [timing methodology](BENCHMARKS.md#interpret-performance-results).
 
-Use the benchmark CI script to run the same checks locally:
+### Reproduce a run
 
 ```bash
-# Run smoke benchmarks (report-only, same as PR CI)
 ./scripts/ci-benchmarks.sh
-
-# Run with gate mode (fail on regression)
 ./scripts/ci-benchmarks.sh --gate
-
-# Run specific track
-./scripts/ci-benchmarks.sh --track asr
-
-# Save new baselines after improvements
-./scripts/ci-benchmarks.sh --save --track asr
+./scripts/ci-benchmarks.sh --track streaming --limit 1 --output benchmark-results/one
+./scripts/ci-benchmarks.sh --track asr --export --output benchmark-results/review
 ```
 
-### Modes
+The script runs the locked development environment. First use downloads the public model. The default `all` selection measures ASR and streaming. Use `--track semantic` on staged AMI data to run local tag evaluation. External corpora require separate staging. A custom `--limit` or `BENCHMARK_LIMIT` changes the configuration and cannot match the full smoke reference. Local execution errors return a nonzero status. In report mode a measured regression alone does not.
 
-| Mode | Description | CI Behavior |
-|------|-------------|-------------|
-| Report-only | Default mode for PRs | Never fails CI, posts summary comment |
-| Gate | Manual dispatch only | Fails CI if regression exceeds threshold |
-| Save baseline | Manual dispatch only | Creates new baseline files |
+### Inspect the evidence
 
-### Baseline Files
+Open the Actions summary or download `benchmark-results` (30 days) or `benchmark-gate-results` (90 days). The directory defaults to `benchmark-results` locally. Override it with `RESULTS_DIR` or `--output`.
 
-Baselines are stored in `benchmarks/baselines/<track>/<dataset>.json`:
+- `SUMMARY.md` lists measurements, coverage, tolerances and any comparison failures.
+- `<track>-results.json` is the [canonical benchmark result](BENCHMARKS.md#output-format).
+- `<track>-reference.json` retains the exact reference used for the comparison, or a null baseline if none was valid. An older run can be checked after promotion.
+- `<track>-comparison.json` includes the same result and the reference digest when a baseline exists. A missing reference never counts as a passing gate.
+- `--export` or the workflow's `save_baseline` input writes candidate references under `baselines/` in the report. The workflow cannot update the repository's references.
 
-```
-benchmarks/baselines/
-  asr/
-    smoke.json          # Smoke test baseline
-    librispeech.json    # Full LibriSpeech baseline
-  semantic/
-    ami.json            # Semantic annotation baseline
-  diarization/
-    smoke.json
-    ami.json
-```
+CI downloads the exact artifact ID returned by the upload and compares every file with the original. It retries a failed download once after ten seconds. Measurement and comparison failures are final. It checks the reference against the same checkout (`--check-reference`), reloads each receipt, checks the selected inputs and reconstructs the comparison and summary without loading a model. The job summary reports measurement, upload, download and verification outcomes separately. A reproduced regression still fails the gate.
 
-Each baseline includes:
-- Metric values (WER, CER, RTF, F1, etc.)
-- Regression thresholds (default: 10%)
-- Provenance receipt (tool version, model, git commit)
+For a downloaded gate report, check out the same commit and run `uv run --locked python -m scripts.verify_benchmark_report path/to/report --gate`. Add `--expect-failed-gate` to reproduce a failed verdict. For an informational run, omit `--gate`. Match the original `--track` and use `--candidates` to require exported baselines. Choose either gate mode or candidate export in a manual workflow.
 
-### Environment Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `BENCHMARK_LIMIT` | Samples per benchmark | 5 |
-| `RESULTS_DIR` | Output directory | `benchmark-results` |
-| `SLOWER_WHISPER_BASELINES` | Override baselines path | `benchmarks/baselines` |
-
-### Workflow Phases
-
-The benchmark CI was implemented in phases:
-
-1. **Phase 1** (Complete): Report-only benchmarks with artifact upload
-2. **Phase 2** (Complete): PR comments with regression summary tables
-3. **Phase 3** (Current): Optional gate mode for critical regressions
-
-### Troubleshooting
-
-**"Dataset not staged"**: The smoke dataset should always be available. If you see this error, verify the dataset files exist:
-
-```bash
-python scripts/fetch_datasets.py verify --dataset asr-smoke
-```
-
-**Regression detected but expected**: If you intentionally changed behavior, save a new baseline:
-
-```bash
-./scripts/ci-benchmarks.sh --save --track asr
-git add benchmarks/baselines/
-git commit -m "chore: update ASR baseline"
-```
-
----
+Use a separate report directory per run to keep a history. Reusing a directory replaces the previous report, including comparisons and candidates. Review candidate measurements and repeatability before replacing a reference. The local `--save` option validates every selected candidate before writing to `SLOWER_WHISPER_BASELINES` or the repository's baseline directory. A write failure rolls back earlier replacements. See [baseline maintenance](../benchmarks/baselines/README.md).
 
 ## Environment Setup
 

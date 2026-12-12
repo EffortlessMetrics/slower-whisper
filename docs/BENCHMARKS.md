@@ -24,9 +24,9 @@ In an **installed** environment, use `slower-whisper` directly. The wheel and sd
 
 | Track | Datasets | What is measured |
 | --- | --- | --- |
-| `asr` | `smoke`, `librispeech`, `commonvoice_en_smoke` | Per-sample WER and CER averaged across the selection. The normalizer lowercases, removes punctuation and collapses whitespace. |
+| `asr` | `smoke`, `librispeech`, `commonvoice_en_smoke` | WER and CER averaged across recordings, completion time, throughput and real-time factor (RTF). The normalizer lowercases, removes punctuation and collapses whitespace. |
 | `diarization` | `smoke`, `smoke_tones`, `ami`, `callhome`, `libricss` | DER and JER against reference turns. The default smoke pipeline is a stub. |
-| `streaming` | `librispeech`, `ami` | Decoded segment replay through the enrichment session. This excludes live microphone input, WebSocket transport and network latency. |
+| `streaming` | `smoke`, `librispeech`, `ami` | Time to first text, completion time, throughput and RTF through the service's incremental revision controller. |
 | `semantic` | `ami` | Local tag evaluation against gold labels by default. Summary scoring requires a configured external service. |
 | `emotion` | `iemocap` | Categorical accuracy and weighted F1 on clips with reference labels. |
 
@@ -43,6 +43,17 @@ slower-whisper benchmark run --track emotion --dataset iemocap --limit 100
 Diarization scoring requires `pyannote.metrics`. The default speech and tone smoke checks use synthetic inputs and simulated turns. Real model runs need the diarization extra and authorized model access. Set `SLOWER_WHISPER_PYANNOTE_MODE=auto` explicitly to use the real pipeline on the smoke selection.
 
 For semantic evaluation, `--mode tags` stays local. Only use `--mode summary` or `--mode both` if sending transcript excerpts and summaries to Anthropic is authorized for these recordings. These modes need the provider library, account access and credentials. Missing inputs or unavailable providers cannot yield a measured summary score. See the [semantic benchmark guide](SEMANTIC_BENCHMARK.md) for gold labels.
+
+## Interpret performance results
+
+Use `./scripts/ci-benchmarks.sh` from the repository root for the same report as CI. Both tracks read the same three synthetic recordings. The script defaults to `base` on CPU with `float32` and English speech. Individual CLI runs read your normal transcription settings. The ASR accuracy track uses English references.
+
+- Offline ASR times one call to `transcribe_file` per recording. It excludes model startup, reference normalization, scoring and input hashing.
+- Streaming loads one ASR runtime for the run and starts a fresh session per recording. The clock starts before decoding the first block and stops after end-of-stream finalization. PyAV provides 16 kHz mono signed 16-bit PCM in 200 ms blocks, including a short final block. The controller consumes each block as soon as the previous one completes.
+- `latency_p50` measures the median time to the first nonempty partial or final revision. The report shows how many recordings produced text. With fewer than 100 such recordings, `latency_p99` is unavailable. For larger selections it uses the nearest-rank percentile.
+- `completion_p50` is median wall time per recording. `rtf` divides total wall seconds by total audio seconds. `throughput` is its reciprocal. For example, 10 seconds of processing for 20 seconds of audio gives an RTF of 0.5 and throughput of 2 audio seconds per wall second.
+
+The streaming workload has no microphone pacing, network, send queue or concurrent clients. Use [live latency tests](PERFORMANCE.md#live-latency) to measure those costs. Small smoke runs are sensitive to CPU contention. Review timing trends separately from the [accuracy gate](CI_CHECKS.md#benchmark-ci-integration).
 
 ## Supported datasets
 
@@ -91,10 +102,10 @@ for metric in result.metrics:
 
 ## Baselines
 
-The checked-in ASR smoke reference uses `base` on CPU with `int8` compute. To reproduce the CI gate from a checkout, leave `SLOWER_WHISPER_BASELINES` unset and run the full three-clip selection.
+The checked-in ASR smoke reference uses `base` on CPU with `float32` compute. To reproduce the CI gate from a checkout, leave `SLOWER_WHISPER_BASELINES` unset and run the full three-clip selection.
 
 ```bash
-SLOWER_WHISPER_MODEL=base SLOWER_WHISPER_DEVICE=cpu SLOWER_WHISPER_COMPUTE_TYPE=int8 \
+SLOWER_WHISPER_MODEL=base SLOWER_WHISPER_DEVICE=cpu SLOWER_WHISPER_COMPUTE_TYPE=float32 \
   uv run --locked slower-whisper benchmark run --track asr --dataset smoke \
   --gate --threshold wer=0.10 --threshold cer=0.05
 ```

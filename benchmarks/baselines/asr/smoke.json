@@ -2,7 +2,7 @@
   "schema_version": 2,
   "track": "asr",
   "dataset": "smoke",
-  "created_at": "2026-12-12T09:48:00.890718Z",
+  "created_at": "2026-12-12T10:17:29.246285Z",
   "metrics": {
     "wer": {
       "value": 3.7037037037037037,
@@ -17,11 +17,11 @@
   },
   "receipt": {
     "tool_version": "2.0.2",
-    "config_hash": "1440894b80f4",
+    "config_hash": "6d32f59b6bb2",
     "git_commit": "e6ae803e01c3",
     "schema_version": 1,
-    "run_id": "run-20261212-094800-up1ct7",
-    "created_at": "2026-12-12T09:48:00.407470Z",
+    "run_id": "run-20261212-101715-cp5uma",
+    "created_at": "2026-12-12T10:17:15.898522Z",
     "build_id": "qualification-14003-1",
     "track": "asr",
     "dataset": "smoke",
@@ -33,7 +33,7 @@
     "backend": "faster-whisper",
     "model": "base",
     "device": "cpu",
-    "compute_type": "int8"
+    "compute_type": "float32"
   },
   "source_result": {
     "track": "asr",
@@ -61,12 +61,12 @@
         "reason": null
       }
     ],
-    "timestamp": "2026-12-12T09:48:00.407470Z",
+    "timestamp": "2026-12-12T10:17:15.898522Z",
     "config": {
       "aggregation": "sample-mean",
       "asr": {
         "beam_size": 5,
-        "compute_type": "int8",
+        "compute_type": "float32",
         "device": "cpu",
         "language": "en",
         "model_name": "base",
@@ -78,7 +78,7 @@
       "limit": null,
       "load_attempts": [
         {
-          "compute_type": "int8",
+          "compute_type": "float32",
           "device": "cpu",
           "outcome": "selected",
           "reason_code": "ok"
@@ -87,7 +87,7 @@
       "normalization": "lower-strip-punctuation-v1",
       "requested_asr": {
         "beam_size": 5,
-        "compute_type": "int8",
+        "compute_type": "float32",
         "device": "cpu",
         "language": "en",
         "model_name": "base",
@@ -97,7 +97,7 @@
       },
       "runtime": {
         "backend": "faster-whisper",
-        "compute_type": "int8",
+        "compute_type": "float32",
         "device": "cpu",
         "model": "base"
       },
@@ -111,11 +111,11 @@
     },
     "receipt": {
       "tool_version": "2.0.2",
-      "config_hash": "1440894b80f4",
+      "config_hash": "6d32f59b6bb2",
       "git_commit": "e6ae803e01c3",
       "schema_version": 1,
-      "run_id": "run-20261212-094800-up1ct7",
-      "created_at": "2026-12-12T09:48:00.407470Z",
+      "run_id": "run-20261212-101715-cp5uma",
+      "created_at": "2026-12-12T10:17:15.898522Z",
       "build_id": "qualification-14003-1",
       "track": "asr",
       "dataset": "smoke",
@@ -127,9 +127,9 @@
       "backend": "faster-whisper",
       "model": "base",
       "device": "cpu",
-      "compute_type": "int8"
+      "compute_type": "float32"
     },
     "schema_version": 1
   },
-  "source_sha256": "a7576e1258bf7825b8961deb89e57b1e4afbb89cb57d722595f19888c30dce29"
+  "source_sha256": "70dba4c62d0c30ee9fb67914f1e3ded77f5bafd972852dc275be10cb4068dbd6"
 }

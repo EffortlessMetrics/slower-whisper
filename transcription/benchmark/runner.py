@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import platform
 from dataclasses import asdict
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -64,6 +66,23 @@ class BenchmarkRunner:
         self.runtime.update(backend="faster-whisper", model=engine.cfg.model_name)
         if engine.cfg.device in {"cuda", "cpu"}:
             self.runtime["device"] = engine.cfg.device
+        # These environment settings can change decoded words on the same audio.
+        # They describe requested overrides, not automatic dispatch within oneDNN or MKL.
+        self.options.pop("requested_cpu_math", None)
+        if engine.cfg.device == "cpu":
+            overrides = {
+                name: os.environ[name]
+                for name in (
+                    "CT2_USE_MKL",
+                    "CT2_FORCE_CPU_ISA",
+                    "ONEDNN_MAX_CPU_ISA",
+                    "DNNL_MAX_CPU_ISA",
+                    "MKL_ENABLE_INSTRUCTIONS",
+                )
+                if os.getenv(name)
+            }
+            if overrides:
+                self.options["requested_cpu_math"] = overrides
         if engine.cfg.compute_type and engine.cfg.compute_type not in {
             "default",
             "auto",
@@ -131,4 +150,17 @@ class BenchmarkRunner:
         )
 
     def _get_system_info(self) -> dict[str, Any]:
-        return {"platform": platform.platform(), "python_version": platform.python_version()}
+        info: dict[str, Any] = {
+            "platform": platform.platform(),
+            "python_version": platform.python_version(),
+        }
+        if self.runtime.get("backend") == "faster-whisper":
+            for distribution in ("faster-whisper", "ctranslate2"):
+                try:
+                    info[distribution] = version(distribution)
+                except PackageNotFoundError:
+                    continue
+            for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+                if (threads := os.getenv(name)) and threads.isdecimal():
+                    info[name] = int(threads)
+        return info

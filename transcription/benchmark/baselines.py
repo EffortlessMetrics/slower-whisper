@@ -240,8 +240,10 @@ def compare_with_baseline(
     baseline: BaselineFile,
     mode: Literal["report", "gate"] = "report",
     default_threshold: float = DEFAULT_REGRESSION_THRESHOLD,
+    *,
+    metric_names: frozenset[str] | None = None,
 ) -> BaselineComparison:
-    """Compute direction-aware regressions and prevent empty or mismatched gates from passing."""
+    """Compare all reference metrics by default. An explicit subset is always required in full."""
     document = result.to_dict()
     check_threshold(default_threshold)
     reasons = []
@@ -260,8 +262,11 @@ def compare_with_baseline(
         for key in ("split", "dataset_digest", "manifest_digest", "evidence", "config_hash"):
             if getattr(baseline.receipt, key) != getattr(result.receipt, key):
                 reasons.append(f"{key} mismatch")
+    required = baseline.metrics.keys() if metric_names is None else metric_names
     comparisons = []
     for metric in result.metrics:
+        if metric.name not in required:
+            continue
         ref = baseline.metrics.get(metric.name)
         if not ref or metric.value is None:
             continue
@@ -291,7 +296,7 @@ def compare_with_baseline(
                 metric.unit,
             )
         )
-    missing = baseline.metrics.keys() - {r.metric_name for r in comparisons}
+    missing = required - {r.metric_name for r in comparisons}
     if missing:
         reasons.append("missing measurements for " + ", ".join(sorted(missing)))
     if not comparisons:
