@@ -124,3 +124,22 @@ def test_job_output_and_comment_survive_failed_steps(
     assert summary == (tmp_path / "benchmark-comment.md").read_text(encoding="utf-8")
     assert f"download **{download}**, verification **{verify}**" in summary
     assert report.read_bytes() == before
+
+
+def test_read_only_pull_requests_keep_results_without_attempting_comments(steps):
+    # Conditions are conjoined so a same-repository Dependabot branch cannot
+    # pass the eligibility check merely by matching the repository name.
+    conditions = {part.strip() for part in steps["find-comment"]["if"].split("&&")}
+    assert conditions == {
+        "always()",
+        "github.event_name == 'pull_request'",
+        "github.event.pull_request.head.repo.full_name == github.repository",
+        "github.event.pull_request.user.login != 'dependabot[bot]'",
+        "github.actor != 'dependabot[bot]'",
+    }
+    update = steps["update-comment"]
+    assert update["if"] == "always() && steps.find-comment.outcome == 'success'"
+    assert update["with"]["body-path"] == "benchmark-comment.md"
+    assert steps["report"]["if"] == "always()"
+    assert "GITHUB_STEP_SUMMARY" in steps["report"]["run"]
+    assert not steps["verify"].get("continue-on-error")

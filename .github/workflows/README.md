@@ -97,6 +97,8 @@ The upload and download steps exchange archives. Keep the default directory layo
 
 Dependabot checks GitHub Actions and the uv project each Monday with a 14-day cooldown. The Python updater groups related audio, development and ML dependencies. It leaves the four generated pip snapshots to the [reviewed export step](../../docs/DEV_ENV_NIX.md#review-a-dependency-proposal). Major Torch, TorchAudio and Transformers changes still require separate review.
 
+For Dependabot and fork pull requests, read the benchmark job summary and download the verified report from the workflow run. These runs skip PR comments because their GitHub token can be read-only. The benchmark and artifact verification steps still run.
+
 Check the proposed lock, regenerate the pip exports and review the diff before merging. Both local and hosted CI check that the pip profiles agree with the lock.
 
 Update checkout and artifact actions across the workflows together. Use the full commit SHA and keep the release version in the adjacent comment. Run `actionlint` and `uv run --locked pytest tests/test_workflow_artifacts.py tests/test_release_transaction.py`. A manual dry rehearsal exercises artifact handoffs with the candidate wheel and sdist. It skips registry login and publishing.
