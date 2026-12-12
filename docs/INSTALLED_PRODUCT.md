@@ -1,0 +1,59 @@
+# Installed product checks
+
+The candidate targets Linux with Python 3.12 and 3.13. Install FFmpeg and libsndfile using your operating system package manager. Start with the base installation and add just the profiles needed by the application. For a candidate checkout, build and install its wheel to test unreleased changes. An index install selects the version available on that index.
+
+```bash
+python -m pip install slower-whisper
+python -m pip install 'slower-whisper[api]'
+python -m pip install 'slower-whisper[enrich-prosody,integrations]'
+```
+
+## What gets tested
+
+[Installed Public Surface](../.github/workflows/artifact-installed-public-surface.yml) builds once and compares the wheel and sdist. Each row runs against each distribution in an independent environment outside the checkout. The acceptance scripts use isolated Python, check installed paths and run `uv pip check`. The base CLI and API application load before adding the test runner or the HTTP test transport.
+
+| Install profile | First operation and scope |
+| --- | --- |
+| Base | Both console entry points, file and bytes transcription of silence with a controlled backend, validation using the shipped schema, keyword semantics, missing-SDK errors and the [migration wrapper](FASTER_WHISPER_MIGRATION.md). Real CPU smoke uses the tiny model. |
+| `api` | Application lifespan, readiness, REST upload and WebSocket start/end. Requires FFmpeg. Uses a controlled speech backend. |
+| `enrich-basic` | Read a time-bounded waveform segment. |
+| `enrich-prosody` | Measure pitch and energy on a 220 Hz tone. |
+| `emotion` | Preprocess 8 and 16 kHz PCM and floats. Load two small local checkpoints through Transformers and verify scores against known projections. |
+| `diarization` | Import the pyannote backend, then apply deterministic fixture turns to transcript segments. Real pyannote inference needs model access and a Hugging Face token. |
+| `full` and its alias `enrich` | Audio enrichment, including prosody, emotion and diarization together. Install API, semantic providers and integrations separately. |
+| `semantic-local` | Load dependencies and construct the local adapter. Model downloads and generation are separate. |
+| `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, invoke its SDK boundary with a mocked response and normalize the result. Actual cloud calls send text to the provider and require credentials. |
+| `integrations` | Convert a saved transcript into LangChain and LlamaIndex documents. |
+
+These are installation, device selection and behavior checks. Model accuracy, GPU execution, cloud availability and cross-platform performance need separate evidence. The `docs`, `profiling`, `security` and `dev` profiles support repository tooling.
+
+## Integrations
+
+Use a saved transcript with turns or chunks. These imports are available in the distribution with the `integrations` extra.
+
+```python
+from transcription.integrations.langchain_loader import SlowerWhisperLoader
+from transcription.integrations.llamaindex_reader import SlowerWhisperReader
+
+source = "whisper_json/meeting.json"
+documents = SlowerWhisperLoader(source).load()
+nodes = SlowerWhisperReader(source).load_data()
+```
+
+## Reproduce the checks
+
+Use a clean, disposable checkout for the commands below. The identity writer updates the checkout's package-local build metadata. The model checks need several gigabytes of disk and the CPU smoke needs the tiny weights cached or downloadable.
+
+```bash
+uv lock --check
+commit=$(git rev-parse HEAD)
+python scripts/write_build_info.py --source-commit "$commit" --build-id local
+uv build --python 3.12
+digest=$(python scripts/qualify_artifacts.py --record local --commit "$commit")
+for version in 3.12 3.13; do
+  python scripts/check_installed_surface.py --commit "$commit" --sha256 "$digest" \
+    --python "$version" --real
+done
+```
+
+For one group, add `--group compat`, `--group service` or `--group models`. Omit `--real` to skip the downloaded tiny CPU model. The full workflow retains the two distributions, `input-receipt.json`, lock-derived constraints, per-group results and JUnit reports. The build job passes the manifest digest independently. A changed artifact, commit, identity, extra list, resource or manifest must fail acceptance.

@@ -1,7 +1,6 @@
 """Tests for the faster-whisper compatibility shim.
 
-These tests verify that slower_whisper provides a drop-in replacement
-for faster_whisper with the same API surface.
+See test_compat_contract.py for the installed migration subset.
 """
 
 from __future__ import annotations
@@ -820,11 +819,12 @@ class TestWhisperModelTranscribe:
                 word_timestamps=True,
             )
 
-            # Verify parameters were set on engine config
-            assert mock_engine.cfg.language == "fr"
-            assert mock_engine.cfg.task == "translate"
-            assert mock_engine.cfg.beam_size == 10
-            assert mock_engine.cfg.word_timestamps is True
+            options = mock_engine.transcribe_file.call_args.kwargs["decoding_options"]
+            assert options["language"] == "fr"
+            assert options["task"] == "translate"
+            assert options["beam_size"] == 10
+            assert options["word_timestamps"] is True
+            assert "language" not in vars(mock_engine.cfg)
         finally:
             Path(audio_path).unlink(missing_ok=True)
 
@@ -894,12 +894,11 @@ class TestWhisperModelDetectLanguage:
 
             lang, prob, all_probs = result
             assert isinstance(lang, str)
-            assert isinstance(prob, float)
-            assert all_probs is None or isinstance(all_probs, list)
+            assert prob is None
+            assert all_probs is None
 
             # Fallback uses transcript language
             assert lang == "en"
-            assert prob > 0.0
         finally:
             Path(audio_path).unlink(missing_ok=True)
 
@@ -931,8 +930,8 @@ class TestWhisperModelDetectLanguage:
 
             # Should return transcript's detected language
             assert lang == "fr"
-            assert prob == 0.99  # High confidence from transcription
-            assert all_probs == [("fr", 0.99)]
+            assert prob is None
+            assert all_probs is None
         finally:
             Path(audio_path).unlink(missing_ok=True)
 
@@ -1070,38 +1069,9 @@ class TestSegmentValuesFromInternal:
         assert segment.seek == 0
 
 
-class TestDeviceCoercionWarning:
-    """Tests for device coercion warning."""
-
-    def test_invalid_device_logs_warning(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """Invalid device string logs warning and defaults to 'auto'."""
-        import logging
-
-        # Mock the imports inside _ensure_engine
-        mock_engine = MagicMock()
-        mock_engine.cfg = MagicMock()
-        mock_engine.cfg.device = "cpu"
-        mock_engine.model = MagicMock()
-
-        monkeypatch.setattr(
-            "transcription.asr_engine.TranscriptionEngine",
-            lambda cfg: mock_engine,
-        )
-        monkeypatch.setattr(
-            "transcription.device.resolve_device",
-            lambda x: MagicMock(device="cpu"),
-        )
-
-        with caplog.at_level(logging.WARNING, logger="slower_whisper.model"):
-            model = WhisperModel("tiny", device="invalid_device")
-            # Force engine initialization
-            model._ensure_engine()
-
-        # Should log a warning about invalid device
-        assert any("Invalid device" in record.message for record in caplog.records)
-        assert any("invalid_device" in record.message for record in caplog.records)
+def test_invalid_device_fails_before_loading() -> None:
+    with pytest.raises(ValueError, match="Invalid device"):
+        WhisperModel("tiny", device="invalid_device")
 
 
 class TestVadDurationTracking:

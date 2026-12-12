@@ -1,35 +1,20 @@
-"""Drop-in replacement WhisperModel for faster-whisper compatibility.
+"""Migration wrapper for the documented faster-whisper subset.
 
-This module provides a WhisperModel class that matches faster-whisper's API
-while transparently using slower-whisper's enriched transcription pipeline.
-
-Usage:
-    # Drop-in replacement
-    from slower_whisper import WhisperModel
-
-    model = WhisperModel("base", device="auto", compute_type="int8")
-    segments, info = model.transcribe("audio.wav")
-
-    for segment in segments:
-        print(f"[{segment.start:.2f}s -> {segment.end:.2f}s] {segment.text}")
-
-    # Access slower-whisper enriched data (optional)
-    transcript = model.last_transcript
-    if transcript and transcript.turns:
-        for turn in transcript.turns:
-            print(f"Speaker {turn.speaker_id}: {turn.text}")
+Model loading and transcript validation are owned by the shared ASR engine.
+Per-call decoding controls never modify its persistent configuration.
 """
 
 from __future__ import annotations
 
-import io
+import json
 import logging
-import tempfile
 from collections.abc import Iterable
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from .compat import Segment, TranscriptionInfo
+from ._inputs import audio_path
+from .compat import LanguageResult, Segment, TranscriptionInfo, detection_result
 
 if TYPE_CHECKING:
     from transcription.models import Transcript
@@ -42,18 +27,17 @@ AudioInput = str | Path | BinaryIO | Any  # Any covers np.ndarray
 
 
 class WhisperModel:
-    """Drop-in replacement for faster_whisper.WhisperModel.
+    """Transcribe with a familiar subset of faster-whisper's Python API.
 
-    This class provides the same interface as faster-whisper's WhisperModel,
-    but uses slower-whisper's enriched transcription pipeline under the hood.
+    This wrapper returns an eager segment list. See docs/FASTER_WHISPER_MIGRATION.md
+    for supported model names, options and result differences.
 
     After calling transcribe(), the enriched Transcript is available via
     the `last_transcript` property for access to slower-whisper features
     like speaker diarization, turns, and audio enrichment.
 
     Args:
-        model_size_or_path: Model size ("tiny", "base", "small", "medium", "large")
-            or path to a CTranslate2 model directory.
+        model_size_or_path: A supported model name. Custom directories and Hub identifiers are unsupported.
         device: Device to use ("auto", "cpu", "cuda"). Default: "auto".
         compute_type: Compute type for inference. Default: "default" (auto-select).
         device_index: GPU device index(es) for multi-GPU. Default: 0.
@@ -81,10 +65,31 @@ class WhisperModel:
         download_root: str | None = None,
         local_files_only: bool = False,
     ) -> None:
-        self._model_size_or_path = model_size_or_path
+        from transcription.config_validation import validate_compute_type, validate_model_name
+
+        if device not in {"auto", "cpu", "cuda"}:
+            raise ValueError("Invalid device. Expected auto, cpu or cuda")
+        indices = device_index if isinstance(device_index, list) else [device_index]
+        if not indices or any(type(index) is not int or index < 0 for index in indices):
+            raise ValueError("device_index must be a nonnegative integer or list of indices")
+        if type(cpu_threads) is not int or cpu_threads < 0:
+            raise ValueError("cpu_threads must be a nonnegative integer")
+        if type(num_workers) is not int or num_workers < 1:
+            raise ValueError("num_workers must be a positive integer")
+        if type(local_files_only) is not bool:
+            raise ValueError("local_files_only must be a boolean")
+        if download_root is not None and (
+            not isinstance(download_root, str | Path) or not str(download_root).strip()
+        ):
+            raise ValueError("download_root must be a nonempty path")
+        self._model_size_or_path = validate_model_name(model_size_or_path)
         self._device = device
-        self._compute_type = compute_type
-        self._device_index = device_index
+        self._compute_type = (
+            compute_type
+            if compute_type in ("default", "auto")
+            else validate_compute_type(compute_type) or "default"
+        )
+        self._device_index = list(indices) if isinstance(device_index, list) else device_index
         self._cpu_threads = cpu_threads
         self._num_workers = num_workers
         self._download_root = download_root
@@ -94,49 +99,42 @@ class WhisperModel:
         self._engine: Any = None
         self._last_transcript: Transcript | None = None
 
-        # Store transcription options for info reporting
-        self._last_transcription_options: dict[str, Any] = {}
-        self._last_vad_options: dict[str, Any] | None = None
-
-        # Cache for detect_language results: path -> (language, probability, all_probs)
-        self._language_cache: dict[str, tuple[str, float, list[tuple[str, float]] | None]] = {}
+        self._load_lock = Lock()
+        self._language_cache: dict[tuple[Any, ...], LanguageResult] = {}
+        self._cache_lock = Lock()
 
     def _ensure_engine(self) -> Any:
-        """Lazily initialize the transcription engine."""
-        if self._engine is not None:
-            return self._engine
+        """Create one engine even if the first callers arrive concurrently."""
+        with self._load_lock:
+            if self._engine is not None:
+                return self._engine
+            from transcription.asr_engine import TranscriptionEngine, WhisperLoadOptions
+            from transcription.device import resolve_device
+            from transcription.legacy_config import AsrConfig
 
-        # Import here to avoid circular imports and allow graceful degradation
-        from transcription.asr_engine import TranscriptionEngine
-        from transcription.device import resolve_device
-        from transcription.legacy_config import AsrConfig
-
-        # Resolve device using slower-whisper's device detection
-        # Map string device to the expected Literal type
-        device_choice = self._device
-        if device_choice not in ("auto", "cpu", "cuda"):
-            logger.warning(
-                "Invalid device '%s', defaulting to 'auto'. "
-                "Valid options are: 'auto', 'cpu', 'cuda'.",
-                device_choice,
+            resolved = resolve_device(self._device)  # type: ignore[arg-type]
+            compute_type = self._compute_type
+            if compute_type in {"default", "auto"}:
+                compute_type = resolved.compute_type
+            if resolved.device == "cpu" and compute_type in ("float16", "int8_float16"):
+                logger.warning("Coercing %s to int8 for CPU inference", compute_type)
+                compute_type = "int8"
+            config = AsrConfig(
+                model_name=self._model_size_or_path,
+                device=resolved.device,
+                compute_type=compute_type,
             )
-            device_choice = "auto"
-
-        resolved = resolve_device(device_choice)  # type: ignore[arg-type]
-
-        # Map compute_type "default" to appropriate value
-        compute_type = self._compute_type
-        if compute_type == "default":
-            compute_type = "float16" if resolved.device == "cuda" else "int8"
-
-        config = AsrConfig(
-            model_name=self._model_size_or_path,
-            device=resolved.device,
-            compute_type=compute_type,
-        )
-
-        self._engine = TranscriptionEngine(config)
-        return self._engine
+            load = WhisperLoadOptions(
+                device_index=self._device_index,
+                cpu_threads=self._cpu_threads,
+                num_workers=self._num_workers,
+                download_root=Path(self._download_root).expanduser()
+                if self._download_root
+                else None,
+                local_files_only=self._local_files_only,
+            )
+            self._engine = TranscriptionEngine(config, load_options=load)
+            return self._engine
 
     @property
     def last_transcript(self) -> Transcript | None:
@@ -159,66 +157,6 @@ class WhisperModel:
             ...         print(f"Speaker {turn.speaker_id}: {turn.text}")
         """
         return self._last_transcript
-
-    def _audio_to_path(
-        self, audio: AudioInput, sample_rate: int | None = None
-    ) -> tuple[Path, bool]:
-        """Convert audio input to a file path.
-
-        Args:
-            audio: Audio input (path string, Path, file-like object, or numpy array).
-            sample_rate: Sample rate for numpy array input. If None, assumes 16000 Hz
-                (Whisper's native rate). Ignored for file inputs.
-
-        Returns:
-            Tuple of (path, should_cleanup) where should_cleanup indicates if
-            the path points to a temporary file that should be deleted.
-        """
-        # String or Path - use directly
-        if isinstance(audio, (str, Path)):
-            return Path(audio), False
-
-        # File-like object - read and write to temp file
-        if isinstance(audio, (io.IOBase, BinaryIO)) or hasattr(audio, "read"):
-            data = audio.read()
-            if not isinstance(data, (bytes, bytearray)):
-                raise TypeError(
-                    "File-like audio input must return bytes from read(); "
-                    f"got {type(data).__name__}."
-                )
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                tmp.write(data)
-                return Path(tmp.name), True
-
-        # Check for numpy array without importing numpy at module level
-        # This allows the base install to work without numpy
-        type_name = type(audio).__module__ + "." + type(audio).__name__
-        if "numpy" in type_name or hasattr(audio, "__array__"):
-            try:
-                import soundfile as sf
-            except ImportError as e:
-                raise ImportError(
-                    "soundfile is required for numpy array input. "
-                    "Install with: pip install slower-whisper[enrich-basic]"
-                ) from e
-
-            # Use provided sample rate or default to Whisper's native 16kHz
-            if sample_rate is None:
-                sample_rate = 16000
-                logger.debug(
-                    "No sample_rate provided for numpy array; assuming %d Hz. "
-                    "If audio has a different sample rate, pass sample_rate parameter.",
-                    sample_rate,
-                )
-
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                sf.write(tmp.name, audio, samplerate=sample_rate)
-                return Path(tmp.name), True
-
-        raise TypeError(
-            f"Unsupported audio type: {type(audio)}. "
-            "Expected str, Path, file-like object, or numpy array."
-        )
 
     def transcribe(
         self,
@@ -261,7 +199,7 @@ class WhisperModel:
         clip_timestamps: str | list[float] = "0",
         hallucination_silence_threshold: float | None = None,
         hotwords: str | None = None,
-        language_detection_threshold: float | None = 0.5,
+        language_detection_threshold: float = 0.5,
         language_detection_segments: int = 1,
         log_progress: bool = False,
         # slower-whisper extensions (ignored by faster-whisper code)
@@ -269,108 +207,88 @@ class WhisperModel:
         enrich: bool = False,
         sample_rate: int | None = None,
     ) -> tuple[list[Segment], TranscriptionInfo]:
-        """Transcribe audio file.
+        """Return a materialized segment list and per-call measurements.
 
-        This method matches faster-whisper's transcribe() signature exactly,
-        allowing drop-in replacement. All parameters are passed through to
-        the underlying transcription engine where supported.
-
-        Args:
-            audio: Path to audio file, file-like object, or numpy array.
-            language: Language code (e.g., "en"). None for auto-detection.
-            task: "transcribe" or "translate".
-            beam_size: Beam size for decoding.
-            word_timestamps: Enable word-level timestamps.
-            vad_filter: Enable Voice Activity Detection filtering.
-            vad_parameters: VAD configuration dict.
-            diarize: Enable speaker diarization (slower-whisper extension).
-            enrich: Enable audio enrichment (slower-whisper extension).
-            sample_rate: Sample rate for numpy array input (slower-whisper extension).
-                If None and audio is a numpy array, assumes 16000 Hz (Whisper's native rate).
-                Ignored for file path inputs.
-            ... (other parameters passed through to faster-whisper)
-
-        Returns:
-            Tuple of (segments, info) where:
-            - segments: List of Segment objects
-            - info: TranscriptionInfo with language, duration, etc.
-
-        Note:
-            Unlike faster-whisper which returns a generator, this returns
-            a list of segments. This is intentional for simpler usage and
-            because slower-whisper may need all segments for post-processing
-            (diarization, enrichment).
-
-        Example:
-            >>> segments, info = model.transcribe("audio.wav", word_timestamps=True)
-            >>> for seg in segments:
-            ...     print(f"[{seg.start:.2f}s -> {seg.end:.2f}s] {seg.text}")
-            ...     if seg.words:
-            ...         for word in seg.words:
-            ...             print(f"  {word.word} ({word.probability:.2f})")
+        The provider receives decoding parameters by keyword, including VAD,
+        prompt and timestamp options. Use sample_rate only with a mono sample
+        array. Optional audio postprocessing remains best effort.
         """
-        # Store options for reporting
-        self._last_transcription_options = {
+        if task not in ("transcribe", "translate"):
+            raise ValueError("task must be transcribe or translate")
+        if type(beam_size) is not int or beam_size < 1:
+            raise ValueError("beam_size must be a positive integer")
+        if type(vad_filter) is not bool or type(word_timestamps) is not bool:
+            raise ValueError("vad_filter and word_timestamps must be booleans")
+        if vad_parameters is not None and not isinstance(vad_parameters, dict):
+            raise TypeError("vad_parameters must be a dictionary")
+        if not vad_filter and vad_parameters is not None:
+            raise ValueError("vad_parameters requires vad_filter=True")
+        if vad_filter and clip_timestamps != "0":
+            raise ValueError("clip_timestamps requires vad_filter=False")
+        if type(language_detection_segments) is not int or language_detection_segments < 1:
+            raise ValueError("language_detection_segments must be positive")
+        if language_detection_threshold is None or not 0 <= language_detection_threshold <= 1:
+            raise ValueError("language_detection_threshold must be in [0, 1]")
+        if prefix and hotwords:
+            raise ValueError("Use prefix or hotwords individually")
+        if type(diarize) is not bool or type(enrich) is not bool:
+            raise ValueError("diarize and enrich must be booleans")
+        vad = {"min_silence_duration_ms": 500, **(vad_parameters or {})} if vad_filter else None
+        options = {
             "language": language,
             "task": task,
             "beam_size": beam_size,
+            "best_of": best_of,
+            "patience": patience,
+            "length_penalty": length_penalty,
+            "repetition_penalty": repetition_penalty,
+            "no_repeat_ngram_size": no_repeat_ngram_size,
+            "temperature": tuple(temperature) if isinstance(temperature, list) else temperature,
+            "compression_ratio_threshold": compression_ratio_threshold,
+            "log_prob_threshold": log_prob_threshold,
+            "no_speech_threshold": no_speech_threshold,
+            "condition_on_previous_text": condition_on_previous_text,
+            "prompt_reset_on_temperature": prompt_reset_on_temperature,
+            "initial_prompt": (
+                list(initial_prompt)
+                if initial_prompt is not None and not isinstance(initial_prompt, str)
+                else initial_prompt
+            ),
+            "prefix": prefix,
+            "suppress_blank": suppress_blank,
+            "suppress_tokens": list(suppress_tokens) if suppress_tokens is not None else [-1],
+            "without_timestamps": without_timestamps,
+            "max_initial_timestamp": max_initial_timestamp,
             "word_timestamps": word_timestamps,
+            "prepend_punctuations": prepend_punctuations,
+            "append_punctuations": append_punctuations,
+            "multilingual": multilingual,
             "vad_filter": vad_filter,
+            "vad_parameters": vad,
+            "max_new_tokens": max_new_tokens,
+            "chunk_length": chunk_length,
+            "clip_timestamps": list(clip_timestamps)
+            if isinstance(clip_timestamps, list)
+            else clip_timestamps,
+            "hallucination_silence_threshold": hallucination_silence_threshold,
+            "hotwords": hotwords,
+            "language_detection_threshold": language_detection_threshold,
+            "language_detection_segments": language_detection_segments,
+            "log_progress": log_progress,
         }
-        self._last_vad_options = vad_parameters
-
-        # Convert audio input to file path
-        audio_path, should_cleanup = self._audio_to_path(audio, sample_rate=sample_rate)
-
-        try:
-            # Get or create the transcription engine
+        with audio_path(audio, sample_rate) as path:
             engine = self._ensure_engine()
-
-            # Update engine config with transcribe-time options
-            if language is not None:
-                engine.cfg.language = language
-            engine.cfg.task = task
-            engine.cfg.beam_size = beam_size
-            engine.cfg.word_timestamps = word_timestamps
-
-            # Respect faster-whisper semantics: allow disabling VAD
-            engine.cfg.vad_filter = bool(vad_filter)
-
-            # Only apply vad_parameters when VAD is enabled
-            if vad_filter and vad_parameters:
-                engine.cfg.vad_min_silence_ms = vad_parameters.get("min_silence_duration_ms", 500)
-
-            # Perform transcription
-            transcript = engine.transcribe_file(audio_path)
-
-            # Apply diarization if requested
+            transcript = engine.transcribe_file(path, decoding_options=options)
             if diarize:
-                transcript = self._apply_diarization(transcript, audio_path)
-
-            # Apply enrichment if requested
+                transcript = self._apply_diarization(transcript, path)
             if enrich:
-                transcript = self._apply_enrichment(transcript, audio_path)
-
-            # Store for access via last_transcript property
-            self._last_transcript = transcript
-
-            # Convert to faster-whisper compatible types
+                transcript = self._apply_enrichment(transcript, path)
             segments = [Segment.from_internal(seg) for seg in transcript.segments]
             info = TranscriptionInfo.from_transcript(
-                transcript,
-                transcription_options=self._last_transcription_options,
-                vad_options=self._last_vad_options,
+                transcript, transcription_options=options, vad_options=vad
             )
-
+            self._last_transcript = transcript
             return segments, info
-
-        finally:
-            # Cleanup temporary file if we created one
-            if should_cleanup and audio_path.exists():
-                try:
-                    audio_path.unlink()
-                except OSError:
-                    pass
 
     def _apply_diarization(self, transcript: Transcript, audio_path: Path) -> Transcript:
         """Apply speaker diarization to the transcript."""
@@ -441,7 +359,7 @@ class WhisperModel:
 
         Returns a list of ISO 639-1 language codes supported by the loaded model.
         For multilingual models, this includes all ~100 languages Whisper supports.
-        For English-only models (e.g., "tiny.en"), this returns ["en"].
+        For English-only models (on backends that support them), this returns ["en"].
 
         Returns:
             List of supported language codes (e.g., ["en", "es", "fr", ...]).
@@ -462,11 +380,11 @@ class WhisperModel:
         if hasattr(underlying, "model") and hasattr(underlying.model, "is_multilingual"):
             if underlying.model.is_multilingual:
                 # Return common Whisper languages
-                return _WHISPER_LANGUAGE_CODES
+                return list(_WHISPER_LANGUAGE_CODES)
             return ["en"]
 
         # Default fallback: assume multilingual
-        return _WHISPER_LANGUAGE_CODES
+        return list(_WHISPER_LANGUAGE_CODES)
 
     def detect_language(
         self,
@@ -476,96 +394,71 @@ class WhisperModel:
         language_detection_segments: int = 1,
         language_detection_threshold: float = 0.5,
         sample_rate: int | None = None,
-    ) -> tuple[str, float, list[tuple[str, float]] | None]:
-        """Detect the language of audio (matches faster-whisper signature).
+    ) -> LanguageResult:
+        """Return language, optional measured probability and optional score list.
 
-        Analyzes the audio to determine the most likely spoken language.
-        This is useful for pre-screening audio before transcription or for
-        multilingual audio processing.
-
-        Results are cached by file path to avoid redundant analysis on repeated
-        calls with the same audio file. Use clear_language_cache() to reset.
-
-        Args:
-            audio: Path to audio file, file-like object, or numpy array.
-            vad_filter: Enable VAD to filter non-speech before detection.
-            vad_parameters: VAD configuration dict.
-            language_detection_segments: Number of segments to analyze.
-            language_detection_threshold: Minimum confidence threshold.
-            sample_rate: Sample rate for numpy array input. If None and audio is
-                a numpy array, assumes 16000 Hz. Ignored for file path inputs.
-
-        Returns:
-            Tuple of (language_code, probability, all_language_probs):
-            - language_code: ISO 639-1 code of detected language (e.g., "en")
-            - probability: Confidence score (0.0-1.0) for the detected language
-            - all_language_probs: List of (language, prob) tuples for all languages,
-              or None if not available
-
-        Example:
-            >>> model = WhisperModel("base")
-            >>> lang, prob, all_probs = model.detect_language("audio.wav")
-            >>> print(f"Detected: {lang} (confidence: {prob:.2%})")
-            Detected: en (confidence: 98.50%)
+        The cache is scoped to this model, the input file identity and the
+        detection controls. File-like and array inputs are never cached.
         """
-        engine = self._ensure_engine()
-        underlying = engine.model
+        if not vad_filter and vad_parameters is not None:
+            raise ValueError("vad_parameters requires vad_filter=True")
+        if type(language_detection_segments) is not int or language_detection_segments < 1:
+            raise ValueError("language_detection_segments must be positive")
+        if type(vad_filter) is not bool:
+            raise ValueError("vad_filter must be a boolean")
+        if vad_parameters is not None and not isinstance(vad_parameters, dict):
+            raise TypeError("vad_parameters must be a dictionary")
+        if not 0 <= language_detection_threshold <= 1:
+            raise ValueError("language_detection_threshold must be in [0, 1]")
+        options = {
+            "vad_filter": vad_filter,
+            "vad_parameters": dict(vad_parameters) if vad_parameters is not None else None,
+            "language_detection_segments": language_detection_segments,
+            "language_detection_threshold": language_detection_threshold,
+        }
+        with audio_path(audio, sample_rate) as path:
+            key = None
+            if isinstance(audio, str | Path):
+                stat = path.stat()
+                key = (
+                    path.resolve(),
+                    stat.st_dev,
+                    stat.st_ino,
+                    stat.st_size,
+                    stat.st_mtime_ns,
+                    stat.st_ctime_ns,
+                    json.dumps(options, sort_keys=True, allow_nan=False),
+                )
+                with self._cache_lock:
+                    cached = self._language_cache.get(key)
+                if cached is not None:
+                    return self._copy_detection(cached)
+            engine = self._ensure_engine()
+            detect = getattr(engine.model, "detect_language", None)
+            result: LanguageResult
+            if callable(detect):
+                from faster_whisper.audio import decode_audio
 
-        # Convert audio input to appropriate format
-        audio_path, should_cleanup = self._audio_to_path(audio, sample_rate=sample_rate)
-        cache_key = str(audio_path.resolve()) if not should_cleanup else None
+                result = detection_result(detect(audio=decode_audio(str(path)), **options))
+            else:
+                transcript = engine.transcribe_file(path, decoding_options=options)
+                info = TranscriptionInfo.from_transcript(transcript)
+                result = (
+                    info.language or "unknown",
+                    info.language_probability,
+                    info.all_language_probs,
+                )
+            if key is not None:
+                with self._cache_lock:
+                    if len(self._language_cache) >= 128:
+                        self._language_cache.pop(next(iter(self._language_cache)))
+                    self._language_cache[key] = self._copy_detection(result)
+            return result
 
-        try:
-            # Check cache for file-based inputs (not temp files)
-            if cache_key and cache_key in self._language_cache:
-                logger.debug("Using cached language detection for %s", audio_path.name)
-                return self._language_cache[cache_key]
-
-            # Check if the underlying model has detect_language
-            if hasattr(underlying, "detect_language"):
-                # Load audio as numpy array for faster-whisper
-                try:
-                    from faster_whisper.audio import decode_audio
-
-                    audio_array = decode_audio(str(audio_path))
-                    result = underlying.detect_language(
-                        audio=audio_array,
-                        vad_filter=vad_filter,
-                        vad_parameters=vad_parameters,
-                        language_detection_segments=language_detection_segments,
-                        language_detection_threshold=language_detection_threshold,
-                    )
-                    # faster-whisper returns (lang, prob, all_probs)
-                    if isinstance(result, tuple) and len(result) >= 2:
-                        lang = result[0]
-                        prob = result[1]
-                        all_probs = result[2] if len(result) > 2 else None
-                        detection_result = (str(lang), float(prob), all_probs)
-                        # Cache the result for file-based inputs
-                        if cache_key:
-                            self._language_cache[cache_key] = detection_result
-                        return detection_result
-                except ImportError:
-                    logger.debug("faster_whisper.audio not available, using fallback")
-
-            # Fallback: run a quick transcription and use detected language
-            # This works with the dummy model too
-            transcript = engine.transcribe_file(audio_path)
-            detected_lang = transcript.language or "en"
-            # Return with high confidence since we transcribed it
-            detection_result = (detected_lang, 0.99, [(detected_lang, 0.99)])
-            # Cache the result for file-based inputs
-            if cache_key:
-                self._language_cache[cache_key] = detection_result
-            return detection_result
-
-        finally:
-            # Cleanup temporary file if we created one
-            if should_cleanup and audio_path.exists():
-                try:
-                    audio_path.unlink()
-                except OSError:
-                    pass
+    @staticmethod
+    def _copy_detection(result: LanguageResult) -> LanguageResult:
+        language, probability, scores = result
+        return language, probability, list(scores) if scores is not None else None
 
     def clear_language_cache(self) -> None:
         """Clear the language detection cache.
@@ -573,7 +466,8 @@ class WhisperModel:
         Call this if you need to re-detect language for previously analyzed files,
         for example if the audio content has changed.
         """
-        self._language_cache.clear()
+        with self._cache_lock:
+            self._language_cache.clear()
 
 
 # Whisper's supported language codes (ISO 639-1)
@@ -620,7 +514,6 @@ _WHISPER_LANGUAGE_CODES = [
     "cy",
     "sk",
     "te",
-    "fa",
     "lv",
     "bn",
     "sr",
