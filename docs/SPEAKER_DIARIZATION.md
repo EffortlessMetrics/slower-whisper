@@ -1,18 +1,33 @@
 # Speaker Diarization in slower-whisper
 
-**Status:** v1.1+ - Stable feature (requires extra dependencies)
-
-**Released:** v1.1.0 (2025-11-18)
+Use batch diarization to label speakers within one recording. Persistent
+names require separate, experimental [speaker matching](SPEAKER_IDENTITY.md).
+Live speaker attribution is unavailable. The design notes and historical
+measurements below describe earlier versions. For the current support matrix
+see [Installed product checks](INSTALLED_PRODUCT.md).
 
 **Requirements:**
 - Install diarization dependencies: `uv sync --extra diarization`
-- ffmpeg (system dependency, required for all slower-whisper operations)
+- FFmpeg for normalizing raw inputs. The diarizer accepts a normalized 16 kHz mono WAV.
 - HuggingFace token with access to pyannote models when using the real backend (`auto`): `export HF_TOKEN=...` (not needed for `stub`/`missing`)
 
 **Backend modes (env: `SLOWER_WHISPER_PYANNOTE_MODE`, default `auto`):**
 - `auto`: real pyannote if installed (requires HF_TOKEN)
 - `stub`: lightweight fake diarization for tests (no HF_TOKEN needed; no model download)
 - `missing`: simulate missing dependency/import error for graceful-failure paths
+
+### Reading audio
+
+The installed diarization extra uses `pyannote.audio` 4. When TorchCodec
+is available the pipeline receives the file path. Otherwise SoundFile loads
+the normalized recording into memory as float32 samples and the pipeline
+receives the waveform and sample rate. Allow about 220 MiB of sample memory
+per hour at 16 kHz mono, plus model and processing overhead.
+
+If preloading fails or the file has no samples, `Diarizer.run` reports the
+read error. Check the WAV before retrying. A silent recording with samples
+is valid input. Installed checks exercise the real waveform reader and
+compare samples. The model results in those checks use fixture annotations.
 
 ---
 
@@ -272,7 +287,7 @@ logger.warning(
 ### Components
 
 **1. Diarization Engine** (`transcription/diarization.py`)
-- **Model:** pyannote.audio 3.1+ (https://github.com/pyannote/pyannote-audio)
+- **Model:** pyannote.audio 4 with the 3.1 diarization pipeline by default (https://github.com/pyannote/pyannote-audio)
 - **Input:** Normalized 16kHz mono WAV (from `input_audio/`)
 - **Output:** List of `SpeakerTurn` objects with (start, end, speaker_id, confidence)
 

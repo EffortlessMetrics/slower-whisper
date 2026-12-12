@@ -240,11 +240,16 @@ def _probe_audio(profile: str) -> None:
     full = profile in {"full", "enrich"}
     if full or profile == "diarization":
         from pyannote.audio import Pipeline
+        from pyannote.audio.core.io import Audio
 
-        from transcription.diarization import Diarizer, assign_speakers
+        from transcription.diarization import Diarizer, _load_waveform_input, assign_speakers
         from transcription.models import Segment, Transcript
 
         assert Pipeline.from_pretrained
+        # Exercise the installed audio reader before substituting model output.
+        samples, sample_rate = Audio()(_load_waveform_input(audio))
+        assert sample_rate == 16_000 and samples.shape == (1, 16_000)
+        assert not samples.count_nonzero().item()
         os.environ["SLOWER_WHISPER_PYANNOTE_MODE"] = "stub"
         turns = Diarizer(device="cpu", min_speakers=2, max_speakers=2).run(audio)
         assert [turn.speaker_id for turn in turns] == ["SPEAKER_00", "SPEAKER_01"]
