@@ -32,6 +32,38 @@ TOOLING = {"dev", "docs", "security", "profiling"}
 PROBE = ROOT / "scripts" / "installed_public_capability_probe.py"
 
 
+def check_cli_precision(executable: Path, work: Path, env: dict[str, str]) -> None:
+    """Run a real file with a file-level precision different from the environment."""
+    project = work / "configured project"
+    audio = project / "input_audio"
+    audio.mkdir(parents=True)
+    shutil.copy(work / "benchmarks/data/asr/audio/status_update_clean.wav", audio / "sample.wav")
+    config = project / "settings.json"
+    config.write_text('{"device":"cpu","compute_type":"float32"}', encoding="utf-8")
+    result = subprocess.run(
+        [executable, "transcribe", "--root", project, "--config", config],
+        check=True,
+        cwd=work,
+        env={**env, "SLOWER_WHISPER_DEVICE": "cuda", "NO_COLOR": "1"},
+        text=True,
+        capture_output=True,
+        timeout=300,
+    )
+    output = project / "whisper_json/sample.json"
+    transcript = json.loads(output.read_text(encoding="utf-8"))
+    meta = transcript["meta"]
+    if (
+        "compute_type=float32" not in result.stderr
+        or "[Device]" in result.stdout
+        or not transcript["segments"]
+        or meta["device"] != "cpu"
+        or meta["model_name"] != "tiny"
+        or meta["compute_type"] != "float32"
+    ):
+        raise RuntimeError("Installed CLI device, precision or recorded inference disagrees")
+    print("Installed transcribe used configured tiny CPU float32 over CUDA/int8 environment")
+
+
 def check_streaming_runs(interactive: dict, final_only: dict) -> None:
     """Verify both installed CLI modes on the same speech fixture."""
     if interactive["receipt"]["config_hash"] == final_only["receipt"]["config_hash"]:
@@ -154,6 +186,9 @@ def exercise(
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
                 "test_cli_confirmations.py",
+                "test_cli_device.py",
+                "test_config_sources.py",
+                "test_device_precedence.py",
                 "test_samples.py",
                 "test_sample_commands.py",
                 "test_voice_scores.py",
@@ -266,6 +301,7 @@ def exercise(
                 SLOWER_WHISPER_COMPUTE_TYPE="int8",
             )
             env["SLOWER_WHISPER_LANGUAGE"] = "en"
+            check_cli_precision(isolated.parent / "slower-whisper", work, env)
             expected = {
                 "tool_version": document["version"],
                 "git_commit": document["commit"][:12],

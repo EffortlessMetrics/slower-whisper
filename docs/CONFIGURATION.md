@@ -11,7 +11,7 @@ This guide covers how to configure slower-whisper for transcription (Stage 1) an
 | Option | Type | Default | CLI Flag | Env Variable | Description |
 |--------|------|---------|----------|--------------|-------------|
 | `model` | string | `"large-v3"` | `--model` | `SLOWER_WHISPER_MODEL` | Whisper model name |
-| `device` | string | `"cuda"` | `--device` | `SLOWER_WHISPER_DEVICE` | Device for ASR (`cuda`/`cpu`) |
+| `device` | string | CLI `auto`, Python `"cuda"` | `--device` | `SLOWER_WHISPER_DEVICE` | Set `cpu` or `cuda` in a file or environment variable. `--device auto` requests hardware detection. |
 | `compute_type` | string | auto | `--compute-type` | `SLOWER_WHISPER_COMPUTE_TYPE` | Precision (`float16`/`int8`/etc) |
 | `language` | string | `null` | `--language` | `SLOWER_WHISPER_LANGUAGE` | Language code or auto-detect |
 | `task` | string | `"transcribe"` | `--task` | `SLOWER_WHISPER_TASK` | `transcribe` or `translate` |
@@ -126,7 +126,7 @@ For a given setting, explicit arguments take precedence over config files, then 
 
 **Minimal CLI:**
 ```bash
-# Use all defaults (large-v3 model, CUDA, float16 compute)
+# Use large-v3 and detect the device with CTranslate2
 uv run slower-whisper transcribe
 
 # Override model and device
@@ -573,11 +573,11 @@ uv run slower-whisper transcribe --config config.json --device cpu
 
 ### Auto-Derivation of Compute Type
 
-If `compute_type` is not explicitly set via CLI, file, or environment, it's auto-derived from the final device:
-- **CPU** -> `int8` (optimal for CPU inference)
-- **CUDA** -> `float16` (uses Tensor Cores on modern GPUs)
+The CLI honors the first device selection in order of command-line flag, configuration file, then environment variable. Without a selection it checks CUDA availability using CTranslate2. Use `--device auto` to request detection even when a lower-priority source specifies a device. Direct `TranscriptionConfig()` construction retains the Python default of `cuda`.
 
-If any of CLI/file/env explicitly sets `compute_type`, that value is used as-is (no auto-derivation).
+An omitted or automatic precision resolves to `int8` on CPU or `float16` on CUDA. `--compute-type auto` also clears an inherited precision. The CLI keeps a compatible configured value such as `float32`. When the CLI selects CPU it replaces inherited `float16` or `int8_float16` with `int8` and reports the change on stderr. A concrete `--compute-type` flag still controls the first model load attempt.
+
+The preflight banner on stderr describes that first attempt. If model loading requires a later CPU fallback, use the transcript metadata for the actual inference device and precision.
 
 ### Using `from_sources()` Method
 
