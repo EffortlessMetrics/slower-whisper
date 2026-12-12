@@ -333,3 +333,28 @@ def test_broken_scoring_install_is_not_a_missing_optional_extra(tmp_path, monkey
     with pytest.raises(ModuleNotFoundError):
         runner.evaluate_sample(clip(tmp_path))
     assert engines[1][-1].closed
+
+
+def test_final_only_cli_baseline_round_trip(tmp_path, monkeypatch, engines, capsys):
+    from transcription.benchmark_cli import load_baseline
+    from transcription.cli import main
+
+    sample = clip(tmp_path)
+    monkeypatch.setattr(StreamingBenchmarkRunner, "get_samples", lambda self, limit: [sample])
+    monkeypatch.setenv("SLOWER_WHISPER_BASELINES", str(tmp_path / "baselines"))
+    selection = ["--track", "streaming", "--dataset", "smoke"]
+
+    for action in ("run", "save-baseline", "compare"):
+        assert main(["benchmark", action, *selection, "--final-only"]) == 0
+        output = capsys.readouterr().out
+        assert "Partial results: False" in output
+        assert "config_hash mismatch" not in output
+        assert engines[1][-1].lengths == [(16000, 34026)]
+        assert engines[1][-1].closed
+
+    baseline = load_baseline("streaming", "smoke")
+    assert baseline is not None
+    assert baseline.metrics["model_calls"].value == 1
+    assert main(["benchmark", "compare", *selection, "--gate"]) == 1
+    assert "config_hash mismatch" in capsys.readouterr().out
+    assert len(engines[1][-1].lengths) > 1
