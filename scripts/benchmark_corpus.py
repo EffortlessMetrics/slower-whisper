@@ -52,16 +52,23 @@ def manifest_for(split: str) -> dict[str, Any]:
     dataset = f"librispeech-{split}"
     location = fixture_root() / "datasets" / "asr" / dataset / "manifest.json"
     manifest = json.loads(location.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError(f"Expected a manifest object in {location}")
     archive = manifest["download"]
+    counts = (
+        archive["size_bytes"],
+        manifest["meta"]["sample_count"],
+        manifest["meta"]["speaker_count"],
+    )
     if (
         manifest["id"] != dataset
         or manifest["track"] != "asr"
+        or manifest["split"] != split.partition("-")[0]
+        or type(manifest["schema_version"]) is not int
         or manifest["schema_version"] != 1
         or archive["extraction_path"] != f"LibriSpeech/{split}"
         or not re.fullmatch("[0-9a-f]{64}", archive["sha256"])
-        or archive["size_bytes"] <= 0
-        or manifest["meta"]["sample_count"] <= 0
-        or manifest["meta"]["speaker_count"] <= 0
+        or any(type(n) is not int or n <= 0 for n in counts)
     ):
         raise ValueError(f"Inconsistent archive metadata in {location}")
     return manifest

@@ -247,3 +247,23 @@ def test_shell_installer_uses_the_verified_cache_from_another_directory(split, t
     assert (
         subprocess.run([str(script), "--subset"], cwd=tmp_path, capture_output=True).returncode == 2
     )
+
+
+@pytest.mark.parametrize("defect", ["array", "split", "version", "count", "bytes"])
+def test_malformed_archive_contract_cannot_start_installation(split, defect):
+    manifest = corpus.fixture_root() / "datasets" / "asr" / DATASET / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    if defect == "array":
+        data = []
+    elif defect == "split":
+        data["split"] = "train"
+    elif defect == "version":
+        data["schema_version"] = True
+    elif defect == "count":
+        data["meta"]["speaker_count"] = True
+    else:
+        data["download"]["size_bytes"] = float(split.stat().st_size)
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest"):
+        corpus.install_split(SPLIT, archive=split)
+    assert not corpus.split_directory(SPLIT).exists()
