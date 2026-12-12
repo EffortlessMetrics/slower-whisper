@@ -180,6 +180,21 @@ for topic in topics:
 
 ### Streaming Segmentation
 
+For each new turn the segmenter compares the preceding two complete windows.
+A boundary starts a topic at the arriving turn. Duration and minimum turn
+limits still apply. After `close_current_topic()` the next turn starts a
+fresh duration even when there was a long pause. Speaker IDs appear in order
+of first participation in each topic, in both modes.
+
+Batch mode weights terms using the full conversation. Streaming counts each
+term once per turn for document frequency and updates the visible weights
+every ten turns. Interim turns continue to use the previous weights. A term
+without a published weight defaults to 1.0. An open topic accumulates term
+counts and up to 500 characters of summary. The segmenter retains the tokens
+of the two comparison windows, vocabulary counts and the output topics
+including turn IDs. Memory still grows with vocabulary and requested output.
+Call `reset()` between conversations.
+
 ```python
 def on_topic_boundary(payload):
     print(f"Topic changed from {payload.previous_topic_id} to {payload.new_topic_id}")
@@ -189,7 +204,7 @@ def on_topic_boundary(payload):
 segmenter = StreamingTopicSegmenter(config, on_boundary=on_topic_boundary)
 
 # Process turns as they arrive
-for turn in turn_stream:
+for turn in turns:
     boundary = segmenter.add_turn(turn)
     if boundary:
         print(f"Boundary detected at {boundary.boundary_time}s")
