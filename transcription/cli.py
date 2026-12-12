@@ -754,10 +754,10 @@ def _handle_transcribe_command(args: argparse.Namespace) -> int:
     banner = format_preflight_banner(resolved, cfg.model)
     print(f"\n{banner}\n", file=sys.stderr)
 
-    # Check for experimental diarization flag (v1.1 experimental)
+    # Warn before loading the optional diarization model
     if cfg.enable_diarization:
         print(
-            "[INFO] Batch diarization uses an optional gated model.\n"
+            "[INFO] Speaker diarization is EXPERIMENTAL and uses a gated model.\n"
             "Requires: uv sync --extra diarization\n"
             "Requires: HF_TOKEN environment variable (huggingface.co/settings/tokens)\n"
             "See docs/SPEAKER_DIARIZATION.md for details.\n",
