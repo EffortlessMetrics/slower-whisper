@@ -109,3 +109,29 @@ def test_file_rejects_text_instead_of_a_boolean_switch(tmp_path):
     settings.write_text('{"enable_chunking": "false"}', encoding="utf-8")
     with pytest.raises(ValueError, match="enable_chunking"):
         TranscriptionConfig.from_sources(config_file=settings)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("chunk_target_duration_s", True),
+        ("chunk_max_duration_s", "long"),
+        ("chunk_pause_split_threshold_s", None),
+        ("chunk_target_tokens", False),
+        ("chunk_target_tokens", 1.5),
+    ],
+)
+def test_mistyped_chunk_settings_identify_the_bad_field(tmp_path, name, value):
+    settings = tmp_path / "config.json"
+    settings.write_text(json.dumps({name: value}), encoding="utf-8")
+    with pytest.raises(ValueError, match=name):
+        TranscriptionConfig.from_file(settings)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_cli_rejects_nonfinite_chunk_duration_before_writing(tmp_path, capsys, value):
+    root = tmp_path / "output"
+    args = ["transcribe", "--root", str(root), f"--chunk-target-duration-s={value}"]
+    assert cli.main(args) == 1
+    assert "chunk_target_duration_s must be finite" in capsys.readouterr().err
+    assert not root.exists()

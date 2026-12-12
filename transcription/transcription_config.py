@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -92,6 +93,18 @@ class TranscriptionConfig:
         validated_compute_type = auto_derive_compute_type(self.device, self.compute_type)
         object.__setattr__(self, "compute_type", validated_compute_type)
 
+        for name, value in (
+            ("chunk_target_duration_s", self.chunk_target_duration_s),
+            ("chunk_max_duration_s", self.chunk_max_duration_s),
+            ("chunk_pause_split_threshold_s", self.chunk_pause_split_threshold_s),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a number")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ConfigurationError(f"{name} must be finite")
+        tokens = self.chunk_target_tokens
+        if isinstance(tokens, bool) or not isinstance(tokens, int):
+            raise TypeError("chunk_target_tokens must be an integer")
         if self.chunk_target_duration_s <= 0 or self.chunk_max_duration_s <= 0:
             raise ConfigurationError("Chunk durations must be positive")
         if self.chunk_max_duration_s < self.chunk_target_duration_s:
