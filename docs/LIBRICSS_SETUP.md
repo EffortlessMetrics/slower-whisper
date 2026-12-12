@@ -58,7 +58,7 @@ benchmarks/libricss/
 
 **Key conventions:**
 - `recording_id` must match between audio and RTTM (e.g., `meeting_001.wav` + `meeting_001.rttm`).
-- Split files are optional. If missing, all audio files in `audio/` are used.
+- Put one recording ID per line in `splits/test.txt`. Choose distinct IDs across sessions and overlap conditions. A directory with no split files is treated as one local test set, in sorted order. A named split must exist if another split has already been defined.
 
 ### Step 3: Provide RTTM Reference Annotations
 
@@ -69,9 +69,16 @@ Diarization metrics require reference speaker turns in RTTM format. The iterator
 SPEAKER <file_id> <channel> <start> <duration> <NA> <NA> <speaker_id> <NA> <NA>
 ```
 
-If RTTM files are missing, benchmarks will still run but diarization metrics will be reported as `None`.
+Provide valid RTTM turns for every selected recording. Missing references, mismatched recording IDs, empty annotations or incomplete speaker rows stop the run. Two simultaneous speakers keep separate tracks, even when their boundaries coincide.
 
 ### Step 4: Verify Setup
+
+```bash
+uv run --locked python scripts/fetch_datasets.py verify --dataset libricss
+uv run --locked slower-whisper benchmark --track diarization --dataset libricss --dry-run
+```
+
+These commands check the prepared selection. Keep your channel selection, preprocessing instructions, overlap conditions and reference conversion with the results. Credit Chen et al., *Continuous Speech Separation. Dataset and Analysis* (ICASSP 2020).
 
 ```python
 from transcription.benchmarks import iter_libricss
