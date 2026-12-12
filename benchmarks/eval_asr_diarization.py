@@ -64,7 +64,6 @@ from transcription.benchmark.diagnostics import (
     metric,
     observed_asr,
 )
-from transcription.benchmark.inputs import identify_inputs
 from transcription.benchmark.manifests import LIBRISPEECH_SPLITS
 from transcription.benchmark.recordings import MEETING_SPLITS, speaker_annotation, validate_turns
 from transcription.benchmark.results import write_document
@@ -180,13 +179,8 @@ def evaluate_dataset(
     else:
         raise ValueError(f"Unknown dataset: {dataset}")
 
-    inputs = DiagnosticInputs(
-        dataset,
-        split,
-        len(samples),
-        *identify_inputs(
-            "diarization" if dataset == "ami" else "asr", dataset, samples, split=split
-        ),
+    inputs = DiagnosticInputs.selection(
+        "diarization" if dataset == "ami" else "asr", dataset, split, samples
     )
     print(f"Evaluating {len(samples)} samples...")
     with closing(ASREvaluationSession()) as session:

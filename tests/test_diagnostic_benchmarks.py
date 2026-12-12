@@ -413,3 +413,82 @@ def test_unique_settings_preserve_fallbacks_without_copying_per_sample_details()
     first = {"backend": "b", "tries": [{"device": "cuda"}, {"device": "cpu"}]}
     other = {"backend": "b", "tries": [{"device": "cpu"}]}
     assert distinct_settings([first, dict(reversed(first.items())), other, first]) == [first, other]
+
+
+def test_copied_fixture_manifest_does_not_prove_origin_of_recordings(tmp_path):
+    from transcription.benchmark.diagnostics import DiagnosticInputs
+
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_bytes(eval_asr.DEFAULT_MANIFEST.read_bytes())
+    other = tmp_path / "speech.wav"
+    other.write_bytes(b"different")
+    selected = DiagnosticInputs.manifest(manifest, eval_asr.DEFAULT_MANIFEST, [("clip", (other,))])
+    assert selected.dataset == "local_manifest"
+
+
+@pytest.mark.parametrize("score", [None, -0.1, float("inf"), float("nan")])
+def test_diarization_does_not_retain_model_counts_as_valid_after_scoring_failure(
+    score, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        eval_diarization, "compute_der", lambda *a, **kw: eval_diarization.DerMetrics(score)
+    )
+    output = tmp_path / "diarization.json"
+    assert (
+        eval_diarization.main(
+            [
+                "--pyannote-mode",
+                "stub",
+                "--limit",
+                "1",
+                "--output-json",
+                str(output),
+                "--output-md",
+                str(tmp_path / "report.md"),
+            ]
+        )
+        == 1
+    )
+    payload, result = _read(output)
+    assert result.samples_failed == 1 and not result.samples_evaluated
+    assert result.receipt.measurement == "invalidated"
+    assert payload["aggregate"]["speaker_count_accuracy"] is None
+    assert payload["results"][0]["der"]["value"] is None
+
+
+@pytest.mark.parametrize("damage", ["missing", "metric", "count", "error", "unit"])
+def test_diarization_reader_checks_rows_and_coverage(damage, tmp_path, monkeypatch):
+    from transcription.benchmark.diagnostics import read_diarization_report
+
+    monkeypatch.setattr(
+        eval_diarization, "compute_der", lambda *a, **kw: eval_diarization.DerMetrics(0.25)
+    )
+    output = tmp_path / "diarization.json"
+    assert (
+        eval_diarization.main(
+            [
+                "--pyannote-mode",
+                "stub",
+                "--output-json",
+                str(output),
+                "--output-md",
+                str(tmp_path / "report.md"),
+            ]
+        )
+        == 0
+    )
+    doc = json.loads(output.read_text())
+    row = doc["results"][0]
+    if damage == "missing":
+        doc["results"].pop()
+    elif damage == "metric":
+        row["der"]["value"] = 0
+    elif damage == "count":
+        row["speaker_count"] = 42
+    elif damage == "unit":
+        doc["benchmark_result"]["metrics"][0]["unit"] = "%"
+    else:
+        row["error"] = "missing"
+    output.write_text(json.dumps(doc))
+    with pytest.raises(ValueError):
+        read_diarization_report(output, backend="stub")

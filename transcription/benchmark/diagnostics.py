@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -10,10 +11,12 @@ from typing import TYPE_CHECKING, Any
 
 from .._file_io import atomic_text
 from ..receipt import validate_receipt
-from .inputs import file_digest
+from .inputs import file_digest, identify_inputs
+from .manifests import load_manifest, manifest_location
 from .results import BenchmarkMetric, BenchmarkResult, content_digest
 
 if TYPE_CHECKING:
+    from ..benchmarks import EvalSample
     from ..config import TranscriptionConfig
     from ..models import Transcript
 
@@ -27,6 +30,18 @@ class DiagnosticInputs:
     count: int
     dataset_digest: str | None
     manifest_digest: str | None = None
+
+    @classmethod
+    def selection(
+        cls, track: str, dataset: str, split: str, samples: list[EvalSample]
+    ) -> DiagnosticInputs:
+        """Keep standalone staged evaluations subject to the catalog's manifest contract."""
+        manifest = manifest_location(track, dataset, split)
+        if manifest and manifest.is_file():
+            load_manifest(manifest)
+        return cls(
+            dataset, split, len(samples), *identify_inputs(track, dataset, samples, split=split)
+        )
 
     @classmethod
     def manifest(
@@ -43,7 +58,8 @@ class DiagnosticInputs:
             identifiers.add(name)
             selected.append((name, [file_digest(p) for p in paths]))
         # A custom manifest can describe either speech or generated fixtures.
-        smoke = path.resolve() == bundled.resolve() or manifest == file_digest(bundled)
+        # Identical JSONL in another folder may resolve to completely different audio.
+        smoke = path.resolve() == bundled.resolve()
         return cls(
             "smoke" if smoke else "local_manifest",
             "smoke" if smoke else "local",
@@ -171,13 +187,41 @@ def read_diarization_report(path: Path, *, backend: str) -> BenchmarkResult:
         raise ValueError("Incomplete or mismatched diarization evidence")
     scores = {item.name: item.value for item in result.metrics}
     aggregate = payload["aggregate"]
+    rows = payload["results"]
+    if len(rows) != result.samples_evaluated or len({row["id"] for row in rows}) != len(rows):
+        raise ValueError("Diarization rows do not match the selected sample count")
+    values = []
+    correct = 0
+    for row in rows:
+        value = row["der"]["value"]
+        count = row["speaker_count"]
+        reference = row["expected_speaker_count"]
+        if (
+            row.get("error")
+            or type(value) not in (int, float)
+            or not math.isfinite(value)
+            or value < 0
+            or type(count) is not int
+            or count < 0
+            or type(reference) is not int
+            or reference < 1
+            or row["speaker_count_delta"] != count - reference
+        ):
+            raise ValueError("Missing or invalid measurement in diarization rows")
+        values.append(value)
+        correct += count == reference
     if (
         aggregate["num_samples"] != result.samples_evaluated
         or aggregate["num_with_der"] != result.samples_evaluated
+        or aggregate["avg_der"] != sum(values) / len(rows)
+        or aggregate["speaker_count_accuracy"] != correct / len(rows)
         or aggregate["avg_der"] != scores["der"]
         or aggregate["speaker_count_accuracy"] != scores["speaker_count_accuracy"]
         or any(
-            item.value is None or item.measured_count != result.samples_evaluated
+            item.value is None
+            or item.measured_count != result.samples_evaluated
+            or item.total_count != result.samples_evaluated
+            or item.unit != "fraction"
             for item in result.metrics
         )
     ):

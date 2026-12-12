@@ -111,12 +111,15 @@ def read_manifest(manifest_path: Path) -> list[DiarizationSample]:
             if not reference_rttm.is_absolute():
                 reference_rttm = (base / reference_rttm).resolve()
 
+            count = row.get("expected_speaker_count")
+            if count is not None and (type(count) is not int or count < 1):
+                raise ValueError(f"Invalid expected speaker count in manifest line {lineno}")
             samples.append(
                 DiarizationSample(
                     id=str(sample_id),
                     audio_path=audio_path,
                     reference_rttm=reference_rttm,
-                    expected_speaker_count=row.get("expected_speaker_count"),
+                    expected_speaker_count=count,
                     notes=row.get("notes"),
                 )
             )
@@ -252,6 +255,17 @@ def evaluate_sample(sample: DiarizationSample, diarizer: Diarizer) -> SampleResu
 
     der = compute_der(reference_turns, hypothesis_turns, duration)
     runtime = perf_counter() - started
+    if der.value is None or not math.isfinite(der.value) or der.value < 0:
+        return SampleResult(
+            id=sample.id,
+            der=DerMetrics(value=None, detail="missing or invalid DER"),
+            speaker_count=None,
+            expected_speaker_count=sample.expected_speaker_count,
+            speaker_count_delta=None,
+            runtime_seconds=runtime,
+            error="scoring_failed",
+            notes=sample.notes,
+        )
 
     speaker_count = len({turn.speaker_id for turn in hypothesis_turns})
     speaker_count_delta = (
