@@ -32,7 +32,7 @@ class TestSubprocessArgumentInjection:
         mock_run.return_value = MagicMock(stdout="LLM Output", returncode=0)
 
         # Run with a filename that starts with '-' to test the edge case
-        dogfood.main(["--file=-test.wav", "--skip-transcribe", "--root", "."])
+        dogfood.main(["--file=-test.wav", "--skip-transcribe", "--root", ".", "--with-llm"])
 
         # Find the subprocess call to the LLM script
         llm_calls = [
