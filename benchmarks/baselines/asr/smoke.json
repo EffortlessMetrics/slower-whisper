@@ -1,27 +1,135 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "track": "asr",
   "dataset": "smoke",
-  "created_at": "2026-01-26T00:00:00Z",
+  "created_at": "2026-12-12T09:48:00.890718Z",
   "metrics": {
     "wer": {
-      "value": 5.0,
+      "value": 3.7037037037037037,
       "unit": "%",
-      "threshold": 0.50,
-      "notes": "Synthetic TTS audio; high tolerance for smoke tests to avoid flakiness"
+      "threshold": 0.1
     },
     "cer": {
-      "value": 2.0,
+      "value": 1.0638297872340425,
       "unit": "%",
-      "threshold": 0.50,
-      "notes": "Character error rate typically lower than WER"
+      "threshold": 0.05
     }
   },
   "receipt": {
-    "tool_version": "1.9.2",
+    "tool_version": "2.0.2",
+    "config_hash": "1440894b80f4",
+    "git_commit": "e6ae803e01c3",
+    "schema_version": 1,
+    "run_id": "run-20261212-094800-up1ct7",
+    "created_at": "2026-12-12T09:48:00.407470Z",
+    "build_id": "qualification-14003-1",
+    "track": "asr",
+    "dataset": "smoke",
+    "split": "smoke",
+    "dataset_digest": "e489773523e3d74284ad36ed84dbbf006a0d4625e057a70af0e776aebbc12cdc",
+    "manifest_digest": "56082e205441cde5d3cc9451d5b5ae9038958e211d5514cbe120bcaad8b0a082",
+    "evidence": "synthetic_smoke",
+    "measurement": "measured",
+    "backend": "faster-whisper",
     "model": "base",
     "device": "cpu",
-    "compute_type": "int8",
-    "notes": "Baseline generated with base model on CPU for CI reproducibility"
-  }
+    "compute_type": "int8"
+  },
+  "source_result": {
+    "track": "asr",
+    "dataset": "smoke",
+    "split": "smoke",
+    "samples_evaluated": 3,
+    "samples_failed": 0,
+    "metrics": [
+      {
+        "name": "wer",
+        "value": 3.7037037037037037,
+        "unit": "%",
+        "description": "Word Error Rate (lower is better)",
+        "measured_count": null,
+        "total_count": null,
+        "reason": null
+      },
+      {
+        "name": "cer",
+        "value": 1.0638297872340425,
+        "unit": "%",
+        "description": "Character Error Rate (lower is better)",
+        "measured_count": null,
+        "total_count": null,
+        "reason": null
+      }
+    ],
+    "timestamp": "2026-12-12T09:48:00.407470Z",
+    "config": {
+      "aggregation": "sample-mean",
+      "asr": {
+        "beam_size": 5,
+        "compute_type": "int8",
+        "device": "cpu",
+        "language": "en",
+        "model_name": "base",
+        "task": "transcribe",
+        "vad_min_silence_ms": 500,
+        "word_timestamps": false
+      },
+      "dataset": "smoke",
+      "limit": null,
+      "load_attempts": [
+        {
+          "compute_type": "int8",
+          "device": "cpu",
+          "outcome": "selected",
+          "reason_code": "ok"
+        }
+      ],
+      "normalization": "lower-strip-punctuation-v1",
+      "requested_asr": {
+        "beam_size": 5,
+        "compute_type": "int8",
+        "device": "cpu",
+        "language": "en",
+        "model_name": "base",
+        "task": "transcribe",
+        "vad_min_silence_ms": 500,
+        "word_timestamps": false
+      },
+      "runtime": {
+        "backend": "faster-whisper",
+        "compute_type": "int8",
+        "device": "cpu",
+        "model": "base"
+      },
+      "split": "smoke",
+      "track": "asr"
+    },
+    "errors": [],
+    "system_info": {
+      "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+      "python_version": "3.12.14"
+    },
+    "receipt": {
+      "tool_version": "2.0.2",
+      "config_hash": "1440894b80f4",
+      "git_commit": "e6ae803e01c3",
+      "schema_version": 1,
+      "run_id": "run-20261212-094800-up1ct7",
+      "created_at": "2026-12-12T09:48:00.407470Z",
+      "build_id": "qualification-14003-1",
+      "track": "asr",
+      "dataset": "smoke",
+      "split": "smoke",
+      "dataset_digest": "e489773523e3d74284ad36ed84dbbf006a0d4625e057a70af0e776aebbc12cdc",
+      "manifest_digest": "56082e205441cde5d3cc9451d5b5ae9038958e211d5514cbe120bcaad8b0a082",
+      "evidence": "synthetic_smoke",
+      "measurement": "measured",
+      "backend": "faster-whisper",
+      "model": "base",
+      "device": "cpu",
+      "compute_type": "int8"
+    },
+    "schema_version": 1
+  },
+  "source_sha256": "a7576e1258bf7825b8961deb89e57b1e4afbb89cb57d722595f19888c30dce29"
 }

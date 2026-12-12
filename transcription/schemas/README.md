@@ -7,6 +7,13 @@ source-checkout-relative path.
 
 ## Active schemas
 
+### `benchmark-result-v1.schema.json`
+
+One benchmark result includes its input selection, normalized configuration, coverage,
+runtime and a single receipt. `BenchmarkResult.from_dict` also checks configuration
+and measurement consistency. The result schema is independent of the transcript
+schema and baseline-file version. Unknown build and runtime values are omitted.
+
 ### `transcript-v2.schema.json`
 
 The complete transcript document contract:

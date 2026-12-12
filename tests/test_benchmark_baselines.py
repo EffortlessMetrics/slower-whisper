@@ -12,12 +12,14 @@ Tests cover:
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+from transcription.benchmark.results import content_digest
 from transcription.benchmark_cli import (
     BASELINE_SCHEMA_VERSION,
     DEFAULT_REGRESSION_THRESHOLD,
@@ -39,44 +41,54 @@ from transcription.benchmark_cli import (
 # =============================================================================
 
 
+def identified_result(**kwargs: Any) -> BenchmarkResult:
+    """Build comparable retained fixtures with an identified input set."""
+    if kwargs["track"] == "asr":
+        kwargs["config"] = {
+            "runtime": {"model": "large-v3", "device": "cpu", "compute_type": "int8"}
+        }
+    result = BenchmarkResult(**kwargs)
+    assert result.receipt
+    result.receipt = replace(
+        result.receipt,
+        dataset_digest=content_digest([result.track, result.dataset, result.samples_evaluated]),
+        evidence="dataset",
+    )
+    return result
+
+
 @pytest.fixture
 def sample_baseline() -> BaselineFile:
-    """Create a sample baseline for testing."""
-    return BaselineFile(
-        schema_version=BASELINE_SCHEMA_VERSION,
+    result = identified_result(
         track="asr",
         dataset="librispeech",
-        created_at="2026-01-07T12:00:00",
-        metrics={
-            "wer": BaselineMetric(value=4.5, unit="%", threshold=0.10),
-            "cer": BaselineMetric(value=1.2, unit="%"),
-        },
-        receipt=BaselineReceipt(
-            tool_version="1.9.2",
-            model="large-v3",
-            device="cuda",
-            compute_type="float16",
-            git_commit="abc1234",
-        ),
+        split="test",
+        samples_evaluated=100,
+        samples_failed=0,
+        metrics=[BenchmarkMetric("wer", 4.5, "%"), BenchmarkMetric("cer", 1.2, "%")],
     )
+    assert result.receipt
+    result.receipt = replace(result.receipt, tool_version="1.9.2")
+    baseline = create_baseline_from_result(result, thresholds={"wer": 0.10})
+    baseline.created_at = "2026-01-07T12:00:00"
+    return baseline
 
 
 @pytest.fixture
 def sample_benchmark_result() -> BenchmarkResult:
     """Create a sample benchmark result for testing."""
-    return BenchmarkResult(
+    return identified_result(
         track="asr",
         dataset="librispeech",
         split="test",
         samples_evaluated=100,
-        samples_failed=2,
+        samples_failed=0,
         metrics=[
             BenchmarkMetric(name="wer", value=4.8, unit="%", description="Word Error Rate"),
             BenchmarkMetric(name="cer", value=1.1, unit="%", description="Character Error Rate"),
         ],
         timestamp="2026-01-15T14:30:00",
         system_info={"cuda_device": "NVIDIA RTX 4090"},
-        config={"model": "large-v3", "compute_type": "float16"},
     )
 
 
@@ -185,11 +197,11 @@ class TestCreateBaselineFromResult:
 
     def test_skips_none_metrics(self) -> None:
         """create_baseline_from_result skips metrics with None values."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="semantic",
             dataset="ami",
             split="test",
-            samples_evaluated=10,
+            samples_evaluated=100,
             samples_failed=0,
             metrics=[
                 BenchmarkMetric(name="topic_f1", value=0.85, unit=""),
@@ -202,11 +214,13 @@ class TestCreateBaselineFromResult:
         assert "topic_f1" in baseline.metrics
         assert "faithfulness" not in baseline.metrics
 
-    def test_extracts_system_info(self, sample_benchmark_result: BenchmarkResult) -> None:
-        """create_baseline_from_result extracts device from system_info."""
+    def test_uses_selected_device_instead_of_available_hardware(
+        self, sample_benchmark_result: BenchmarkResult
+    ) -> None:
+        """A visible GPU says nothing about which device executed this benchmark."""
         baseline = create_baseline_from_result(sample_benchmark_result)
 
-        assert baseline.receipt.device == "NVIDIA RTX 4090"
+        assert baseline.receipt.device == "cpu"
 
 
 # =============================================================================
@@ -249,7 +263,7 @@ class TestCompareWithBaseline:
     def test_fails_over_threshold(self, sample_baseline: BaselineFile) -> None:
         """Metrics over threshold fail."""
         # Create result with significant regression
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
@@ -275,7 +289,7 @@ class TestCompareWithBaseline:
 
     def test_overall_passed_any_fail(self, sample_baseline: BaselineFile) -> None:
         """overall_passed is False when any metric fails."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
@@ -291,7 +305,7 @@ class TestCompareWithBaseline:
 
     def test_uses_default_threshold(self, sample_baseline: BaselineFile) -> None:
         """Uses DEFAULT_REGRESSION_THRESHOLD when metric has no threshold."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
@@ -309,7 +323,7 @@ class TestCompareWithBaseline:
 
     def test_report_mode_never_fails_exit(self, sample_baseline: BaselineFile) -> None:
         """Report mode sets correct mode but doesn't affect passed status."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
@@ -328,7 +342,7 @@ class TestCompareWithBaseline:
 
     def test_gate_mode(self, sample_baseline: BaselineFile) -> None:
         """Gate mode sets correct mode."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
@@ -355,7 +369,7 @@ class TestCompareWithBaseline:
         )
 
         # Zero current value -> regression = 0
-        result1 = BenchmarkResult(
+        result1 = identified_result(
             track="test",
             dataset="test",
             split="test",
@@ -368,7 +382,7 @@ class TestCompareWithBaseline:
         assert metric_result.regression == 0.0
 
         # Non-zero current value -> regression = inf
-        result2 = BenchmarkResult(
+        result2 = identified_result(
             track="test",
             dataset="test",
             split="test",
@@ -382,7 +396,7 @@ class TestCompareWithBaseline:
 
     def test_skips_missing_baseline_metrics(self, sample_baseline: BaselineFile) -> None:
         """Skips metrics not present in baseline."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
@@ -406,7 +420,7 @@ class TestComparisonResult:
 
     def test_to_dict(self, sample_baseline: BaselineFile) -> None:
         """BaselineComparison.to_dict produces correct structure."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
@@ -530,11 +544,11 @@ class TestGateMode:
     ) -> None:
         """Gate mode returns 0 when metrics are within thresholds."""
         # Mock the runner to return good results
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
-            samples_evaluated=10,
+            samples_evaluated=100,
             samples_failed=0,
             metrics=[
                 BenchmarkMetric(name="wer", value=4.6, unit="%"),  # Small regression
@@ -547,11 +561,11 @@ class TestGateMode:
 
     def test_gate_mode_fails_when_exceeds_threshold(self, sample_baseline: BaselineFile) -> None:
         """Gate mode returns 1 when any metric exceeds threshold."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
-            samples_evaluated=10,
+            samples_evaluated=100,
             samples_failed=0,
             metrics=[
                 BenchmarkMetric(name="wer", value=6.0, unit="%"),  # 33% regression
@@ -563,11 +577,11 @@ class TestGateMode:
 
     def test_threshold_override_can_make_test_pass(self, sample_baseline: BaselineFile) -> None:
         """Threshold override can change pass/fail outcome."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
-            samples_evaluated=10,
+            samples_evaluated=100,
             samples_failed=0,
             metrics=[
                 BenchmarkMetric(name="wer", value=5.0, unit="%"),  # 11% regression
@@ -587,11 +601,11 @@ class TestGateMode:
 
     def test_threshold_override_can_make_test_stricter(self, sample_baseline: BaselineFile) -> None:
         """Threshold override can make test stricter."""
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
-            samples_evaluated=10,
+            samples_evaluated=100,
             samples_failed=0,
             metrics=[
                 BenchmarkMetric(name="wer", value=4.7, unit="%"),  # 4.4% regression
@@ -619,11 +633,11 @@ class TestPrintGateReport:
         """Gate report shows all metrics in comparison."""
         from transcription.benchmark_cli import _print_gate_report
 
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
-            samples_evaluated=10,
+            samples_evaluated=100,
             samples_failed=0,
             metrics=[
                 BenchmarkMetric(name="wer", value=4.8, unit="%"),
@@ -645,14 +659,15 @@ class TestPrintGateReport:
         """Gate report shows GATE PASSED when all metrics pass."""
         from transcription.benchmark_cli import _print_gate_report
 
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
-            samples_evaluated=10,
+            samples_evaluated=100,
             samples_failed=0,
             metrics=[
                 BenchmarkMetric(name="wer", value=4.6, unit="%"),
+                BenchmarkMetric(name="cer", value=1.2, unit="%"),
             ],
         )
 
@@ -668,11 +683,11 @@ class TestPrintGateReport:
         """Gate report shows detailed failure information."""
         from transcription.benchmark_cli import _print_gate_report
 
-        result = BenchmarkResult(
+        result = identified_result(
             track="asr",
             dataset="librispeech",
             split="test",
-            samples_evaluated=10,
+            samples_evaluated=100,
             samples_failed=0,
             metrics=[
                 BenchmarkMetric(name="wer", value=6.0, unit="%"),  # Big regression

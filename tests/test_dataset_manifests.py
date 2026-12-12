@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -290,6 +291,26 @@ class TestSmokeDatasets:
 
         if missing:
             pytest.fail("Missing audio files:\n" + "\n".join(missing))
+
+    def test_committed_wav_format_and_duration(
+        self, committed_smoke_manifests: list[tuple[Path, dict]]
+    ) -> None:
+        """Check the actual time base of each clip, including the narrowband call."""
+        for path, manifest in committed_smoke_manifests:
+            defaults = manifest["audio_format"]
+            duration = 0.0
+            for sample in manifest["samples"]:
+                audio = path.parent / sample["audio"]
+                with wave.open(str(audio), "rb") as source:
+                    assert source.getframerate() == sample.get(
+                        "sample_rate", defaults["sample_rate"]
+                    )
+                    assert source.getnchannels() == defaults["channels"]
+                    assert source.getsampwidth() * 8 == defaults["bit_depth"]
+                    seconds = source.getnframes() / source.getframerate()
+                    assert seconds == pytest.approx(sample["duration_s"], abs=0.0005)
+                    duration += seconds
+            assert duration == pytest.approx(manifest["meta"]["total_duration_s"], abs=0.0005)
 
     def test_committed_smoke_audio_hashes_match(
         self, committed_smoke_manifests: list[tuple[Path, dict]]
@@ -618,3 +639,32 @@ class TestDirectoryStructure:
 
         if missing:
             pytest.fail("Missing manifest.json in:\n" + "\n".join(missing))
+
+
+def test_asr_gate_keeps_the_recording_selection_and_original_receipt(monkeypatch):
+    """Check the checked-in reference without loading a model or trusting caller paths."""
+    from transcription.benchmark.inputs import identify_inputs
+    from transcription.benchmark.results import BenchmarkResult
+    from transcription.benchmark_cli import BaselineFile
+    from transcription.benchmarks import iter_smoke_asr
+
+    monkeypatch.setenv("SLOWER_WHISPER_BENCHMARK_FIXTURES", str(PROJECT_ROOT / "benchmarks"))
+    baseline = BaselineFile.from_dict(
+        load_json_file(PROJECT_ROOT / "benchmarks/baselines/asr/smoke.json")
+    )
+    baseline.verify()
+    result = BenchmarkResult.from_dict(baseline.source_result)
+    receipt = result.receipt
+    assert receipt == baseline.receipt
+    assert receipt.git_commit and receipt.build_id
+    assert (receipt.model, receipt.device, receipt.compute_type) == ("base", "cpu", "int8")
+    assert (receipt.evidence, receipt.measurement) == ("synthetic_smoke", "measured")
+    samples = list(iter_smoke_asr())
+    assert result.samples_evaluated == len(samples) == 3
+    assert (receipt.dataset_digest, receipt.manifest_digest) == identify_inputs(
+        "asr", "smoke", samples
+    )
+    assert {name: metric.threshold for name, metric in baseline.metrics.items()} == {
+        "wer": 0.10,
+        "cer": 0.05,
+    }

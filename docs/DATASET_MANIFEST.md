@@ -85,7 +85,7 @@ All manifests follow `benchmarks/manifest_schema.json` (JSON Schema draft 2020-1
 
 ### Sample Definition
 
-For smoke datasets, samples are explicitly defined:
+Smoke datasets list individual samples. `audio_format.sample_rate` is the default in Hz. A sample's `sample_rate` overrides it for mixed-rate fixtures such as the 8 kHz support call in the ASR smoke set. Durations describe the original recordings.
 
 ```json
 {

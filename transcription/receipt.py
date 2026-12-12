@@ -108,9 +108,15 @@ def _normalize_config_value(value: object) -> Any:
     )
 
 
+def normalize_config(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the JSON configuration actually covered by a receipt hash."""
+    normalized: dict[str, Any] = _normalize_config_value(config)
+    return normalized
+
+
 def compute_config_hash(config: Mapping[str, Any]) -> str:
     """Compute a deterministic SHA-256 projection of canonical config data."""
-    normalized = _normalize_config_value(config)
+    normalized = normalize_config(config)
     serialized = json.dumps(
         normalized,
         sort_keys=True,

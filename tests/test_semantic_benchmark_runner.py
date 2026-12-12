@@ -679,18 +679,12 @@ class TestBenchmarkReceipt:
         assert receipt_tags.mode == "tags"
         assert receipt_summary.mode == "summary"
 
-    def test_receipt_includes_git_commit(self) -> None:
-        """Receipt includes git commit if in a git repo."""
+    def test_receipt_cites_only_package_local_identity(self) -> None:
         from transcription.benchmark_cli import SemanticBenchmarkRunner
+        from transcription.build_info import get_source_commit
 
-        runner = SemanticBenchmarkRunner("semantic", "ami", "test", "tags")
-        receipt = runner._generate_receipt()
-
-        # In a git repo, git_commit should be a short hash
-        # (this test assumes we're running in a git repo)
-        if receipt.git_commit is not None:
-            # Should be a short hash (7-12 chars)
-            assert 7 <= len(receipt.git_commit) <= 12
+        receipt = SemanticBenchmarkRunner("semantic", "ami")._generate_receipt()
+        assert receipt.git_commit == get_source_commit()
 
     def test_receipt_serializes_to_dict(self) -> None:
         """BenchmarkResult.to_dict() includes receipt."""

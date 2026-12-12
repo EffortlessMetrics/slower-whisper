@@ -26,6 +26,7 @@ REQUIRED = {
     "transcription/schemas/transcript-v2.schema.json",
     "transcription/schemas/stream_event.schema.json",
     "transcription/schemas/receipt-v1.schema.json",
+    "transcription/schemas/benchmark-result-v1.schema.json",
     "transcription/schemas/README.md",
     "transcription/_build_info.py",
     "transcription/py.typed",
