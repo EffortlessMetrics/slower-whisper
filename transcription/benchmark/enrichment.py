@@ -99,7 +99,20 @@ def _observed(state: dict[str, Any], feature: str) -> bool:
     if state.get("extraction_status", {}).get(feature) != "success":
         return False
     if feature == "prosody":
-        return _number((state.get("prosody") or {}).get("energy", {}).get("db_rms"))
+        acoustic = state.get("prosody") or {}
+        pitch = acoustic.get("pitch") or {}
+        rate = acoustic.get("rate") or {}
+        pauses = acoustic.get("pauses") or {}
+        # An unvoiced segment can legitimately have no fundamental frequency.
+        return (
+            "mean_hz" in pitch
+            and (pitch["mean_hz"] is None or _number(pitch["mean_hz"]))
+            and _number((acoustic.get("energy") or {}).get("db_rms"))
+            and _number(rate.get("syllables_per_sec"))
+            and _number(rate.get("words_per_sec"))
+            and _number(pauses.get("count"))
+            and _number(pauses.get("longest_ms"))
+        )
     emotion = state.get("emotion") or {}
     if feature == "emotion_dimensional":
         return all(
@@ -122,7 +135,12 @@ def _coverage(
             if not _observed(state, feature):
                 missing.append(feature)
             elif feature == "prosody":
-                components["prosody"] = {"backend": "prosody", "device": "cpu"}
+                components["prosody"] = {
+                    "backend": "prosody",
+                    "pitch_backend": "praat-parselmouth",
+                    "device": "cpu",
+                    "compute_type": "native",
+                }
             elif sources:
                 head = feature.removeprefix("emotion_")
                 if head not in components:
@@ -184,6 +202,13 @@ def measure(
     try:
         from ..audio_enrichment import enrich_transcript_audio
 
+        if "prosody" in features:
+            from ..prosody import PARSELMOUTH_AVAILABLE
+
+            if not PARSELMOUTH_AVAILABLE:
+                stage = "missing praat-parselmouth (install enrich-prosody)"
+                raise ImportError(stage)
+
         stage = f"{device} device selection"
         resolved = resolve_device(device, allow_fallback=False, backend="torch")
         if emotion:
@@ -244,6 +269,8 @@ def measure(
     if components:
         runtime["backend"] = "audio-enrichment"
         runtime.setdefault("device", "cpu")
+        if not emotion:
+            runtime["compute_type"] = "native"
     settings["rss_interval_seconds"] = (
         MemoryMonitor.interval if "peak_memory_mb" in values else None
     )

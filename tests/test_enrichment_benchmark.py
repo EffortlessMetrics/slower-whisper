@@ -40,7 +40,12 @@ def measured(monkeypatch):
                     "emotion_categorical": "success",
                     "errors": [],
                 },
-                "prosody": {"energy": {"db_rms": -12.0}},
+                "prosody": {
+                    "energy": {"db_rms": -12.0},
+                    "pitch": {"mean_hz": None},
+                    "rate": {"syllables_per_sec": 1.0, "words_per_sec": 0.5},
+                    "pauses": {"count": 0, "longest_ms": 0},
+                },
                 "emotion": {
                     "valence": {"score": 0.5},
                     "arousal": {"score": 0.2},
@@ -114,6 +119,8 @@ def test_one_pass_no_invented_feature_timers_or_process_side_effects(measured, r
     assert result.samples_evaluated == row.success_count == 2
     assert result.receipt.device == "cpu" and result.receipt.evidence == "synthetic_smoke"
     assert result.receipt.backend == "audio-enrichment"
+    assert result.receipt.compute_type == "native"
+    assert result.config["components"]["prosody"]["pitch_backend"] == "praat-parselmouth"
     assert result.receipt.measurement == "measured" and result.receipt.model is None
     assert result.config["settings"]["max_workers"] == 2
     assert result.receipt.dataset_digest
@@ -125,14 +132,35 @@ def test_one_pass_no_invented_feature_timers_or_process_side_effects(measured, r
     assert "peak_memory_mb" not in metrics
 
 
-def test_partial_features_are_failed_even_without_an_exception(measured, runner, monkeypatch):
+def test_missing_pitch_backend_never_counts_as_a_prosody_run(measured, runner, monkeypatch):
+    from transcription import prosody
+
+    monkeypatch.setattr(prosody, "PARSELMOUTH_AVAILABLE", False)
+    row = runner.run_single_benchmark(6.25, "prosody")
+    result = read(row)
+    assert not measured
+    assert result.receipt.measurement == "invalidated"
+    assert result.receipt.device is None
+    assert result.samples_failed == 2 and result.samples_evaluated == 0
+    assert "praat-parselmouth" in result.errors[0]
+    assert row.execution_time_seconds is None
+
+
+@pytest.mark.parametrize("missing_field", ["status", "pitch", "energy", "rate", "pauses"])
+def test_partial_features_are_failed_even_without_an_exception(
+    measured, runner, monkeypatch, missing_field
+):
     from transcription import audio_enrichment
 
     original = audio_enrichment.enrich_transcript_audio
 
     def missing(*args, **kwargs):
         transcript = original(*args, **kwargs)
-        transcript.segments[-1].audio_state["extraction_status"]["prosody"] = "skipped"
+        state = transcript.segments[-1].audio_state
+        if missing_field == "status":
+            state["extraction_status"]["prosody"] = "skipped"
+        else:
+            del state["prosody"][missing_field]
         return transcript
 
     monkeypatch.setattr(audio_enrichment, "enrich_transcript_audio", missing)

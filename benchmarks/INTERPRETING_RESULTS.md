@@ -55,7 +55,7 @@ To rebuild reports from saved JSON, pass its path to `uv run --locked python ben
 
 Use `config.settings` for the exact audio digest, seed, duration, requested device and worker settings. `config.components` records measured devices and model identities by head. The receipt includes an ordered input digest covering the waveform and boundaries with text. A local checkpoint is identified by its fingerprint without exposing a directory path.
 
-Check the command status and each receipt's `measurement` before using a number. A failed request, incomplete baseline, skipped feature or missing numeric output invalidates the run. The report retains coverage and failure reasons. It withholds rates for that run, and the command returns a nonzero status.
+Check the command status and each receipt's `measurement` before using a number. A failed request, incomplete baseline, skipped feature or missing required output invalidates the run. Prosody measurements require Parselmouth. An unvoiced segment can legitimately have a null pitch when the pitch extractor ran. The report retains coverage and failure reasons. It withholds rates for an invalid run, and the command returns a nonzero status.
 
 ## Compare runs
 
