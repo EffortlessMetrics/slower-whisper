@@ -164,6 +164,44 @@ def _transcribe_file_impl(
             "Ensure ffmpeg is installed and the input audio format is supported."
         )
 
+    transcript = _transcribe_normalized(
+        norm_wav,
+        source_name=raw_dest.name,
+        root=root,
+        config=config,
+        asr_cfg=asr_cfg,
+        engine=engine,
+        get_wav_duration_seconds=get_wav_duration_seconds,
+        maybe_run_diarization=maybe_run_diarization,
+        maybe_build_chunks=maybe_build_chunks,
+    )
+
+    from . import writers
+
+    json_path = paths.json_dir / f"{stem}.json"
+    txt_path = paths.transcripts_dir / f"{stem}.txt"
+    srt_path = paths.transcripts_dir / f"{stem}.srt"
+
+    writers.write_json(transcript, json_path)
+    writers.write_txt(transcript, txt_path)
+    writers.write_srt(transcript, srt_path)
+
+    return transcript
+
+
+def _transcribe_normalized(
+    norm_wav: Path,
+    *,
+    source_name: str,
+    root: Path,
+    config: TranscriptionConfig,
+    asr_cfg: AsrConfig,
+    engine: TranscriptionEngine | None,
+    get_wav_duration_seconds: GetWavDurationFn,
+    maybe_run_diarization: MaybeRunDiarizationFn,
+    maybe_build_chunks: MaybeBuildChunksFn,
+) -> Transcript:
+    """Run normalized file ASR and produce canonical metadata before any output is serialized."""
     duration_sec = get_wav_duration_seconds(norm_wav)
 
     owns_engine = engine is None
@@ -190,7 +228,7 @@ def _transcribe_file_impl(
                         cleanup_exc,
                     )
 
-    transcript.file_name = raw_dest.name
+    transcript.file_name = source_name
     transcript = maybe_run_diarization(
         transcript,
         norm_wav,
@@ -198,11 +236,7 @@ def _transcribe_file_impl(
     )
     transcript = maybe_build_chunks(transcript, config)
 
-    from . import __version__, writers
-
-    json_path = paths.json_dir / f"{stem}.json"
-    txt_path = paths.transcripts_dir / f"{stem}.txt"
-    srt_path = paths.transcripts_dir / f"{stem}.srt"
+    from . import __version__
 
     transcript.meta = build_generation_metadata(
         transcript,
@@ -219,10 +253,6 @@ def _transcribe_file_impl(
         runtime_device_candidates=(engine_device,),
         runtime_compute_candidates=(engine_compute_type,),
     )
-
-    writers.write_json(transcript, json_path)
-    writers.write_txt(transcript, txt_path)
-    writers.write_srt(transcript, srt_path)
 
     return transcript
 

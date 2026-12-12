@@ -43,7 +43,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 3) Install Python deps for contributors
 make install  # runs uv sync --locked --extra dev (includes full + integrations)
-# For runtime-only installs, use: uv sync --extra full
+# For runtime-only installs, use: uv sync --locked --extra full
 
 # 4) Verify CLI
 uv run slower-whisper --version

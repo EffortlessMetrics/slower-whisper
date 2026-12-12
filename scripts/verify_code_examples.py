@@ -38,7 +38,28 @@ REMOVED = re.compile(
     r"(?<![\w-])(?:transcribe_pipeline\.py|audio_enrich\.py|scripts\.(?:audio_enrich|transcribe_pipeline)"
     r"|slower-whisper-enrich|--enrich-config)(?![\w-])"
 )
-FENCE = re.compile(r"^```([\w+-]*)[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
+FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+
+
+def fenced_blocks(content: str) -> Iterator[tuple[int, str, str]]:
+    """Yield opener line, language and contents, including CommonMark's longer closes."""
+    lines = enumerate(content.splitlines(keepends=True), 1)
+    for number, line in lines:
+        match = FENCE_OPEN.match(line)
+        if not match:
+            continue
+        indent, marker, info = match.groups()
+        if marker[0] == "`" and "`" in info:
+            continue
+        language = info.strip().split(maxsplit=1)[0].lower() if info.strip() else ""
+        close = re.compile(r"^ {0,3}" + marker[0] + "{" + str(len(marker)) + r",}[ \t]*$")
+        body = []
+        for _, line in lines:
+            if close.match(line):
+                break
+            trim = min(len(indent), len(line) - len(line.lstrip(" ")))
+            body.append(line[trim:])
+        yield number, language, "".join(body)
 
 
 @dataclass(frozen=True)
@@ -157,9 +178,7 @@ def verify(root: Path) -> list[Issue]:
         issues.extend(check_removed(path, content))
         if path not in guides:
             continue
-        for match in FENCE.finditer(content):
-            line = content.count("\n", 0, match.start()) + 1
-            language, snippet = match.groups()
+        for line, language, snippet in fenced_blocks(content):
             if language in {"python", "py"}:
                 issues.extend(check_python(path, line, snippet, exports))
             if language in {"bash", "sh", "shell"}:

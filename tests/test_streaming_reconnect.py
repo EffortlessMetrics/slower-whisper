@@ -668,11 +668,13 @@ def test_stable_config_schema_matches_negotiation_and_defaults():
             "requires_attach_token": True,
             "max_live_attachments": 1,
         }
-        with client.websocket_connect("/stream") as socket:
-            socket.send_json({"type": "START_SESSION", "config": defaults})
-            assert receive_json_bounded(socket)["type"] == "SESSION_STARTED"
-            socket.send_json({"type": "END_SESSION"})
-            assert receive_json_bounded(socket)["type"] == "SESSION_ENDED"
+        for accepted in (defaults, {"sample_rate": 16000.0, "channels": 1.0}):
+            config_validator.validate(accepted)
+            with client.websocket_connect("/stream") as socket:
+                socket.send_json({"type": "START_SESSION", "config": accepted})
+                assert receive_json_bounded(socket)["type"] == "SESSION_STARTED"
+                socket.send_json({"type": "END_SESSION"})
+                assert receive_json_bounded(socket)["type"] == "SESSION_ENDED"
         for invalid in (
             {"enable_diarization": True},
             {"enable_prosody": True},

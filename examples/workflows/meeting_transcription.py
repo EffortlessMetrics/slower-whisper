@@ -156,9 +156,9 @@ class MeetingAnalyzer:
 
             # High excitement (high energy + high pitch + fast rate)
             if (
-                prosody_energy.get("level") in {"high", "loud"}
-                and prosody_pitch.get("level") == "high"
-                and prosody_rate.get("level") in {"high", "fast"}
+                prosody_energy.get("level") in {"high", "loud", "very_loud"}
+                and prosody_pitch.get("level") in {"high", "very_high"}
+                and prosody_rate.get("level") in {"high", "fast", "very_fast"}
             ):
                 moment_type = "high_excitement"
                 confidence = 0.85
@@ -624,15 +624,14 @@ def process_meeting(audio_path: Path, output_dir: Path, config: MeetingConfig):
         f.write(summary)
     outputs_generated.append(analysis_path)
 
-    # Save key moments JSON
-    if key_moments:
+    # An enabled analysis always replaces its own report, even if no items remain.
+    if config.detect_key_moments:
         moments_path = output_dir / f"{base_name}_key_moments.json"
         with open(moments_path, "w", encoding="utf-8") as f:
             json.dump(key_moments, f, indent=2)
         outputs_generated.append(moments_path)
 
-    # Save engagement timeline JSON
-    if engagement_timeline:
+    if config.engagement_tracking:
         timeline_path = output_dir / f"{base_name}_engagement.json"
         with open(timeline_path, "w", encoding="utf-8") as f:
             json.dump(engagement_timeline, f, indent=2)

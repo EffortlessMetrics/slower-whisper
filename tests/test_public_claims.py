@@ -79,7 +79,7 @@ def test_documented_events_and_start_config_match_shipped_schema():
     table = guide.split("| Server message |", 1)[1].split("\n\n", 1)[0]
     assert sorted(re.findall(r"^\| `([A-Z_]+)` \|", table, re.M)) == sorted(supported)
     messages = [
-        json.loads(match[2]) for match in examples.FENCE.finditer(guide) if match[1] == "json"
+        json.loads(code) for _, lang, code in examples.fenced_blocks(guide) if lang == "json"
     ]
     assert {"START_SESSION", "FINALIZED", "RESUME_SESSION"} <= {msg["type"] for msg in messages}
     for message in messages:
@@ -105,3 +105,27 @@ def test_current_support_matrix_and_limits_are_visible():
     assert "Experimental and deprecated" in sse
     assert "X-Transcription-Mode: batch" in sse
     assert all(f"Event: `{event}`" not in sse for event in ["progress", "segment_update", "done"])
+
+
+@pytest.mark.parametrize("marker", ["```", "~~~~"])
+def test_longer_closing_fence_does_not_hide_invalid_examples(tmp_path, monkeypatch, marker):
+    guide = tmp_path / "README.md"
+    guide.write_text(
+        f"Text\n{marker}python\nfrom transcription import missing\n{marker}{marker[0]}\n"
+    )
+    monkeypatch.setattr(examples, "GUIDES", ("README.md",))
+    [issue] = examples.verify(tmp_path)
+    assert issue.line == 3 and "missing" in issue.message
+
+
+def test_fence_length_marker_and_indentation_control_snippets():
+    blocks = list(
+        examples.fenced_blocks("  ````python title\n  x = 2\n  ```\n  ~~~~\n  `````\n~~~sh\nnext\n")
+    )
+    assert blocks == [(1, "python", "x = 2\n```\n~~~~\n"), (6, "sh", "next\n")]
+
+
+def test_quickstart_does_not_write_back_to_the_cli_project():
+    guide = (ROOT / "docs/QUICKSTART.md").read_text()
+    assert 'root="python-output"' in guide
+    assert 'root="."' not in guide

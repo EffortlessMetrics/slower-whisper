@@ -24,13 +24,13 @@ python -m pip install slower-whisper
 from transcription import TranscriptionConfig, transcribe_file
 
 config = TranscriptionConfig(model="base", device="cpu", word_timestamps=True)
-transcript = transcribe_file("meeting.wav", root=".", config=config)
+transcript = transcribe_file("meeting.wav", root="python-output", config=config)
 print(transcript.full_text)
 for segment in transcript.segments:
     print(segment.start, segment.end, segment.text)
 ```
 
-Base transcription runs locally without an API key. Optional speaker diarization uses gated model weights. The cloud semantic adapters send text to the selected provider, require credentials and may incur charges.
+Use a fresh output directory to preserve earlier work. The file API replaces outputs with the same name. Base transcription runs locally without an API key. Optional speaker diarization uses gated model weights. The cloud semantic adapters send text to the selected provider, require credentials and may incur charges.
 
 ## Optional packages
 

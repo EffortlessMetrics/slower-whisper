@@ -90,7 +90,7 @@ def test_saved_transcript_with_optional_features_disabled(tmp_path, silent):
         data = list(csv.DictReader(rows))
     if silent:
         assert data == []
-        assert not (meeting / "recording_engagement.json").exists()
+        assert json.loads((meeting / "recording_engagement.json").read_text()) == []
     else:
         assert data[0]["pitch_level"] == "high"
         assert data[0]["emotion_category"] == data[0]["arousal_score"] == ""
@@ -120,3 +120,34 @@ def test_v2_and_prior_feature_layouts_produce_the_same_observed_scores():
     timeline = MeetingAnalyzer(transcript).calculate_engagement_timeline(window_size=1)
     assert len(timeline) == 2
     assert all(row["engagement_score"] == pytest.approx(0.675) for row in timeline)
+
+
+def test_strong_prosody_and_empty_rerun_replace_both_meeting_reports(tmp_path):
+    audio = tmp_path / "raw_audio/recording.wav"
+    audio.parent.mkdir()
+    audio.touch()
+    source = tmp_path / "whisper_json/recording.json"
+    source.parent.mkdir()
+    reports = tmp_path / "outputs/meetings"
+    group = {
+        "prosody": {
+            "pitch": {"level": "very_high"},
+            "energy": {"level": "very_loud", "db_rms": -10.0},
+            "rate": {"level": "very_fast", "syllables_per_sec": 7.0},
+        }
+    }
+    segment = Segment(id=0, start=0, end=1, text="Great!", audio_state=group)
+    transcript = Transcript(file_name=audio.name, language="en", segments=[segment])
+    for observed in (True, False):
+        if not observed:
+            segment.audio_state = None
+        save_transcript(transcript, source)
+        process = run_example(tmp_path, "workflows/meeting_transcription.py", "--audio", str(audio))
+        assert process.returncode == 0, process.stderr
+        moments = json.loads((reports / "recording_key_moments.json").read_text())
+        timeline = json.loads((reports / "recording_engagement.json").read_text())
+        assert bool(timeline) is observed
+        if observed:
+            assert [moment["type"] for moment in moments] == ["high_excitement"]
+        else:
+            assert timeline == moments == []

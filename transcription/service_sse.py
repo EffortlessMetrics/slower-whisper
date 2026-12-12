@@ -79,16 +79,29 @@ class SSEStreamingSession:
         }
 
 
-def _run_batch(audio_path: Path, config: TranscriptionConfig) -> Transcript:
-    """Complete inference and any speaker assignment in the same worker."""
-    from .asr_engine import TranscriptionEngine
+def _run_batch(
+    audio_path: Path, config: TranscriptionConfig, source_name: str | None = None
+) -> Transcript:
+    """Process a normalized upload through the file API without writing output files."""
     from .diarization_orchestrator import _maybe_run_diarization
     from .service_runtime import RuntimeProfile
+    from .transcription_helpers import _get_wav_duration_seconds, _maybe_build_chunks
+    from .transcription_orchestrator import _transcribe_normalized
 
-    engine = TranscriptionEngine(RuntimeProfile.from_config(config).to_asr_config())
-    transcript = engine.transcribe_file(audio_path)
-    if config.enable_diarization:
-        transcript = _maybe_run_diarization(transcript, audio_path, config)
+    transcript = _transcribe_normalized(
+        audio_path,
+        source_name=source_name or audio_path.name,
+        root=audio_path.parent,
+        config=config,
+        asr_cfg=RuntimeProfile.from_config(config).to_asr_config(),
+        engine=None,
+        get_wav_duration_seconds=_get_wav_duration_seconds,
+        maybe_run_diarization=_maybe_run_diarization,
+        maybe_build_chunks=_maybe_build_chunks,
+    )
+    # Temporary server paths are not client-visible project roots.
+    if transcript.meta is not None:
+        transcript.meta.pop("root", None)
     return transcript
 
 
@@ -125,7 +138,7 @@ async def _generate_sse_transcription(
         )
         return
     try:
-        transcript = await run_in_threadpool(_run_batch, audio_path, config)
+        transcript = await run_in_threadpool(_run_batch, audio_path, config, source_name)
         for segment in transcript.segments:
             payload = _segment_to_dict(segment, include_words=include_words)
             event = session.create_envelope(

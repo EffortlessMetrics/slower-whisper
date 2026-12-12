@@ -252,7 +252,7 @@ data: {"event_id":2,"stream_id":"sse-example","type":"SESSION_ENDED","ts_server"
 ```
 
 - `FINALIZED` occurs once per completed segment. Read `payload.segment`, including speaker labels and words when available. There are no partial, progress or speaker-update messages.
-- `SESSION_ENDED` completes a successful response and includes counts and metadata. Silence can end with zero segments.
+- `SESSION_ENDED` completes a successful response and includes counts, the upload name and generation metadata. Read `payload.meta.receipt` for the model, runtime and available package identity. Silence can end with zero segments.
 - `ERROR` after the HTTP headers is terminal. Check `payload.code`. Treat a connection loss before the terminal message as an incomplete response.
 
 Invalid requests may fail with an HTTP error before any messages. The HTTP result stream has no replay or reconnect protocol. See the [batch stream tests](../tests/test_sse_batch_contract.py) for ordering and cancellation behavior.

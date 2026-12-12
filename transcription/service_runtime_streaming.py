@@ -206,6 +206,7 @@ def _session_config(payload: dict[str, Any]) -> tuple[WebSocketSessionConfig, di
         raise StreamingNegotiationError(
             "Invalid config", context={"mismatches": {"config": "must_be_object"}}
         )
+    config = config.copy()
     mismatches = _client_owned_limit_mismatches(config)
     supported = {
         "sample_rate",
@@ -220,7 +221,12 @@ def _session_config(payload: dict[str, Any]) -> tuple[WebSocketSessionConfig, di
     if config.keys() - supported - mismatches.keys():
         mismatches["config"] = "unknown_option"
     for name in ("sample_rate", "channels"):
-        if name in config and type(config[name]) is not int:
+        # JSON Schema treats equivalent decimal and integer constants alike.
+        # Normalize at the wire boundary and keep the PCM engine strictly integer.
+        value = config.get(name)
+        if type(value) is float and value.is_integer():
+            config[name] = int(value)
+        elif name in config and type(value) is not int:
             mismatches[name] = "integer_required"
     for name in (
         "enable_diarization",

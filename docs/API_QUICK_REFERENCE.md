@@ -130,7 +130,7 @@ enriched = enrich_transcript(
 
 `enrich_directory(root, config)` also returns a list of transcripts. Inspect logs and individual extraction status for skipped or unavailable features. Neither list is a complete per-file failure report.
 
-For per-file transcription outcomes and wall time, use `run_pipeline`. It returns a `PipelineBatchResult`. The example explicitly enables reuse of loadable transcripts. A failed file has status `error` and an `error_message`.
+For per-file transcription outcomes, use `run_pipeline`. Its `PipelineBatchResult.total_time_seconds` sums successful ASR calls. It excludes normalization, engine creation, reuse, diarization and file writes. A reuse-only batch reports zero. Measure elapsed time around the call for end-to-end timing. The example explicitly enables reuse of loadable transcripts. A failed file has status `error` and an `error_message`.
 
 ```python
 from pathlib import Path

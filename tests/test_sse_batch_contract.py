@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import wave
 from pathlib import Path
 from threading import Event
 
@@ -25,7 +26,11 @@ def _event(chunk: str) -> dict:
 @pytest.fixture
 def recording(tmp_path: Path) -> Path:
     audio = tmp_path / "normalized.wav"
-    audio.touch()
+    with wave.open(str(audio), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setframerate(16000)
+        wav.setsampwidth(2)
+        wav.writeframes(bytes(2 * 16000 * 2))
     return audio
 
 
@@ -74,7 +79,7 @@ def test_openapi_describes_a_deprecated_batch_transport():
 async def test_no_output_until_speaker_assignment_and_one_event_per_segment(recording, monkeypatch):
     from transcription import asr_engine, diarization_orchestrator
 
-    ready, release = Event(), Event()
+    ready, release, closed = Event(), Event(), Event()
 
     class Engine:
         def __init__(self, cfg):
@@ -83,6 +88,9 @@ async def test_no_output_until_speaker_assignment_and_one_event_per_segment(reco
         def transcribe_file(self, path):
             assert path == recording
             return _batch()
+
+        def close(self):
+            closed.set()
 
     def assign(transcript, path, config):
         assert path == recording and config.enable_diarization
@@ -116,7 +124,13 @@ async def test_no_output_until_speaker_assignment_and_one_event_per_segment(reco
         "spk_1",
     ]
     complete = events[-1]["payload"]
-    assert complete["file_name"] == "meeting.wav"
+    assert closed.is_set()
+    assert complete["file_name"] == complete["meta"]["audio_file"] == "meeting.wav"
+    assert complete["meta"]["audio_duration_sec"] == 2.0
+    assert complete["meta"]["model_name"] == "tiny"
+    assert complete["meta"]["receipt"]["model"] == "tiny"
+    assert "root" not in complete["meta"]
+    assert str(recording.parent) not in str(complete)
     assert complete["total_segments"] == complete["stats"]["segments_finalized"] == 2
     assert complete["stats"]["segments_partial"] == 0
 

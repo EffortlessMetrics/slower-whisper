@@ -45,13 +45,13 @@ for segment in meeting.segments:
         print(word.start, word.end, word.word)
 ```
 
-To start from a single recording in Python, call the file API directly.
+To transcribe the same recording in Python, use a separate project directory. The file API replaces outputs for an existing name each time it runs. Choose a new root to preserve earlier results.
 
 ```python
 from transcription import TranscriptionConfig, transcribe_file
 
 config = TranscriptionConfig(model="base", device="cpu", word_timestamps=True)
-meeting = transcribe_file("meeting.wav", root=".", config=config)
+meeting = transcribe_file("meeting.wav", root="python-output", config=config)
 print(meeting.full_text)
 ```
 
