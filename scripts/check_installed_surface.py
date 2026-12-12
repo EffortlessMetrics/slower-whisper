@@ -188,6 +188,7 @@ def exercise(
                 "test_cli_confirmations.py",
                 "test_cli_device.py",
                 "test_config_sources.py",
+                "test_config_files.py",
                 "test_device_precedence.py",
                 "test_samples.py",
                 "test_sample_commands.py",

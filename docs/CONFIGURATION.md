@@ -44,7 +44,7 @@ This guide covers how to configure slower-whisper for transcription (Stage 1) an
 | `enable_speaker_stats` | bool | `true` | `--enable-speaker-stats` | `SLOWER_WHISPER_ENRICH_ENABLE_SPEAKER_STATS` | Compute speaker aggregates |
 | `enable_semantic_annotator` | bool | `false` | `--enable-semantics` | `SLOWER_WHISPER_ENRICH_ENABLE_SEMANTIC_ANNOTATOR` | Enable semantic annotation |
 | `device` | string | `"cpu"` | `--device` | `SLOWER_WHISPER_ENRICH_DEVICE` | Device for emotion models |
-| `pause_threshold` | float | `null` | `--pause-threshold` | `SLOWER_WHISPER_ENRICH_PAUSE_THRESHOLD` | Split turns on pauses (seconds) |
+| `pause_threshold` | float | `null` | `--pause-threshold` | `SLOWER_WHISPER_ENRICH_PAUSE_THRESHOLD` | Split turns on pauses (finite, non-negative seconds) |
 | `dimensional_model_name` | string | `null` | N/A | `SLOWER_WHISPER_ENRICH_DIMENSIONAL_MODEL_NAME` | Override emotion model |
 | `categorical_model_name` | string | `null` | N/A | `SLOWER_WHISPER_ENRICH_CATEGORICAL_MODEL_NAME` | Override categorical model |
 
@@ -341,7 +341,7 @@ uv run slower-whisper transcribe
 
 ### 3. Config Files
 
-Config files are JSON or YAML documents that specify a subset of configuration fields. Only fields present in the file override defaults; missing fields use their defaults.
+Both stages accept a single JSON object or YAML mapping with string keys. Settings absent from the file retain their environment values or defaults. Use `.yaml` or `.yml` for YAML. Other filenames use JSON.
 
 #### JSON Format
 
@@ -389,7 +389,9 @@ Config files are JSON or YAML documents that specify a subset of configuration f
 
 #### YAML Format
 
-YAML files are also supported for improved readability:
+YAML uses the optional PyYAML parser. If it is missing, install it with `python -m pip install PyYAML` in the same environment, or use JSON. Both formats use the same field validation and precedence rules. Quote language codes and other text that YAML can read as booleans. For example, use `language: "no"` for Norwegian.
+
+The examples below enable features that require the corresponding packages and models. Reading a configuration file does not load model weights.
 
 **Transcription config file** (`transcription.yaml`):
 ```yaml
@@ -612,9 +614,6 @@ enrich_config = EnrichmentConfig.from_sources(
 **`config/full_transcription.json`:**
 ```json
 {
-  "$schema": "slower-whisper-transcription-config-v1.8",
-  "_comment": "Full transcription configuration for slower-whisper v1.8+",
-
   "model": "large-v3",
   "device": "cuda",
   "compute_type": "float16",
@@ -644,9 +643,6 @@ enrich_config = EnrichmentConfig.from_sources(
 **`config/full_enrichment.json`:**
 ```json
 {
-  "$schema": "slower-whisper-enrichment-config-v1.8",
-  "_comment": "Full enrichment configuration for slower-whisper v1.8+",
-
   "skip_existing": true,
 
   "enable_prosody": true,
@@ -1290,7 +1286,7 @@ ConfigurationError: Invalid compute_type 'fp16'. Must be one of: float16, int8, 
 ```
 
 **Solution:**
-Compute types are case-sensitive and must be exact:
+The loader normalizes case and accepts these precision names.
 - `float32`, `float16` (not `fp32`, `fp16`)
 - `int8`, `int16` (not `int8_mixed`)
 - `int8_float16`, `int8_float32` (mixed precision)
@@ -1389,9 +1385,10 @@ export SLOWER_WHISPER_SKIP_EXISTING_JSON=1         # or: 0
 export SLOWER_WHISPER_SKIP_EXISTING_JSON=yes       # or: no
 export SLOWER_WHISPER_SKIP_EXISTING_JSON=on        # or: off
 
+export SLOWER_WHISPER_SKIP_EXISTING_JSON=True      # Case is ignored
+
 # Invalid
-export SLOWER_WHISPER_SKIP_EXISTING_JSON=maybe     # Not recognized
-export SLOWER_WHISPER_SKIP_EXISTING_JSON=True      # Case-sensitive (must be lowercase)
+export SLOWER_WHISPER_SKIP_EXISTING_JSON=maybe
 ```
 
 ### Diarization errors

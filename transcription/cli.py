@@ -115,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         default=None,
-        help="Path to TranscriptionConfig JSON file. Precedence: CLI flags > config file > env vars > defaults.",
+        help="Path to a JSON or YAML TranscriptionConfig file. CLI flags override file and environment.",
     )
     p_trans.add_argument(
         "--model",
@@ -276,7 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         dest="enrich_config",
-        help="Path to EnrichmentConfig JSON file. Precedence: CLI flags > config file > env vars > defaults.",
+        help="Path to a JSON or YAML EnrichmentConfig file. CLI flags override file and environment.",
     )
     p_enrich.add_argument(
         "--cache",

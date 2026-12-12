@@ -77,7 +77,7 @@ slower-whisper transcribe --help
 |------|---------|-------------|
 | `--root PATH` | `.` | Project root containing `raw_audio/` and output folders |
 | `--dry-run` | Off | List planned work, skips, failures and estimated audio duration without writing outputs |
-| `--config FILE` | `None` | Transcription config JSON (merged with env + CLI) |
+| `--config FILE` | `None` | Transcription [configuration](CONFIGURATION.md#configuration-file-formats) as JSON or YAML |
 | `--model NAME` | `large-v3` | Whisper model |
 | `--device {auto,cuda,cpu}` | `auto` | Device for ASR (Whisper) inference |
 | `--compute-type TYPE` | auto | faster-whisper compute type (float16, float32, int8, int8_float16) |
@@ -142,7 +142,7 @@ slower-whisper enrich --help
 |------|---------|-------------|
 | `--root PATH` | `.` | Project root |
 | `--dry-run` | Off | List planned work, skips, failures and estimated audio duration without writing outputs |
-| `--config FILE` | `None` | Enrichment config JSON (merged with env + CLI) |
+| `--config FILE` | `None` | Enrichment [configuration](CONFIGURATION.md#configuration-file-formats) as JSON or YAML |
 | `--cache / --no-cache` | Off | [Reuse derived measurements](CONFIGURATION.md#reuse-segment-measurements) on disk. To revisit complete transcripts also pass `--no-skip-existing` |
 | `--max-workers N` | `1` | Limit [concurrent segment reads and prosody calculations](PERFORMANCE.md#segment-enrichment) to 1–32. Emotion inference stays serial |
 | `--skip-existing / --no-skip-existing` | `True` | Reuse complete audio features and fill missing requested annotations |
