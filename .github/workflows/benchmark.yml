@@ -103,25 +103,43 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.gate_mode && 90 || 30 }}
 
-      - name: Download this run's benchmark report
+      - name: Download the exact artifact returned by this upload
         id: download
-        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.upload.outcome == 'success' && steps.upload.outputs.artifact-id != '' }}
+        continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: ${{ inputs.gate_mode && 'benchmark-gate-results' || 'benchmark-results' }}
+          artifact-ids: ${{ steps.upload.outputs.artifact-id }}
+          merge-multiple: true
           path: downloaded-report
+
+      # The artifact service can acknowledge an upload before it is visible to a reader.
+      # Retry only retrieval. A comparison or verification failure is always final.
+      - name: Allow the newly uploaded artifact to become visible
+        if: ${{ !cancelled() && steps.download.outcome == 'failure' }}
+        run: sleep 10
+
+      - name: Retry the same artifact ID in a clean directory
+        id: retry
+        if: ${{ !cancelled() && steps.download.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ steps.upload.outputs.artifact-id }}
+          merge-multiple: true
+          path: retried-report
 
       - name: Check every file and reproduce the downloaded comparisons
         id: verify
-        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.download.outcome == 'success' || steps.retry.outcome == 'success') }}
         env:
+          REPORT: ${{ steps.retry.outcome == 'success' && 'retried-report' || 'downloaded-report' }}
           OUTCOME: ${{ steps.measure.outcome }}
           TRACK: ${{ inputs.track }}
           GATE: ${{ inputs.gate_mode }}
           EXPORT: ${{ inputs.save_baseline }}
         run: |
-          diff -qr benchmark-results downloaded-report
-          args=(downloaded-report --track "$TRACK" --check-reference)
+          diff -qr benchmark-results "$REPORT"
+          args=("$REPORT" --track "$TRACK" --check-reference)
           if [[ "$GATE" == true ]]; then args+=(--gate); fi
           if [[ "$GATE" == true && "$OUTCOME" == failure ]]; then args+=(--expect-failed-gate); fi
           if [[ "$EXPORT" == true ]]; then args+=(--candidates); fi
@@ -134,7 +152,7 @@ jobs:
           OPTIONS: ${{ steps.options.outcome }}
           MEASURE: ${{ steps.measure.outcome }}
           UPLOAD: ${{ steps.upload.outcome }}
-          DOWNLOAD: ${{ steps.download.outcome }}
+          DOWNLOAD: ${{ steps.retry.outcome == 'success' && 'success after retry' || steps.download.outcome }}
           VERIFY: ${{ steps.verify.outcome }}
         run: |
           if [[ "$MEASURE" == success && "$VERIFY" == success ]]; then
