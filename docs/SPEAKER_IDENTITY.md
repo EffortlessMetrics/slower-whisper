@@ -106,7 +106,9 @@ slower-whisper speakers delete "$SPEAKER_ID"
 slower-whisper speakers stats --format json
 ```
 
-Noninteractive deletion requires `--force`. SQLite secure deletion clears obsolete template data inside the active database. The registry also requests a truncating checkpoint of any write-ahead log after updates, migration and deletion. If a reader still holds an old snapshot, the operation can **commit before cleanup finishes**. Close other readers, resolve any storage errors and retry cleanup on the same file.
+Check the speaker name and ID before confirming deletion. Enter keeps the speaker. Ctrl+C or EOF at the prompt keeps the speaker and returns 130. Noninteractive deletion requires `--force`. See [Confirming changes](CLI_REFERENCE.md#confirming-changes).
+
+SQLite secure deletion clears obsolete template data inside the active database. The registry also requests a truncating checkpoint of any write-ahead log after updates, migration and deletion. If a reader still holds an old snapshot, the operation can **commit before cleanup finishes**. Close other readers, resolve any storage errors and retry cleanup on the same file.
 
 ```bash
 slower-whisper speakers finish-purge

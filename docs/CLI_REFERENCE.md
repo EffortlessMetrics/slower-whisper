@@ -209,7 +209,7 @@ otherwise. The command prints the output path when it succeeds.
 
 ## Command: `slower-whisper cache`
 
-Inspect model, sample and enrichment caches. Stop active jobs before clearing their caches. Clearing a cache does not delete transcript outputs. Use `--force` to confirm removal in a non-interactive session.
+Inspect model, sample and enrichment caches. Stop active jobs before clearing their caches. Clearing a cache leaves transcript outputs in place.
 
 ```bash
 # Show cache locations and sizes
@@ -223,9 +223,23 @@ slower-whisper cache --clear all
 
 ---
 
+## Confirming changes
+
+`cache --clear`, `samples copy` when files would be overwritten, and `speakers delete` ask for confirmation. Check the target before answering. Only `y` or `yes` proceeds, ignoring case and surrounding whitespace.
+
+| Input | Result |
+| --- | --- |
+| Enter or any other answer | Keep the existing data and return 0 |
+| Ctrl+C or end of input at the prompt | Keep the existing data and return 130 |
+| Piped, closed or missing standard input | Keep the existing data and return 1 without reading it |
+
+To authorize the change without a prompt, add `--force`. A piped `yes` cannot authorize a change.
+
+---
+
 ## Command: `slower-whisper samples`
 
-Manage bundled sample datasets for testing and demos.
+Manage bundled sample datasets for testing and demos. See [Confirming changes](#confirming-changes) before overwriting existing files.
 
 ```bash
 # List available datasets

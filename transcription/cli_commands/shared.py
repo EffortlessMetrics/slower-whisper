@@ -3,7 +3,34 @@
 from __future__ import annotations
 
 import logging
+import sys
+from collections.abc import Callable
 from pathlib import Path
+
+
+def confirm_action(question: str | Callable[[], str], *, unattended: str) -> int | None:
+    """Return None only for explicit approval. Otherwise return the command's exit status.
+
+    Defer directory walks and conflict listings until a terminal can accept input.
+    """
+    try:
+        interactive = sys.stdin is not None and sys.stdin.isatty()
+    except (OSError, ValueError):
+        interactive = False
+    if not interactive:
+        print(unattended, file=sys.stderr)
+        return 1
+
+    try:
+        prompt = question() if callable(question) else question
+        answer = input(f"{prompt} [y/N] ")
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.", file=sys.stderr)
+        return 130
+    if answer.strip().lower() in {"y", "yes"}:
+        return None
+    print("Aborted.")
+    return 0
 
 
 def setup_progress_logging(show_progress: bool) -> None:

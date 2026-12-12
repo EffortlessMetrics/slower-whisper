@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import argparse
 import shutil
-import sys
 from pathlib import Path
 
 from ..color_utils import Colors
-from .shared import format_size, get_cache_size
+from .shared import confirm_action, format_size, get_cache_size
 
 CACHE_NAMES = ("whisper", "emotion", "diarization", "hf", "torch", "samples", "enrichment")
 
@@ -52,19 +51,21 @@ def handle_cache_command(args: argparse.Namespace) -> int:
 
     targets = CACHE_NAMES if args.clear == "all" else (args.clear,)
     if not args.force:
-        if not sys.stdin.isatty():
-            print(
-                f"Error: Cache clear requires --force in non-interactive mode.\n"
-                f"Run with: slower-whisper cache --clear {args.clear} --force",
-                file=sys.stderr,
-            )
-            return 1
-        size = sum(get_cache_size(locations[key][1]) for key in targets)
-        warning = Colors.red("This cannot be undone.")
-        confirm = input(f"Clear {args.clear} cache ({format_size(size)})? {warning} [y/N] ")
-        if confirm.lower() not in ("y", "yes"):
-            print("Aborted.")
-            return 0
+
+        def question() -> str:
+            size = sum(get_cache_size(locations[key][1]) for key in targets)
+            warning = Colors.red("This cannot be undone.")
+            return f"Clear {args.clear} cache ({format_size(size)})? {warning}"
+
+        status = confirm_action(
+            question,
+            unattended=(
+                "Error: Cache clear requires --force in non-interactive mode.\n"
+                f"Run with: slower-whisper cache --clear {args.clear} --force"
+            ),
+        )
+        if status is not None:
+            return status
 
     for key in targets:
         name, target = locations[key]

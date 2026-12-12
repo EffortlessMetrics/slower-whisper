@@ -119,6 +119,7 @@ def exercise(
                 "test_store_blank_text.py",
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
+                "test_cli_confirmations.py",
                 "test_voice_scores.py",
                 "test_voice_evaluation.py",
                 "test_benchmark_receipts.py",
