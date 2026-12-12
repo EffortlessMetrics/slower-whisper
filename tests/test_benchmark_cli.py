@@ -246,4 +246,6 @@ def test_benchmark_run_passes_llm_delay_to_runner() -> None:
         )
 
     assert exit_code == 0
-    mock_get.assert_called_once_with("semantic", "ami", "test", mode="summary", llm_delay_s=1.5)
+    mock_get.assert_called_once_with(
+        "semantic", "ami", "test", mode="summary", llm_delay_s=1.5, partial_results=True
+    )

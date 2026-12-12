@@ -26,7 +26,7 @@ In an **installed** environment, use `slower-whisper` directly. The wheel and sd
 | --- | --- | --- |
 | `asr` | `smoke`, `librispeech`, `commonvoice_en_smoke` | WER and CER averaged across recordings, completion time, throughput and real-time factor (RTF). The normalizer lowercases, removes punctuation and collapses whitespace. |
 | `diarization` | `smoke`, `smoke_tones`, `ami`, `callhome`, `libricss` | DER and JER against reference turns. The default smoke pipeline is a stub. |
-| `streaming` | `smoke`, `librispeech`, `ami` | Time to first text, completion time, throughput and RTF through the service's incremental revision controller. |
+| `streaming` | `smoke`, `librispeech`, `ami` | Time to first text, completion time, throughput, repeated inference, peak active audio and final transcript accuracy. |
 | `semantic` | `smoke`, `ami` | Local tag evaluation against gold labels by default. Summary scoring requires a configured external service. |
 | `emotion` | `iemocap`, `smoke` | Categorical accuracy and weighted F1 on clips with reference labels. The bundled tones check the pipeline only. |
 
@@ -52,6 +52,36 @@ Use `./scripts/ci-benchmarks.sh` from the repository root for the same report as
 - Streaming loads one ASR runtime for the run and starts a fresh session per recording. The clock starts before decoding the first block and stops after end-of-stream finalization. PyAV provides 16 kHz mono signed 16-bit PCM in 200 ms blocks, including a short final block. The controller consumes each block as soon as the previous one completes.
 - `latency_p50` measures the median time to the first nonempty partial or final revision. The report shows how many recordings produced text. With fewer than 100 such recordings, `latency_p99` is unavailable. For larger selections it uses the nearest-rank percentile.
 - `completion_p50` is median wall time per recording. `rtf` divides total wall seconds by total audio seconds. `throughput` is its reciprocal. For example, 10 seconds of processing for 20 seconds of audio gives an RTF of 0.5 and throughput of 2 audio seconds per wall second.
+
+### Compare streaming modes
+
+Run the same selection twice to measure what interim hypotheses cost. Both
+commands use the service's incremental controller. The second waits until the
+end of each utterance to run inference.
+
+```bash
+slower-whisper benchmark run --track streaming --dataset smoke --output revisions.json
+slower-whisper benchmark run --track streaming --dataset smoke --final-only --output finals.json
+```
+
+- `model_calls` counts backend calls across the selection. `submitted_audio_ratio`
+  divides total samples sent to the model by total decoded samples. It counts
+  repeated prefixes and can be below one because the controller skips silence.
+- `peak_active_audio_bytes` is the largest utterance buffer across recordings.
+  It excludes weights, other buffers and process memory.
+- `final_wer` and `final_cer` score only finalized utterances, in order,
+  after stopping the clock. They use the same English normalization and
+  per-recording average as offline ASR. An empty output against a spoken
+  reference counts as deletions. Install `jiwer` for these scores. Without the
+  scorer or a reference transcript, timing and inference measures remain
+  available and the score reports missing coverage. The AMI streaming selection
+  contains audio only.
+
+`--final-only` applies to streaming `run`, `save-baseline` and `compare`.
+The receipt records `partial_results` and the updated measurement method.
+Use a reference from the same mode and method for regression checks.
+The two modes have different configuration hashes. Neither changes the batch
+ASR accuracy thresholds.
 
 The streaming workload has no microphone pacing, network, send queue or concurrent clients. Use [live latency tests](PERFORMANCE.md#live-latency) to measure those costs. Small smoke runs are sensitive to CPU contention. Review timing trends separately from the [accuracy gate](CI_CHECKS.md#benchmark-ci-integration).
 
