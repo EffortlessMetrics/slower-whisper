@@ -77,6 +77,12 @@ room for an error event.
 
 ## Runtime ownership
 
+The default session decodes growing prefixes. Set `partial_results` to `false`
+at creation to skip all interim inference. The same controller classifies frames,
+bridges short pauses and finalizes at a VAD boundary, the utterance cap or EOF.
+Each completed utterance has a single revision. Disconnecting preserves the
+unfinished audio and the selected mode for a subsequent resume.
+
 Each hypothesis passes the exact active prefix to `ASRRuntime.run_inference()`.
 The inference worker converts the mono little-endian samples to float32 by
 dividing by 32,768. The built-in engine accepts that array directly. An injected

@@ -57,10 +57,12 @@ async def create_session(
     enable_emotion: bool = Query(default=False),
     enable_categorical_emotion: bool = Query(default=False),
     enable_diarization: bool = Query(default=False),
+    partial_results: bool = Query(default=True),
 ) -> dict[str, Any]:
     """Reserve a session. Keep the returned attach_token private and out of URLs."""
     accepted = {
         "max_gap_sec",
+        "partial_results",
         "sample_rate",
         "channels",
         "audio_format",
@@ -83,7 +85,9 @@ async def create_session(
     ):
         raise HTTPException(422, "Only mono 16 kHz pcm_s16le without live enrichment is supported")
     limits = transport_limits(request)
-    session = WebSocketStreamingSession(config=WebSocketSessionConfig(max_gap_sec=max_gap_sec))
+    session = WebSocketStreamingSession(
+        config=WebSocketSessionConfig(max_gap_sec=max_gap_sec, partial_results=partial_results)
+    )
     try:
         entry, token = registry_for(request).create(session, limits, reserve=True)
     except StreamingSessionLimitError as exc:

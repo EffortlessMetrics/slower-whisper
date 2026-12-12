@@ -83,6 +83,11 @@
     "SessionConfig": {
       "type": "object",
       "properties": {
+        "partial_results": {
+          "type": "boolean",
+          "default": true,
+          "description": "Decode interim hypotheses before finalization. Set false for final results only."
+        },
         "max_gap_sec": {
           "type": "number",
           "minimum": 0,

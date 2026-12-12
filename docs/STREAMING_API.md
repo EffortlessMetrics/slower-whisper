@@ -58,6 +58,18 @@ Connect to `ws://127.0.0.1:8000/stream`. Each WebSocket **text frame** contains 
 
 Use 16 kHz, one channel, signed 16-bit little-endian samples. Strip file headers. Network boundaries may split a sample. The service carries the last byte into the next chunk and rejects a dangling byte at EOF. `max_gap_sec` controls the silence required to end an utterance. Its default is 1 second and its supported range is 0.1 through 10 seconds. Use `ffmpeg -i input.wav -ar 16000 -ac 1 -f s16le speech.pcm` to convert an existing recording.
 
+### Choosing when to decode
+
+By default, the server decodes interim results as speech arrives. Applications that only save completed segments can skip that work. Send this start message to wait for finals.
+
+```json
+{"type":"START_SESSION","config":{"partial_results":false}}
+```
+
+With `partial_results` set to `false` the server decodes each utterance once, at a silence boundary, the 30-second limit or an explicit end. Silence alone makes no model calls. The first transcript for each segment is `FINALIZED` with revision 1. A long uninterrupted turn can leave the display blank for up to 30 seconds of audio plus inference time. Continue reading control messages and errors throughout.
+
+Use `POST /stream/sessions?partial_results=false` to reserve a session with this behavior. A resumed session keeps its original setting. Check `GET /stream/config` for `partial_results` support before using this option with an older deployment.
+
 ### Event envelope specification
 
 The shipped [schema catalog](../transcription/schemas/stream_event.schema.json) defines `#StableWebSocketEvent` for this route and `#StableWebSocketConfig` for the `START_SESSION` config. The root schema also describes Python component events outside the mounted service. Check `GET /stream/config` for the supported subset.
@@ -164,6 +176,8 @@ async def transcribe(path):
 
 asyncio.run(transcribe("speech.pcm"))
 ```
+
+For final results only, pass `partial_results=False` to `StreamingConfig` or `await client.start_session(partial_results=False)`. This option controls inference. `callback_only` independently controls delivery to the Python application.
 
 For a reservation or manual handoff, connect and call `await client.resume_session(session_id, cursor, attach_token=token)` in place of `start_session()`. Replayed events are both returned and observable. Apply them to your transcript only once. A new client needs the prior token and cursor. Inspect `client.attachment_epoch`, `client.last_event_id` and `client.stats.to_dict()` for receipt data.
 

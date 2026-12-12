@@ -1107,43 +1107,23 @@ class SemanticLLMConfig:
 }
 ```
 
-### v2.0.0: Streaming Configuration (Planned Q3-Q4 2026)
+## WebSocket configuration
 
-Full streaming pipeline configuration:
+The [streaming API](STREAMING_API.md#choosing-when-to-decode) accepts mono 16 kHz signed little-endian PCM. Use `GET /stream/config` for server limits and supported options. Supply `max_gap_sec` (0.1 to 10 seconds of silence, default 1.0) and `partial_results` (default true) at creation. These settings stay with the session across reconnects.
+
+For example, a Python application that archives finalized turns can avoid decoding intermediate hypotheses. It waits until a turn ends to receive text.
 
 ```python
-# Planned configuration (subject to change)
-from dataclasses import dataclass
+from transcription.streaming_client import StreamingConfig
 
-@dataclass
-class StreamingConfig:
-    # Latency settings
-    partial_results: bool = True
-    max_latency_ms: int = 500
-
-    # Backpressure handling
-    buffer_size: int = 100
-    drop_policy: str = "oldest"  # or "newest", "error"
-
-    # WebSocket settings
-    websocket_endpoint: str = "ws://localhost:8080/stream"
-    reconnect_attempts: int = 3
-    reconnect_delay_ms: int = 1000
+config = StreamingConfig(
+    url="ws://127.0.0.1:8000/stream",
+    max_gap_sec=0.5,
+    partial_results=False,
+)
 ```
 
-**Planned config file format:**
-```yaml
-streaming:
-  partial_results: true
-  max_latency_ms: 500
-  buffer_size: 100
-  drop_policy: oldest
-
-  websocket:
-    endpoint: ws://localhost:8080/stream
-    reconnect_attempts: 3
-    reconnect_delay_ms: 1000
-```
+Pass `config` to `StreamingClient`. For direct Python sessions, use `WebSocketSessionConfig(partial_results=False)`. The direct model's silence setting comes from `StreamingASRConfig.vad_silence_duration_sec`.
 
 ---
 

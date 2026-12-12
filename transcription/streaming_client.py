@@ -58,6 +58,7 @@ class StreamingConfig:
         max_pending_audio_bytes: Maximum bytes of unconfirmed PCM held for reconnect.
         max_pending_chunks: Maximum unconfirmed audio messages before a heartbeat.
         callback_only: Disable the iterator queue for callback-only applications.
+        partial_results: Request interim hypotheses before finalization (default: True).
     """
 
     url: str = "ws://localhost:8000/stream"
@@ -75,8 +76,11 @@ class StreamingConfig:
     max_pending_audio_bytes: int = 2 * 1024 * 1024
     max_pending_chunks: int = 256
     callback_only: bool = False
+    partial_results: bool = True
 
     def __post_init__(self) -> None:
+        if type(self.partial_results) is not bool:
+            raise ValueError("partial_results must be a boolean")
         if type(self.callback_only) is not bool:
             raise ValueError("callback_only must be a boolean")
         for name in (
@@ -540,8 +544,12 @@ class StreamingClient:
             "enable_categorical_emotion": self.config.enable_categorical_emotion,
             "sample_rate": self.config.sample_rate,
             "audio_format": self.config.audio_format,
+            "partial_results": self.config.partial_results,
             **config_overrides,
         }
+        # Older servers reject unknown options. Preserve the default wire message.
+        if config["partial_results"] is True:
+            del config["partial_results"]
         try:
             return await self._request(
                 {"type": "START_SESSION", "config": config}, "SESSION_STARTED"

@@ -497,3 +497,30 @@ async def test_default_ids_are_unique_without_growing_per_segment_state() -> Non
     assert all(item.final for item in results)
     assert session._seen_segment_ids is None
     assert session.active_audio_bytes == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [1, 3, 20, 29])
+async def test_final_results_skip_prefix_work_at_every_boundary(width):
+    backend = RecordingBackend()
+    session = IncrementalASRSession(backend, config=config(), partial_results=False)
+    revisions = []
+    for samples, speech in [(29, True), (5, False), (8, True)]:
+        for offset in range(0, samples, width):
+            revisions.extend(
+                await session.push_pcm(pcm(min(width, samples - offset)), speech=speech)
+            )
+    revisions.extend(await session.end())
+    assert backend.calls == [(20, 0, 20), (9, 20, 29), (8, 34, 42)]
+    assert [r.final_reason for r in revisions] == ["max_utterance", "vad_boundary", "end_of_stream"]
+    assert all(r.final and r.revision == 1 for r in revisions)
+    assert session.metrics.model_calls == session.metrics.segments_finalized == 3
+    assert session.metrics.submitted_audio_samples == 37
+    assert session.metrics.peak_active_audio_bytes == 40
+    assert session.metrics.absolute_samples_received == 42
+    assert session.active_audio_bytes == 0
+
+
+def test_final_results_flag_must_be_boolean():
+    with pytest.raises(ValueError, match="partial_results"):
+        IncrementalASRSession(RecordingBackend(), partial_results=0)

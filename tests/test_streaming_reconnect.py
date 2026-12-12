@@ -249,6 +249,10 @@ def test_durable_eviction_has_a_terminal_resume_gap():
         {"max_gap_sec": 0},
         {"max_gap_sec": 10.001},
         {"max_gap_sec": 10**400},
+        {"partial_results": "false"},
+        {"partial_results": 0},
+        {"partial_results": 1},
+        {"partial_results": None},
         {"stereo": True},
     ],
 )
@@ -263,7 +267,7 @@ def test_public_route_rejects_unavailable_modes_before_audio(invalid):
 
 
 @asynccontextmanager
-async def live_service(app):
+async def live_service(app, *, startup=8, duration=15):
     """Start a real server on a loopback port reserved by this test."""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -272,13 +276,13 @@ async def live_service(app):
         server = uvicorn.Server(config)
         task = asyncio.create_task(server.serve(sockets=[listener]))
         try:
-            async with asyncio.timeout(8):
+            async with asyncio.timeout(startup):
                 while not server.started:
                     if task.done():
                         await task
                         pytest.fail("Uvicorn failed to start")
                     await asyncio.sleep(0.005)
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(duration):
                 yield f"ws://{base}/stream", f"http://{base}"
         finally:
             server.should_exit = True
@@ -668,7 +672,11 @@ def test_stable_config_schema_matches_negotiation_and_defaults():
             "requires_attach_token": True,
             "max_live_attachments": 1,
         }
-        for accepted in (defaults, {"sample_rate": 16000.0, "channels": 1.0}):
+        for accepted in (
+            defaults,
+            {"sample_rate": 16000.0, "channels": 1.0},
+            {"partial_results": False},
+        ):
             config_validator.validate(accepted)
             with client.websocket_connect("/stream") as socket:
                 socket.send_json({"type": "START_SESSION", "config": accepted})
@@ -685,6 +693,7 @@ def test_stable_config_schema_matches_negotiation_and_defaults():
             {"sample_rate": 44100},
             {"audio_format": "mp3"},
             {"max_gap_sec": 10.1},
+            {"partial_results": "invalid"},
         ):
             assert not config_validator.is_valid(invalid)
             assert client.post("/stream/sessions", params=invalid).status_code == 422
@@ -694,3 +703,95 @@ def test_stable_config_schema_matches_negotiation_and_defaults():
                 assert error["type"] == "ERROR"
                 assert error["payload"]["code"] == "streaming_audio_unsupported"
     assert DeterministicEngine.calls == []
+
+
+def test_final_results_rest_reservation_keeps_unfinished_audio_through_resume():
+    with TestClient(application()) as client:
+        response = client.post(
+            "/stream/sessions", params={"partial_results": "false", "max_gap_sec": 0.5}
+        )
+        assert response.status_code == 201
+        data = response.json()
+        assert data["config"]["partial_results"] is False
+        sid = data["session_id"]
+        with client.websocket_connect(data["websocket_url"]) as ws:
+            ws.send_json(resume(sid, data["attach_token"]))
+            started = receive_json_bounded(ws)
+            token = started["payload"]["attach_token"]
+            ws.send_json(audio_message(pcm(24000, 700) + pcm(8000, 0) + pcm(16000, 800), 1))
+            missed = receive_json_bounded(ws)
+            assert missed["type"] == "FINALIZED"
+        assert detached(client, sid, token)["config"]["partial_results"] is False
+        assert DeterministicEngine.calls == [24000]
+        with client.websocket_connect("/stream") as ws:
+            ws.send_json(resume(sid, token, started["event_id"]))
+            assert receive_json_bounded(ws) == missed
+            ack = receive_json_bounded(ws)
+            assert ack["payload"]["replayed_durable"] == 1
+            assert ack["payload"]["replayed_transient"] == 0
+            ws.send_json(audio_message(pcm(4000, 700), 2))
+            ws.send_json({"type": "END_SESSION"})
+            last = receive_json_bounded(ws)
+            assert projection([missed, last]) == [
+                ("samples:24000", 0, 24000, 1, "vad_boundary"),
+                ("samples:20000", 32000, 52000, 1, "end_of_stream"),
+            ]
+            assert receive_json_bounded(ws)["type"] == "SESSION_ENDED"
+        assert DeterministicEngine.calls == [24000, 20000]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [False, True])
+async def test_final_results_client_never_decodes_a_prefix(override):
+    async with live_service(application()) as (url, _):
+        config = StreamingConfig(url=url, ping_interval=0, partial_results=override)
+        async with StreamingClient(config) as client:
+            observer = asyncio.create_task(collect(client))
+            await client.start_session(**({"partial_results": False} if override else {}))
+            await client.send_audio(pcm(48000, 800))
+            assert (await client.ping()).payload["last_audio_sequence"] == 1
+            assert DeterministicEngine.calls == []
+            await client.end_session()
+            events = await observer
+            assert [e.type for e in events] == [
+                "SESSION_STARTED",
+                "PONG",
+                "FINALIZED",
+                "SESSION_ENDED",
+            ]
+            assert events[-2].payload["text"] == "samples:48000"
+            assert events[-1].payload["stats"]["segments_partial"] == 0
+            assert DeterministicEngine.calls == [48000]
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, [], "false"])
+def test_final_results_rejects_non_boolean_python_config(value):
+    from transcription.streaming_ws import WebSocketSessionConfig
+
+    with pytest.raises(ValueError, match="partial_results"):
+        StreamingConfig(partial_results=value)
+    with pytest.raises(ValueError, match="partial_results"):
+        WebSocketSessionConfig.from_dict({"partial_results": value})
+    with pytest.raises(ValueError, match="partial_results"):
+        WebSocketSessionConfig(partial_results=value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [False, True])
+async def test_default_client_omits_new_option_for_older_servers(monkeypatch, override):
+    async with live_service(application()) as (url, _):
+        config = StreamingConfig(url=url, ping_interval=0, partial_results=not override)
+        async with StreamingClient(config) as client:
+            request = client._request
+
+            async def check_start(message, *args, **kwargs):
+                if message["type"] == "START_SESSION":
+                    assert "partial_results" not in message["config"]
+                return await request(message, *args, **kwargs)
+
+            monkeypatch.setattr(client, "_request", check_start)
+            await client.start_session(**({"partial_results": True} if override else {}))
+            await client.send_audio(pcm(16000, 900))
+            await client.ping()
+            assert DeterministicEngine.calls == [16000]
+            await client.end_session()

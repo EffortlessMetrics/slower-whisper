@@ -163,7 +163,11 @@ class IncrementalASRSession:
         *,
         config: IncrementalASRConfig | None = None,
         segment_id_factory: SegmentIdFactory | None = None,
+        partial_results: bool = True,
     ) -> None:
+        if type(partial_results) is not bool:
+            raise ValueError("partial_results must be a boolean")
+        self._partial_results = partial_results
         self.backend = backend
         self.config = config or IncrementalASRConfig()
         self._segment_id_factory = segment_id_factory or (lambda number: f"seg-{number:08d}")
@@ -318,6 +322,9 @@ class IncrementalASRSession:
         return len(self._active_audio) // self.config.bytes_per_sample_frame
 
     def _next_hypothesis_threshold(self) -> int:
+        if not self._partial_results:
+            # The hard boundary finalizes first, even when it matches a prefix threshold.
+            return self.config.max_utterance_samples
         if self._last_hypothesis_samples == 0:
             return self.config.min_hypothesis_samples
         linear_threshold = self._last_hypothesis_samples + self.config.hypothesis_interval_samples

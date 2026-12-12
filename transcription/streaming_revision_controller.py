@@ -107,7 +107,9 @@ class SessionASRController:
         silence_seconds: float,
     ) -> None:
         self.session = session
-        self.incremental = IncrementalASRSession(backend, config=config)
+        self.incremental = IncrementalASRSession(
+            backend, config=config, partial_results=session.config.partial_results
+        )
         self.classifier = classifier or PCMChunkEnergyClassifier()
         self._pcm_frames = PCMFrameBuffer(
             frame_samples=frame_samples,
@@ -401,7 +403,10 @@ class RevisionStreamingController(SessionASRController):
             audio_format.value if hasattr(audio_format, "value") else str(audio_format)
         )
         max_gap_sec = config_data.get("max_gap_sec", self.session.config.max_gap_sec)
+        partial_results = config_data.get("partial_results", self.session.config.partial_results)
 
+        if partial_results is not self.session.config.partial_results:
+            mismatches["partial_results"] = partial_results
         if type(sample_rate) is not int or sample_rate != 16_000:
             mismatches["sample_rate"] = sample_rate
         if type(channels) is not int or channels != 1:
