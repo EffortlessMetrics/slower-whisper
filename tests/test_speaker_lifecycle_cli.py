@@ -272,3 +272,18 @@ def test_cross_recording_and_retained_label_after_retiming_are_rejected(segments
                 apply_identity_mapping(target, mapping, update_segments=segments)
             assert "speaker_identity" not in target.annotations
             assert all("registry_id" not in row for row in target.speakers)
+
+
+def test_match_cli_does_not_label_a_tie_even_with_top_one(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "voice.wav"
+    source.touch()
+    path = tmp_path / "registry.db"
+    opts = ("--backend", "resemblyzer", "--device", "cpu")
+    monkeypatch.setattr(SpeakerEmbedder, "extract_enrollment", Mock(return_value=VECTOR))
+    monkeypatch.setattr(SpeakerEmbedder, "extract_embedding", Mock(return_value=VECTOR))
+    for alias in ("Reader 1", "Reader 2"):
+        assert run(path, "register", alias, "--from-clip", str(source), *opts) == 0
+    capsys.readouterr()
+    assert run(path, "match", str(source), "--top-k", "1", *opts) == 0
+    out = capsys.readouterr().out
+    assert "AMBIGUOUS" in out and "MATCH" not in out

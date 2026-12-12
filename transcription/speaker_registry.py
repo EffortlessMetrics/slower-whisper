@@ -16,7 +16,7 @@ from typing import Any, Literal
 import numpy as np
 
 from ._speaker_db import SpeakerDatabase
-from ._speaker_vectors import EmbeddingSpace, SpeakerVector, prepare, unit_vector
+from ._speaker_vectors import EmbeddingSpace, SpeakerVector, cosine_scorer, extend_centroid, prepare
 
 _PUBLIC = "id, name, metadata_json, created_at, updated_at, sample_count, space_json, embedding_dim"
 
@@ -65,6 +65,11 @@ class SpeakerMatch:
 
     speaker: Speaker
     similarity: float
+
+
+def tied_leaders(ranking: list[SpeakerMatch]) -> bool:
+    """Do not break a tie between two people by database order."""
+    return len(ranking) > 1 and ranking[0].similarity == ranking[1].similarity
 
 
 def _speaker(row: sqlite3.Row) -> Speaker:
@@ -230,14 +235,7 @@ class SpeakerRegistry:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("The number of matches must be positive")
         query, space = prepare(embedding, space)
-        query = query.astype(np.float64)
-        query_energy = float(query @ query)
-
-        def score(row: sqlite3.Row) -> float:
-            # Persisted float32 directions are only approximately unit length.
-            stored = _read_vector(row).astype(np.float64)
-            scale = math.sqrt(query_energy * float(stored @ stored))
-            return min(1.0, max(-1.0, float(query @ stored) / scale))
+        score = cosine_scorer(query)
 
         with self._storage.scan(
             f"""SELECT {_PUBLIC}, embedding FROM speaker_profiles
@@ -245,17 +243,19 @@ class SpeakerRegistry:
             (space.key(), len(query)),
         ) as rows:
             ranked = heapq.nlargest(
-                limit, ((score(row), row) for row in rows), key=lambda item: item[0]
+                limit, ((score(_read_vector(row)), row) for row in rows), key=lambda item: item[0]
             )
         return [SpeakerMatch(_speaker(row), value) for value, row in ranked]
 
     def match_speaker(
         self, embedding: np.ndarray, threshold: float = 0.7, *, space: EmbeddingSpace | None = None
     ) -> SpeakerMatch | None:
-        """Return the best compatible score at or above the caller's threshold."""
+        """Return a unique compatible leader at or above the caller's threshold."""
         validate_threshold(threshold)
-        ranked = self.rank_speakers(embedding, space=space)
-        return ranked[0] if ranked and ranked[0].similarity >= threshold else None
+        ranked = self.rank_speakers(embedding, space=space, limit=2)
+        if not ranked or tied_leaders(ranked) or ranked[0].similarity < threshold:
+            return None
+        return ranked[0]
 
     def update_speaker(
         self,
@@ -285,9 +285,7 @@ class SpeakerRegistry:
                     )
                 # Storing the length of the sum avoids bias from repeatedly averaging
                 # already normalized centroids. Only one template is retained.
-                total = _read_vector(row).astype(np.float64) * row["resultant_length"] + vector
-                length = float(np.linalg.norm(total))
-                vector = unit_vector(total)
+                vector, length = extend_centroid(_read_vector(row), row["resultant_length"], vector)
                 count = row["sample_count"] + 1
             db.execute(
                 """UPDATE speaker_profiles SET embedding=?, embedding_dim=?, space_json=?,

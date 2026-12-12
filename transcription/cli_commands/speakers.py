@@ -16,7 +16,7 @@ from ..speaker_identity import (
     apply_identity_mapping,
     map_diarization_to_identity,
 )
-from ..speaker_registry import validate_threshold
+from ..speaker_registry import tied_leaders, validate_threshold
 
 
 def build_speakers_parser(subparsers: Any) -> None:
@@ -182,13 +182,16 @@ def _handle_audio(registry: SpeakerRegistry, args: Any) -> int:
         print(f"Registered speaker '{args.name}' with ID: {key}")
         return 0
     query = embedder.extract_embedding(args.audio_file, args.start, args.end)
-    results = registry.rank_speakers(query, limit=args.top_k)
+    results = registry.rank_speakers(query, limit=max(2, args.top_k))
     if not results:
         print("No enrolled speakers in this embedding space.")
         return 0
     print(f"{'Rank':<6} {'Name':<20} {'Similarity':<12} Status")
-    for i, match in enumerate(results, 1):
-        status = "MATCH" if match.similarity >= args.threshold else "-"
+    tied = tied_leaders(results)
+    for i, match in enumerate(results[: args.top_k], 1):
+        status = "-"
+        if match.similarity == results[0].similarity and match.similarity >= args.threshold:
+            status = "AMBIGUOUS" if tied else "MATCH"
         print(f"{i:<6} {match.speaker.name:<20} {match.similarity:.4f}       {status}")
     return 0
 
