@@ -229,6 +229,9 @@ exclude = [
 transcription = ["py.typed", "schemas/*.json", "schemas/README.md"]
 slower_whisper = ["py.typed"]
 
+[tool.setuptools.exclude-package-data]
+transcription = ["schemas/pr-dossier-v2.schema.json"]
+
 [tool.black]
 line-length = 100
 target-version = ['py312', 'py313']

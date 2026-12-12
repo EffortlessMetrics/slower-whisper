@@ -49,7 +49,11 @@ jobs:
           BUILD_ID: qualification-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           python scripts/write_build_info.py --source-commit "$GITHUB_SHA" --build-id "$BUILD_ID"
+          git archive HEAD README.md transcription/schemas/README.md | tar -tf - > "$RUNNER_TEMP/inputs"
+          grep -Fx README.md "$RUNNER_TEMP/inputs"
+          grep -Fx transcription/schemas/README.md "$RUNNER_TEMP/inputs"
           uv build --python 3.12
+          uvx --python 3.12 twine@6.2.0 check --strict dist/*.whl dist/*.tar.gz
           sha=$(python scripts/qualify_artifacts.py --record "$BUILD_ID" --commit "$GITHUB_SHA")
           echo "manifest-sha256=$sha" >> "$GITHUB_OUTPUT"
           echo "artifact-name=$BUILD_ID" >> "$GITHUB_OUTPUT"

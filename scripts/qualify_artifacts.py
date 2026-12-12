@@ -29,6 +29,7 @@ REQUIRED = {
 }
 EXCLUDED = (
     "transcription/historian/",
+    "transcription/schemas/pr-dossier-v2.schema.json",
     "integrations/",
     "scripts/",
     "benchmarks/",
@@ -75,6 +76,8 @@ def inventory(
     package = BytesParser().parsebytes(metadata, headersonly=True)
     if (package["Name"], package["Version"]) != (PROJECT["name"], PROJECT["version"]):
         raise ValueError("Distribution name or version differs from pyproject.toml")
+    if not package.get_payload().strip():
+        raise ValueError("Missing distribution description")
     if set(package.get_all("Provides-Extra", [])) != set(PROJECT["optional-dependencies"]):
         raise ValueError("Optional dependency profiles differ from pyproject.toml")
 

@@ -23,6 +23,7 @@ def _build(directory: Path, *, change_wheel=None, change_sdist=None) -> None:
     project = qualification.PROJECT
     metadata = f"Name: {project['name']}\nVersion: {project['version']}\n"
     metadata += "".join(f"Provides-Extra: {extra}\n" for extra in project["optional-dependencies"])
+    metadata += "\nFixture package description.\n"
     files = dict.fromkeys(qualification.REQUIRED, b"")
     files["transcription/_build_info.py"] = render_build_info(
         source_commit=COMMIT, build_id=BUILD
@@ -60,6 +61,7 @@ def test_installed_checks_are_bound_to_both_artifacts_and_the_build(tmp_path, na
     [
         ("transcription/historian/llm_client.py", "Repository-only"),
         ("scripts/verify_all.py", "Repository-only"),
+        ("transcription/schemas/pr-dossier-v2.schema.json", "Repository-only"),
         ("transcription/_build_info.py", "identity"),
         ("transcription/schemas/receipt-v1.schema.json", "disagree"),
         ("transcription/component.py", "disagree"),

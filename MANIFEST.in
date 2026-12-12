@@ -76,3 +76,4 @@ prune docs
 prune scripts
 prune integrations
 prune transcription/historian
+exclude transcription/schemas/pr-dossier-v2.schema.json
