@@ -10,7 +10,7 @@
 #
 # Prerequisites:
 #   - Run from inside a nix develop shell, OR
-#   - Have uv and python3.12 available
+#   - Have uv >= 0.9.17 and python3.12 available
 #
 set -euo pipefail
 
@@ -127,12 +127,12 @@ ensure_native_wheel_runtime() {
 
 # Ensure dependencies are installed
 echo -e "${BLUE}▶ Checking Python dependencies...${NC}"
-if [ ! -d ".venv" ]; then
-    echo "No .venv found. Installing dependencies..."
-    uv sync --frozen --extra full --extra diarization --extra dev
-else
-    echo "✓ .venv exists"
-fi
+# Verify the lock before installing. Keep unrelated extras in a contributor's
+# existing environment, while checking that the dev profile is up to date.
+uv lock --check
+uv run --no-project --python 3.12 python scripts/check_uv_lock.py
+uv sync --frozen --inexact --extra dev
+uv sync --locked --check --inexact --extra dev
 echo ""
 
 if ! ensure_native_wheel_runtime; then

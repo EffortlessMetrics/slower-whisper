@@ -167,7 +167,7 @@ echo "experimental-features = nix-command flakes" >> ~/.config/nix/nix.conf
 nix develop
 
 # 5. Install Python dependencies
-uv sync --extra full --extra diarization --extra dev
+uv sync --locked --extra dev
 
 # 6. Run local CI checks
 nix-clean flake check        # use nix-clean wrapper inside devshell
@@ -232,7 +232,7 @@ bash scripts/setup-env.sh
 4. **Install Python dependencies**:
 
    ```bash
-   uv sync --extra full --extra diarization --extra dev
+   uv sync --locked --extra dev
    ```
 
 5. **Verify setup**:
@@ -269,12 +269,11 @@ Before you begin, ensure you have:
    - macOS: `brew install ffmpeg`
    - Windows: `choco install ffmpeg`
 3. **Git** - For version control
-4. **uv** - Fast Python package manager (installed in next step)
+4. **uv 0.9.17 or later** for relative release cutoffs
 
 ### Installing uv
 
-uv is a fast, modern Python package manager that handles virtual environments
-and dependencies. It's **much faster** than pip and makes development smoother.
+The [Nix shell](docs/DEV_ENV_NIX.md) already supplies a compatible uv. For a standalone setup, choose one of the installation methods below and check `uv --version` before syncing.
 
 #### Linux/macOS
 
@@ -292,7 +291,7 @@ powershell -ExecutionPolicy ByPass -c `
 #### Alternative (using pip)
 
 ```bash
-pip install uv
+python -m pip install 'uv>=0.9.17'
 ```
 
 Verify installation:
@@ -303,14 +302,13 @@ uv --version
 
 ### Setting Up Your Development Environment
 
-The project uses `pyproject.toml` with dependency groups. Use `uv sync` to
-install everything:
+Use the committed lock for day-to-day development. The `dev` extra includes the test and audio dependencies.
 
 #### Full development setup (recommended for contributors)
 
 ```bash
 # Install ALL dependencies including dev tools, testing, linting, etc.
-uv sync --extra dev
+uv sync --locked --extra dev
 
 # This installs:
 # - Base transcription dependencies (faster-whisper)
@@ -1177,7 +1175,7 @@ uv sync --extra emotion
 uv sync --extra full
 
 # Development (full + dev tools)
-uv sync --extra dev
+uv sync --locked --extra dev
 
 # Install additional extras after initial sync
 uv pip install -e ".[emotion]"
@@ -1240,37 +1238,24 @@ uv run pytest tests/test_prosody.py --pdb
 
 ### Common Development Tasks
 
-**Update dependencies:**
+**Update dependencies**
+
+Keep routine installs on the reviewed versions with `uv sync --locked --extra dev`. For an intentional update, follow the [lock and release age guide](docs/DEV_ENV_NIX.md#update-the-python-lock). Use the pinned resolver to update just the selected package, then generate the pip exports from the resulting lock.
 
 ```bash
-# Update all dependencies to latest compatible versions
-uv sync --upgrade
-
-# Update specific package
-uv pip install --upgrade numpy
-
-# Re-sync after changing pyproject.toml
-uv sync
-```
-
-**Regenerate requirements files:**
-
-> ⚠️ **Important:** The `requirements*.txt` files are generated from `uv.lock`.
-> Don't edit them by hand.
-
-```bash
-# Regenerate all requirements files after modifying dependencies
+nix run .#uv -- lock --upgrade-package PACKAGE
 ./scripts/regenerate-requirements.sh
+./scripts/regenerate-requirements.sh --check
 ```
 
-This ensures pip-based installs (Docker, CI fallbacks) stay in sync with uv.
+Replace `PACKAGE` with the normalized distribution name. Inside the Nix shell use `nix-clean` in place of `nix`. The last command checks the project, locked upload times and pip exports without writing files. Commit the generated changes with the dependency update.
 
 **Clean up environment:**
 
 ```bash
 # Remove virtual environment and reinstall
 rm -rf .venv
-uv sync --extra dev
+uv sync --locked --extra dev
 
 # Clear pytest cache
 rm -rf .pytest_cache __pycache__
@@ -1928,7 +1913,7 @@ uv run pytest --pdb              # Debug on failure
 uv run pytest -s                 # Show print statements
 
 # Maintenance
-uv sync --upgrade                # Update dependencies
+uv sync --locked --extra dev      # Install the committed development graph
 uv run pre-commit run --all-files # Run all validation hooks manually
 rm -rf .venv && uv sync --extra dev # Clean reinstall
 ```

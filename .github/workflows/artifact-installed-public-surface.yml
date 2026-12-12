@@ -52,6 +52,7 @@ jobs:
           git cat-file -e HEAD:uv.lock
           uv python install 3.12
           uv lock --check
+          uv run --no-project --python 3.12 python scripts/check_uv_lock.py
       - name: Build once and record package inventory and identity
         id: record
         env:

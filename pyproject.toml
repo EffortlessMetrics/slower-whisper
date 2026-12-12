@@ -211,6 +211,11 @@ Security = "https://github.com/EffortlessMetrics/slower-whisper/security/policy"
 Support = "https://github.com/EffortlessMetrics/slower-whisper/blob/main/.github/SUPPORT.md"
 Funding = "https://github.com/sponsors/EffortlessMetrics"
 
+# Relative cutoffs require uv 0.9.17 or later. See docs/DEV_ENV_NIX.md.
+[tool.uv]
+required-version = ">=0.9.17"
+exclude-newer = "14 days"
+
 [tool.setuptools.packages.find]
 include = ["transcription*", "slower_whisper*"]
 exclude = [

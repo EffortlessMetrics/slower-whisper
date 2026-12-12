@@ -26,10 +26,10 @@ if command -v nix &> /dev/null; then
     echo -e "     ${BLUE}nix develop${NC}"
     echo ""
     echo "  2. Install Python dependencies:"
-    echo -e "     ${BLUE}uv sync --extra full --extra diarization --extra dev${NC}"
+    echo -e "     ${BLUE}uv sync --locked --extra dev${NC}"
     echo ""
-    echo "  3. Run local CI checks (same as GitHub Actions):"
-    echo -e "     ${BLUE}nix flake check${NC}"
+    echo "  3. Run local CI checks:"
+    echo -e "     ${BLUE}nix-clean flake check${NC}\n     ${BLUE}./scripts/ci-local.sh fast${NC}"
     echo ""
     echo -e "${BOLD}Optional: Enable direnv for automatic shell activation${NC}"
     echo "  If you have direnv installed:"
@@ -90,7 +90,7 @@ else
         fi
 
         if [[ " ${missing_deps[*]} " =~ " uv " ]]; then
-            echo -e "${BOLD}uv (Python package manager):${NC}"
+            echo -e "${BOLD}uv 0.9.17 or later:${NC}"
             echo "  - Linux/macOS: curl -LsSf https://astral.sh/uv/install.sh | sh"
             echo "  - Windows: powershell -c \"irm https://astral.sh/uv/install.ps1 | iex\""
             echo ""
@@ -102,17 +102,17 @@ else
 
     echo -e "${GREEN}✅ System dependencies detected:${NC}"
     echo "  - ffmpeg: $(ffmpeg -version | head -1 | cut -d' ' -f3)"
-    echo "  - uv: $(uv --version)"
+    echo "  - $(uv --version) (requires 0.9.17 or later)"
     echo ""
     echo "Next steps:"
     echo "  1. Install Python dependencies:"
-    echo -e "     ${BLUE}uv sync --extra full --extra diarization --extra dev${NC}"
+    echo -e "     ${BLUE}uv sync --locked --extra dev${NC}"
     echo ""
     echo "  2. Run tests:"
     echo -e "     ${BLUE}uv run pytest -m 'not slow and not heavy'${NC}"
     echo ""
-    echo -e "${YELLOW}Note:${NC} You won't be able to run local CI checks without Nix."
-    echo "  To run CI checks locally, install Nix and use: nix flake check"
+    echo "  3. Run the local CI gate:"
+    echo -e "     ${BLUE}./scripts/ci-local.sh fast${NC}"
     echo ""
 fi
 

@@ -1,25 +1,33 @@
 #!/usr/bin/env bash
-# Regenerate requirements*.txt from uv.lock
-#
-# These files are derived artifacts - don't edit them by hand.
-# Always run this script after modifying pyproject.toml dependencies.
+# Export the reviewed lock without resolving unrelated updates.
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
 
-echo "Locking dependencies..."
-uv lock
+mode="${1:-}"
+if [[ $# -gt 1 || ( -n "$mode" && "$mode" != "--check" ) ]]; then
+    echo "Usage: $0 [--check]" >&2
+    exit 2
+fi
 
-echo "Exporting requirements-base.txt (no extras)..."
-uv export --frozen --no-dev -o requirements-base.txt
+uv lock --check
+uv run --no-project --python 3.12 python scripts/check_uv_lock.py
 
-echo "Exporting requirements-enrich.txt (basic enrichment)..."
-uv export --frozen --no-dev --extra enrich-basic -o requirements-enrich.txt
+export_requirements() {
+    local target="$1"
+    shift
+    if [[ "$mode" == "--check" ]]; then
+        # Skip the two generated comment lines. Check pins, markers and hashes.
+        if ! uv export --frozen --no-header "$@" | cmp -s - <(sed '1,2{/^#/d;}' "$target"); then
+            echo "Stale $target. Run ./scripts/regenerate-requirements.sh" >&2
+            exit 1
+        fi
+    else
+        uv export --frozen "$@" -o "$target" >/dev/null
+    fi
+    echo "Verified $target"
+}
 
-echo "Exporting requirements.txt (full extras)..."
-uv export --frozen --no-dev --extra full -o requirements.txt
-
-echo "Exporting requirements-dev.txt (dev extras, includes full)..."
-uv export --frozen --extra dev -o requirements-dev.txt
-
-echo "Done. Requirements files regenerated from uv.lock."
+export_requirements requirements-base.txt --no-dev
+export_requirements requirements-enrich.txt --no-dev --extra enrich-basic
+export_requirements requirements.txt --no-dev --extra full
+export_requirements requirements-dev.txt --extra dev
