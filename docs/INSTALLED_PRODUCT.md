@@ -42,18 +42,23 @@ nodes = SlowerWhisperReader(source).load_data()
 
 ## Reproduce the checks
 
-Use a clean, disposable checkout for the commands below. For large model profiles, put `TMPDIR` on the same filesystem as `UV_CACHE_DIR` and use `UV_LINK_MODE=hardlink` so that isolated environments can share cached package files. Allocate space for CPU and CUDA dependencies even on CPU-only hosts. The identity writer updates the checkout's package-local build metadata. The model checks need several gigabytes of disk and the CPU smoke needs the tiny weights cached or downloadable.
+Run these commands in a clean checkout using Python 3.12 or 3.13 and uv. The builder reads the committed revision into a temporary directory, so commit any changes under test first. Allocate space for CPU and CUDA dependencies even on CPU-only hosts. Set `TMPDIR` to a directory on the same filesystem as `UV_CACHE_DIR` and use `UV_LINK_MODE=hardlink` to share cached files. The CPU smoke needs cached or downloadable tiny weights.
 
 ```bash
+set -eu
 uv lock --check
+work=$(mktemp -d)
 commit=$(git rev-parse HEAD)
-python scripts/write_build_info.py --source-commit "$commit" --build-id local
-uv build --python 3.12
-digest=$(python scripts/qualify_artifacts.py --record local --commit "$commit")
+python scripts/build_distributions.py --dist "$work/dist" --commit "$commit" \
+  --ref "$(git symbolic-ref -q HEAD || git rev-parse HEAD)" --run-id 1 --attempt 1 \
+  --channel qualification --output "$work/build.out"
+digest=$(sed -n 's/^manifest-sha256=//p' "$work/build.out")
 for version in 3.12 3.13; do
-  python scripts/check_installed_surface.py --commit "$commit" --sha256 "$digest" \
-    --python "$version" --real
+  python scripts/check_installed_surface.py --dist "$work/dist" --commit "$commit" \
+    --sha256 "$digest" --python "$version" --real --results "$work/$version"
 done
 ```
 
-For one group, add `--group compat`, `--group service` or `--group models`. Omit `--real` to skip the downloaded tiny CPU model. The full workflow retains the two distributions, `input-receipt.json`, lock-derived constraints, per-group results and JUnit reports. The build job passes the manifest digest independently. A changed artifact, commit, identity, extra list, resource or manifest must fail acceptance.
+To run a subset, pass `--group compat`, `--group service` or `--group models`. The `published` group repeats the base and API profiles and their parity tests for distributions downloaded from an index. Omit `--real` to skip the downloaded tiny CPU model.
+
+The workflow retains the two distributions, `input-receipt.json`, lock-derived constraints, per-group results and JUnit reports. The build job passes the manifest digest independently. A changed artifact, commit, identity, extra list, resource or manifest must fail acceptance. See the [release playbook](releases/RELEASE.md) for how that same pair reaches the public indexes and deployment images.

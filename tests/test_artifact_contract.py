@@ -19,14 +19,16 @@ COMMIT = "abcde123456789" * 2
 BUILD = "qualification-123-2"
 
 
-def _build(directory: Path, *, change_wheel=None, change_sdist=None) -> None:
+def _build(
+    directory: Path, *, change_wheel=None, change_sdist=None, build_id=BUILD, version=None
+) -> None:
     project = qualification.PROJECT
-    metadata = f"Name: {project['name']}\nVersion: {project['version']}\n"
+    metadata = f"Name: {project['name']}\nVersion: {version or project['version']}\n"
     metadata += "".join(f"Provides-Extra: {extra}\n" for extra in project["optional-dependencies"])
     metadata += "\nFixture package description.\n"
     files = dict.fromkeys(qualification.REQUIRED, b"")
     files["transcription/_build_info.py"] = render_build_info(
-        source_commit=COMMIT, build_id=BUILD
+        source_commit=COMMIT, build_id=build_id
     ).encode()
     with zipfile.ZipFile(directory / "example.whl", mode="w") as wheel:
         wheel.writestr("example.dist-info/METADATA", metadata)

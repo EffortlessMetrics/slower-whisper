@@ -7,7 +7,15 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      channel:
+        description: Resolve qualification, candidate or release metadata before building
+        type: string
+        required: true
     outputs:
+      package-version:
+        description: Version present in both accepted distributions
+        value: ${{ jobs.build.outputs.package-version }}
       artifact-name:
         description: Exact wheel, sdist and manifest tested by this run
         value: ${{ jobs.build.outputs.artifact-name }}
@@ -28,6 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      package-version: ${{ steps.record.outputs.package-version }}
       artifact-name: ${{ steps.record.outputs.artifact-name }}
       manifest-sha256: ${{ steps.record.outputs.manifest-sha256 }}
     steps:
@@ -46,18 +55,12 @@ jobs:
       - name: Build once and record package inventory and identity
         id: record
         env:
-          BUILD_ID: qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          CHANNEL: ${{ inputs.channel || 'qualification' }}
         run: |
-          python scripts/write_build_info.py --source-commit "$GITHUB_SHA" --build-id "$BUILD_ID"
-          git archive HEAD README.md transcription/schemas/README.md | tar -tf - > "$RUNNER_TEMP/inputs"
-          grep -Fx README.md "$RUNNER_TEMP/inputs"
-          grep -Fx transcription/schemas/README.md "$RUNNER_TEMP/inputs"
-          uv build --python 3.12
+          python scripts/build_distributions.py \
+            --commit "$GITHUB_SHA" --channel "$CHANNEL" --ref "$GITHUB_REF" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$GITHUB_OUTPUT"
           uvx --python 3.12 twine@6.2.0 check --strict dist/*.whl dist/*.tar.gz
-          sha=$(python scripts/qualify_artifacts.py --record "$BUILD_ID" --commit "$GITHUB_SHA")
-          echo "manifest-sha256=$sha" >> "$GITHUB_OUTPUT"
-          echo "artifact-name=$BUILD_ID" >> "$GITHUB_OUTPUT"
-          cat dist/input-receipt.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ steps.record.outputs.artifact-name }}

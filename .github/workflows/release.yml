@@ -2,204 +2,250 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Optional label for manual TestPyPI runs (e.g., 2.0.2-rc1)'
+      publish_testpypi:
+        description: Publish the generated prerelease to TestPyPI and verify both public downloads
         required: false
-        type: string
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
+
+# GitHub may replace queued runs, but must not interrupt an active publication.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  test:
-    name: Test before release
+  candidate:
+    name: Build and qualify the candidate
+    uses: ./.github/workflows/artifact-installed-public-surface.yml
+    with:
+      channel: ${{ github.event_name == 'push' && 'release' || 'candidate' }}
+
+  source:
+    name: Source CI and accepted wheel smoke
+    needs: candidate
     uses: ./.github/workflows/ci.yml
-
-  build:
-    name: Build distribution
-    needs: [test]
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install build dependencies
-        run: uv pip install build twine
-
-      - name: Embed trusted release identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            BUILD_ID="release-${GITHUB_REF_NAME#v}"
-          else
-            BUILD_ID="testpypi-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          fi
-          python scripts/write_build_info.py \
-            --source-commit "$GITHUB_SHA" \
-            --build-id "$BUILD_ID"
-          echo "EXPECTED_SOURCE_COMMIT=${GITHUB_SHA:0:12}" >> "$GITHUB_ENV"
-          echo "EXPECTED_BUILD_ID=$BUILD_ID" >> "$GITHUB_ENV"
-
-      - name: Build package
-        run: uv build
-
-      - name: Check both release artifacts and embedded identity outside checkout
-        shell: bash
-        run: |
-          set -euo pipefail
-          ls -lh dist/
-          uv run twine check dist/*
-          WHEEL=$(realpath "$(find dist -maxdepth 1 -name '*.whl' -print -quit)")
-          SDIST=$(realpath "$(find dist -maxdepth 1 -name '*.tar.gz' -print -quit)")
-          test -n "$WHEEL"
-          test -n "$SDIST"
-
-          for artifact in wheel sdist; do
-            if [[ "$artifact" == "wheel" ]]; then
-              TARGET="$WHEEL"
-            else
-              TARGET="$SDIST"
-            fi
-            VENV="$RUNNER_TEMP/release-artifact-$artifact"
-            uv venv "$VENV" --python 3.12
-            uv pip install --python "$VENV/bin/python" "$TARGET"
-            uv pip check --python "$VENV/bin/python"
-            (
-              cd "$RUNNER_TEMP"
-              unset PYTHONPATH
-              "$VENV/bin/python" - <<'PY'
-          import os
-          from pathlib import Path
-
-          import transcription
-          from transcription.build_info import get_package_build_info
-
-          package_path = Path(transcription.__file__).resolve()
-          assert "site-packages" in package_path.parts, package_path
-          info = get_package_build_info()
-          assert info.source_commit == os.environ["EXPECTED_SOURCE_COMMIT"]
-          assert info.build_id == os.environ["EXPECTED_BUILD_ID"]
-          PY
-            )
-          done
-
-      - name: Store distribution packages
-        uses: actions/upload-artifact@v6
-        with:
-          name: python-package-distributions
-          path: dist/
-
-  publish-to-pypi:
-    name: Publish to PyPI
-    needs: [build]
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    environment:
-      name: pypi
-      url: https://pypi.org/p/slower-whisper
-    permissions:
-      id-token: write
-
-    steps:
-      - name: Download distributions
-        uses: actions/download-artifact@v7
-        with:
-          name: python-package-distributions
-          path: dist/
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+    with:
+      artifact-name: ${{ needs.candidate.outputs.artifact-name }}
+      manifest-sha256: ${{ needs.candidate.outputs.manifest-sha256 }}
 
   publish-to-testpypi:
-    name: Publish to TestPyPI
-    needs: [build]
+    name: Rehearse accepted files on TestPyPI
+    if: github.event_name == 'push' || inputs.publish_testpypi
+    needs: [candidate, source]
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 15
     environment:
       name: testpypi
-      url: https://test.pypi.org/p/slower-whisper
-
+      url: https://test.pypi.org/project/slower-whisper/${{ needs.candidate.outputs.package-version }}/
     permissions:
+      contents: read
       id-token: write
-
-    steps:
-      - name: Download distributions
-        uses: actions/download-artifact@v7
-        with:
-          name: python-package-distributions
-          path: dist/
-
-      - name: Publish to TestPyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          repository-url: https://test.pypi.org/legacy/
-
-  github-release:
-    name: Create GitHub Release
-    needs: [publish-to-pypi]
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
-
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
-
-      - name: Download distributions
-        uses: actions/download-artifact@v7
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: python-package-distributions
-          path: dist/
-
-      - name: Get version from tag
-        id: get_version
+          name: ${{ needs.candidate.outputs.artifact-name }}
+          path: dist
+      - name: Check external version occupancy and stage only verified distributions
+        id: stage
+        env:
+          MANIFEST_SHA256: ${{ needs.candidate.outputs.manifest-sha256 }}
+          PACKAGE_VERSION: ${{ needs.candidate.outputs.package-version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Generate changelog
-        id: changelog
-        run: |
-          LAST_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          if [ -z "$LAST_TAG" ]; then
-            COMMITS=$(git log --pretty=format:"- %s (%h)" --no-merges)
-          else
-            COMMITS=$(git log ${LAST_TAG}..HEAD --pretty=format:"- %s (%h)" --no-merges)
-          fi
-
-          cat > CHANGELOG.md << EOF
-          ## What's Changed
-
-          ${COMMITS}
-
-          **Full Changelog**: https://github.com/${{ github.repository }}/compare/${LAST_TAG}...v${{ steps.get_version.outputs.version }}
-          EOF
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+          python scripts/publication.py stage --index testpypi --commit "$GITHUB_SHA" \
+            --version "$PACKAGE_VERSION" --sha256 "$MANIFEST_SHA256" --output publish \
+            --github-output "$GITHUB_OUTPUT"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        if: steps.stage.outputs.upload == 'true'
         with:
-          tag_name: v${{ steps.get_version.outputs.version }}
-          name: Release v${{ steps.get_version.outputs.version }}
-          body_path: CHANGELOG.md
-          files: dist/*
-          draft: false
-          prerelease: false
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: publish/
+
+  release-rehearsal:
+    needs: [candidate, publish-to-testpypi]
+    uses: ./.github/workflows/verify-publication.yml
+    with:
+      index: testpypi
+      artifact-name: ${{ needs.candidate.outputs.artifact-name }}
+      manifest-sha256: ${{ needs.candidate.outputs.manifest-sha256 }}
+      package-version: ${{ needs.candidate.outputs.package-version }}
+
+  publish-to-pypi:
+    name: Publish rehearsed distributions to PyPI
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [candidate, release-rehearsal]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/slower-whisper/${{ needs.candidate.outputs.package-version }}/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.candidate.outputs.artifact-name }}
+          path: dist
+      - name: Recheck exact version and bytes at the final publication boundary
+        id: stage
+        env:
+          MANIFEST_SHA256: ${{ needs.candidate.outputs.manifest-sha256 }}
+          PACKAGE_VERSION: ${{ needs.candidate.outputs.package-version }}
+        run: |
+          test "$GITHUB_REF" = "refs/tags/v$PACKAGE_VERSION"
+          python scripts/publication.py stage --index pypi --commit "$GITHUB_SHA" \
+            --version "$PACKAGE_VERSION" --sha256 "$MANIFEST_SHA256" --output publish \
+            --github-output "$GITHUB_OUTPUT"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        if: steps.stage.outputs.upload == 'true'
+        with:
+          packages-dir: publish/
+
+  verify-pypi:
+    needs: [candidate, publish-to-pypi]
+    uses: ./.github/workflows/verify-publication.yml
+    with:
+      index: pypi
+      artifact-name: ${{ needs.candidate.outputs.artifact-name }}
+      manifest-sha256: ${{ needs.candidate.outputs.manifest-sha256 }}
+      package-version: ${{ needs.candidate.outputs.package-version }}
+
+  publish-images:
+    name: Publish verified image (${{ matrix.variant }})
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [candidate, verify-pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu-base, cpu, api, api-full, gpu-base, gpu]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Make space for the CUDA archive on the hosted runner
+        if: startsWith(matrix.variant, 'gpu')
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.candidate.outputs.artifact-name }}
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: image-${{ matrix.variant }}-${{ needs.candidate.outputs.artifact-name }}
+          path: images
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: layers-${{ matrix.variant }}-${{ needs.candidate.outputs.artifact-name }}
+          path: layers
+      - name: Restore the exact tested image
+        env:
+          VARIANT: ${{ matrix.variant }}
+          MANIFEST_SHA256: ${{ needs.candidate.outputs.manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          id=$(python scripts/release_images.py --image "$VARIANT" --commit "$GITHUB_SHA" \
+            --sha256 "$MANIFEST_SHA256")
+          zstd -dc layers/image.tar.zst | docker image load
+          test "$(docker image inspect --format '{{.Id}}' "$id")" = "$id"
+          echo "IMAGE_ID=$id" >> "$GITHUB_ENV"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Verify registry identity for the accepted image
+        id: registry
+        env:
+          VARIANT: ${{ matrix.variant }}
+          VERSION: ${{ needs.candidate.outputs.package-version }}
+        run: |
+          set -euo pipefail
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for tag in "$VERSION" "${VERSION%.*}" "${VERSION%%.*}" "sha-${GITHUB_SHA:0:7}"; do
+            image="$repository:$tag-$VARIANT"
+            docker tag "$IMAGE_ID" "$image"
+            docker push "$image"
+          done
+          digest=$(docker image inspect --format '{{json .RepoDigests}}' "$IMAGE_ID" |
+            jq -er --arg prefix "$repository@" \
+              'map(select(startswith($prefix))) | unique | if length==1 then .[0]|split("@")[1] else error("Registry digest mismatch") end')
+          docker buildx imagetools inspect "$repository@$digest" --raw > registry-manifest.json
+          test "$(jq -er '.config.digest' registry-manifest.json)" = "$IMAGE_ID"
+          mkdir -p published
+          jq --arg repo "$repository" --arg digest "$digest" \
+            '. + {repository: $repo, registry_digest: $digest}' \
+            "images/$VARIANT.json" > "published/$VARIANT.json"
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-name: ${{ steps.registry.outputs.repository }}
+          subject-digest: ${{ steps.registry.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: registry-${{ matrix.variant }}-${{ needs.candidate.outputs.artifact-name }}
+          path: published/*.json
+          if-no-files-found: error
+
+  github-release:
+    name: Verify the GitHub Release assets against the accepted checksums
+    needs: [candidate, publish-images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.candidate.outputs.artifact-name }}
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: registry-*-${{ needs.candidate.outputs.artifact-name }}
+          path: images
+          merge-multiple: true
+      - name: Attach and download the wheel, sdist, manifest and image receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_SHA256: ${{ needs.candidate.outputs.manifest-sha256 }}
+        run: |
+          set -euo pipefail
+          python scripts/release_images.py --commit "$GITHUB_SHA" --sha256 "$MANIFEST_SHA256" \
+            --assemble "ghcr.io/${GITHUB_REPOSITORY,,}"
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              dist/*.whl dist/*.tar.gz dist/input-receipt.json dist/images.json dist/SHA256SUMS
+          fi
+          gh release download "$GITHUB_REF_NAME" --dir downloaded
+          cmp dist/SHA256SUMS downloaded/SHA256SUMS
+          (cd downloaded && sha256sum --check --strict SHA256SUMS)
+          python scripts/qualify_artifacts.py --dist downloaded --verify "$MANIFEST_SHA256" --commit "$GITHUB_SHA"
+          gh release view "$GITHUB_REF_NAME" --json url,tagName,assets > verified-release.json
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verified-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified-release.json
+          if-no-files-found: error

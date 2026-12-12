@@ -3,7 +3,9 @@
 **Last Updated:** 2026-01-26
 **Gate:** `./scripts/ci-local.sh` — all PRs require pasted receipts
 
-This is the single source of truth for v2.0 release progress. Each milestone has:
+> Historical snapshot from January 2026. Use [the active release issue](https://github.com/EffortlessMetrics/slower-whisper/issues/620), [current installation checks](INSTALLED_PRODUCT.md) and [release playbook](releases/RELEASE.md) for current decisions.
+
+This board recorded the following for each milestone.
 - **Exit criteria** — what "done" means
 - **Validation** — exact commands to prove it
 - **Remaining work** — what's left (if any)

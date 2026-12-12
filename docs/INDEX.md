@@ -103,7 +103,7 @@ Versioned checklists and older plans record historical work. Use the [current in
 
 | Document | Description |
 |----------|-------------|
-| [releases/RELEASE.md](releases/RELEASE.md) | Release playbook and checklist pointers |
+| [releases/RELEASE.md](releases/RELEASE.md) | Current RC rehearsal, artifact verification, publication and recovery |
 | [releases/RELEASE_CHECKLIST_v2.0.0.md](releases/RELEASE_CHECKLIST_v2.0.0.md) | v2.0.0 release checklist (reference) |
 | [releases/v2.0.1.md](releases/v2.0.1.md) | Historical v2.0.1 notes |
 | [releases/RELEASE_CHECKLIST.md](releases/RELEASE_CHECKLIST.md) | v1.1.0 release checklist (reference) |
@@ -310,7 +310,7 @@ Versioned checklists and older plans record historical work. Use the [current in
 
 | Document | Description |
 |----------|-------------|
-| [RELEASE_READINESS.md](RELEASE_READINESS.md) | **v2.0 release readiness board** — milestones, exit criteria, validation commands |
+| [RELEASE_READINESS.md](RELEASE_READINESS.md) | Historical January 2026 readiness board |
 | [CURRENT_STATUS.md](CURRENT_STATUS.md) | Current development status |
 | [EVAL_STATUS.md](EVAL_STATUS.md) | Evaluation status |
 | [EVALUATION_LOG.md](EVALUATION_LOG.md) | Evaluation log entries |

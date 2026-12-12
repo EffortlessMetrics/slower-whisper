@@ -85,49 +85,11 @@ gh workflow run ci.yml
 gh run list --workflow=ci.yml
 ```
 
-### 🚀 `release.yml` - Release to PyPI
+### 🚀 `release.yml` – Qualify and publish a release
 
-Triggered on version tags (e.g., `v2.0.0`) or manual dispatch.
+A manual run defaults to a dry rehearsal. It derives a unique RC version from the run and attempt, builds one wheel and sdist, and runs installed, container and source checks. Only an explicit `publish_testpypi=true` permits publication of the RC to TestPyPI. Neither a manual run nor a push to `main` publishes to PyPI or GHCR.
 
-**Jobs:**
-
-1. **Test** - Runs full CI suite before building
-2. **Build** - Creates source and wheel distributions
-3. **Publish to PyPI** - Uploads to PyPI using trusted publishing
-4. **Publish to TestPyPI** - For testing (manual dispatch only)
-5. **GitHub Release** - Creates GitHub release with changelog
-
-**Creating a Release:**
-
-```bash
-# 1. Update version in pyproject.toml
-# 2. Commit changes
-git add pyproject.toml
-git commit -m "Bump version to 2.0.1"
-
-# 3. Create and push tag
-git tag v2.0.1
-git push origin main --tags
-
-# 4. Workflow automatically runs and publishes
-```
-
-**Manual Release (TestPyPI):**
-
-```bash
-gh workflow run release.yml -f version=2.0.1-rc1
-```
-
-**PyPI Trusted Publishing Setup:**
-
-1. Go to PyPI project settings: https://pypi.org/manage/project/slower-whisper/settings/
-2. Navigate to "Publishing" section
-3. Add a new publisher:
-   - PyPI Project Name: `slower-whisper`
-   - Owner: `EffortlessMetrics`
-   - Repository name: `slower-whisper`
-   - Workflow name: `release.yml`
-   - Environment name: `pypi`
+A matching final tag `vX.Y.Z` starts the final path. The tag must agree with the committed project version. The workflow verifies the same files on TestPyPI and PyPI, pushes the accepted image archives and verifies GitHub Release assets. See the [release playbook](../../docs/releases/RELEASE.md) for approvals, checks and recovery.
 
 ### 🤖 `dependabot.yml` - Automated Dependency Updates
 
@@ -227,8 +189,8 @@ Current `main` requirements:
 - `CODECOV_TOKEN` (optional) - For coverage reporting to Codecov
 
 ### For Release (`release.yml`)
-- None! Uses PyPI Trusted Publishing (OIDC)
-- Must configure trusted publisher on PyPI
+- Register trusted publishers for the `testpypi` and `pypi` environments on their respective indexes.
+- The tag path also requires package write and attestation permissions for GHCR.
 
 ### 🤖 `verify.yml` - Verification CLI (quick + full)
 
@@ -266,9 +228,9 @@ Runs `scripts/verify_all.py` inside the Nix dev shell.
 
 ### Release workflow not triggering?
 
-- Verify tag format: `v*.*.*` (e.g., `v2.0.0`)
-- Check branch protection rules aren't blocking
-- Ensure PyPI trusted publishing is configured
+- Check the exact `vX.Y.Z` tag, committed version and event type.
+- Check the relevant environment approvals and trusted publisher configuration.
+- Review the first failed qualification or publication job before rerunning.
 
 ## Monitoring
 

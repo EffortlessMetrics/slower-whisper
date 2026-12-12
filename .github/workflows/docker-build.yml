@@ -49,9 +49,28 @@ jobs:
             --sha256 "$WHEEL_MANIFEST" --commit "$GITHUB_SHA" --image "$VARIANT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: image-${{ matrix.variant }}-${{ github.run_attempt }}
+          name: image-${{ matrix.variant }}-${{ inputs.artifact-name }}
           path: qualification/images/*.json
           if-no-files-found: error
+
+      # Transfer publishable images only on final tags. Push jobs load these files
+      # after the source, installed, image and TestPyPI gates have all succeeded.
+      - name: Save the tested image by content ID
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          id=$(jq -er '.image_id' "qualification/images/$VARIANT.json")
+          docker image save "$id" | zstd -T2 -3 -o "$RUNNER_TEMP/image.tar.zst"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: layers-${{ matrix.variant }}-${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/image.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
 
   manifests:
     name: Compose and Kubernetes

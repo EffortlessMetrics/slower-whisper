@@ -6,8 +6,7 @@ This checklist assumes:
 - CI is wired through `flake.nix` + `.github/workflows/ci-nix.yml`.
 - Evaluation harnesses for ASR/diarization are in place.
 
-Goal: if you complete this checklist, you can cut a tag and publish without
-surprises.
+Use this checklist for local evaluation alongside the current [release playbook](releases/RELEASE.md).
 
 ---
 
@@ -218,98 +217,13 @@ nix run .#dogfood -- --sample LS_TEST001 --skip-llm
 
 ---
 
-## 4. Version Bump & Tagging
+## 4. Packaging and publication
 
-### 4.1 Bump version
+- [ ] Choose an available version on both indexes. Review `project.version` and `uv.lock` together. Runtime versions come from installed metadata.
+- [ ] Review [clean installation evidence](INSTALLED_PRODUCT.md) and container results for the intended source commit.
+- [ ] Follow the [release playbook](releases/RELEASE.md) for the RC, tag approval and automated publication. Keep the accepted package hashes and image digests with the release evidence.
 
-- [ ] Update version in `pyproject.toml`:
+## 5. Post-release notes
 
-```toml
-[project]
-version = "x.y.z"
-```
-
-- [ ] Update version in package:
-
-```python
-# transcription/__init__.py
-__version__ = "x.y.z"
-```
-
-### 4.2 Final CI run
-
-- [ ] Push your branch and confirm **all CI jobs**, including `ci-nix.yml`, are
-  green on GitHub.
-
----
-
-## 5. Release Artifacts
-
-### 5.1 Git tag
-
-- [ ] Create a signed (or annotated) tag:
-
-```bash
-git commit -am "release: vX.Y.Z"
-git tag -a vX.Y.Z -m "slower-whisper vX.Y.Z"
-git push origin main
-git push origin vX.Y.Z
-```
-
-### 5.2 GitHub Release
-
-- [ ] Create a GitHub Release for tag `vX.Y.Z`:
-
-  - [ ] Title: `vX.Y.Z – <short one-liner>`
-  - [ ] Body:
-
-    - Highlights
-    - Links to evaluation metrics (LibriSpeech/AMI)
-    - Notes about any experimental features (e.g. diarization status)
-
-### 5.3 PyPI (if publishing)
-
-*(Only if you're ready for PyPI; optional for private pre-release)*
-
-- [ ] Build:
-
-```bash
-uv build
-```
-
-- [ ] Check:
-
-```bash
-uv run twine check dist/*
-```
-
-- [ ] Upload:
-
-```bash
-uv run twine upload dist/*
-```
-
----
-
-## 6. Post-Release Notes
-
-- [ ] Capture a one-pager of **what this release proves**:
-
-  - E.g. "v1.1.0: Speaker diarization experimental, WER ≈ 0.11 on Libri dev-clean,
-    AMI smoke tests passing on fixtures LS_TEST001/…".
-
-- [ ] Copy key metrics into:
-
-  - `RELEASE_NOTES.md` or GitHub Release body
-  - Any talk/blog post prep you're doing
-
----
-
-If you follow this checklist end-to-end, you've:
-
-- Verified code quality via Nix-native CI.
-- Re-confirmed ASR and diarization behavior against real data.
-- Ensured schema and docs are consistent.
-- Cut a tag with a clear story and known metrics.
-
-That's "b" done in a way that Future-You (and any contributor) can execute reliably.
+- [ ] Record which data, models, hardware and metrics support the release claims.
+- [ ] Link the evaluation reports and verified checksums from the release notes.
