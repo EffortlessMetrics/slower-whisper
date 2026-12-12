@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -290,6 +291,26 @@ class TestSmokeDatasets:
 
         if missing:
             pytest.fail("Missing audio files:\n" + "\n".join(missing))
+
+    def test_committed_wav_format_and_duration(
+        self, committed_smoke_manifests: list[tuple[Path, dict]]
+    ) -> None:
+        """Check the actual time base of each clip, including the narrowband call."""
+        for path, manifest in committed_smoke_manifests:
+            defaults = manifest["audio_format"]
+            duration = 0.0
+            for sample in manifest["samples"]:
+                audio = path.parent / sample["audio"]
+                with wave.open(str(audio), "rb") as source:
+                    assert source.getframerate() == sample.get(
+                        "sample_rate", defaults["sample_rate"]
+                    )
+                    assert source.getnchannels() == defaults["channels"]
+                    assert source.getsampwidth() * 8 == defaults["bit_depth"]
+                    seconds = source.getnframes() / source.getframerate()
+                    assert seconds == pytest.approx(sample["duration_s"], abs=0.0005)
+                    duration += seconds
+            assert duration == pytest.approx(manifest["meta"]["total_duration_s"], abs=0.0005)
 
     def test_committed_smoke_audio_hashes_match(
         self, committed_smoke_manifests: list[tuple[Path, dict]]

@@ -225,6 +225,12 @@
             "pattern": "^[a-f0-9]{64}$",
             "description": "SHA256 hash of audio file (alternate field name)"
           },
+          "sample_rate": {
+            "type": "integer",
+            "minimum": 8000,
+            "maximum": 96000,
+            "description": "Original sample rate in Hz when different from audio_format.sample_rate"
+          },
           "duration_s": {
             "type": "number",
             "minimum": 0,
