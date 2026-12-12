@@ -4,6 +4,37 @@
 
 ---
 
+## Preparing a copy for review
+
+Start with a fresh folder and keep the original transcript private.
+
+```bash
+slower-whisper privacy export whisper_json/call.json --mode redacted -o review/call.json
+slower-whisper validate review/call.json
+```
+
+- **Redacted** masks detected values in segment text and assigns local speaker
+  labels in order of appearance. **Hashed** uses salted pseudonyms instead.
+  Neither mode guarantees anonymity. Detection runs on each segment separately.
+  Names, context and values split between segments can still identify people.
+- The copy retains segment timing, the language code, speaker confidence,
+  simple tones and legacy numeric pitch, energy and rate measurements. It uses
+  a generic recording name and omits source metadata, generation receipts,
+  word tokens, turns, chunks, derived annotations and other audio details.
+  Keep the original for transcription, provenance or further analysis.
+- The adjacent `.redaction_report.json` contains counts, text hashes and match
+  locations. Treat it as private. `--no-report` skips writing a report and
+  leaves existing files alone. The transcript and report are each replaced
+  atomically. They are separate files, so check both after an interrupted run.
+- **Raw** and **minimal** keep the original text. `privacy detect` and the
+  low-level `RedactedText` result can also expose original values. Choose an
+  output name that does not identify a person and review the entire file
+  before sharing it.
+
+Older reports can include original values and older redacted files can retain
+source text in other fields. Regenerate from the original into a new folder
+before sharing. Upgrading does not change earlier exports.
+
 ## Local-First Defaults
 
 By default, all processing runs entirely on your hardware:

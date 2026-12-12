@@ -175,6 +175,7 @@ def exercise(
                 "test_topic_statistics.py",
                 "test_compat_contract.py",
                 "test_api.py",
+                "test_redacted_files.py",
                 "test_asr_engine.py",
                 "test_asr_vad_negotiation.py",
                 "test_streaming_pcm.py",
