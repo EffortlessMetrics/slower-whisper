@@ -131,10 +131,10 @@ def synthetic_emotion_models(monkeypatch, tmp_path):
         @classmethod
         def from_pretrained(cls, name, **kwargs):
             calls.append(("model", name))
-            return cls(name)
+            return cls(kwargs["dimensional"])
 
-        def __init__(self, name):
-            self.dimensional = name == emotion.EmotionRecognizer.DIMENSIONAL_MODEL
+        def __init__(self, dimensional):
+            self.dimensional = dimensional
             self.config = SimpleNamespace(id2label={0: "neutral", 1: "happy", 2: "sad"})
 
         def to(self, device):
@@ -158,7 +158,7 @@ def synthetic_emotion_models(monkeypatch, tmp_path):
     monkeypatch.setattr(emotion, "EMOTION_AVAILABLE", True)
     monkeypatch.setattr(emotion, "torch", fake_torch)
     monkeypatch.setattr(emotion, "Wav2Vec2FeatureExtractor", FeatureExtractor)
-    monkeypatch.setattr(emotion, "AutoModelForAudioClassification", AudioClassifier)
+    monkeypatch.setattr(emotion, "_load_checkpoint", AudioClassifier.from_pretrained)
     return calls
 
 
@@ -854,3 +854,24 @@ class TestEdgeCases:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_unavailable_emotion_is_reported_as_skipped(monkeypatch, tmp_path, sample_audio):
+    """An unavailable optional model cannot be counted as a measured neutral score."""
+    from transcription.audio_enrichment import _enrich_segment_with_extractor
+    from transcription.models import Segment
+
+    monkeypatch.setattr(emotion, "EMOTION_AVAILABLE", False)
+    extractor = SimpleNamespace(extract_segment=lambda *args, **kwargs: (sample_audio, 16_000))
+    state = _enrich_segment_with_extractor(
+        extractor,
+        tmp_path / "audio.wav",
+        Segment(id=0, start=0, end=1, text="text"),
+        enable_prosody=False,
+        enable_emotion=True,
+        enable_categorical_emotion=True,
+    )
+    assert state["emotion"] is None
+    assert state["extraction_status"]["emotion_dimensional"] == "skipped"
+    assert state["extraction_status"]["emotion_categorical"] == "skipped"
+    assert "slower-whisper[emotion]" in state["extraction_status"]["errors"][0]

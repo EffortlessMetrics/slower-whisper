@@ -578,7 +578,7 @@ uv run pre-commit install
 
 ```bash
 # Quick check (minimum before pushing)
-uv run slower-whisper-verify --quick
+uv run python scripts/verify_all.py --quick
 
 # Or use the CI script
 ./scripts/ci-local.sh fast
@@ -753,11 +753,11 @@ haven't broken the behavioral or deployment contracts:
 ```bash
 # Quick verification (code quality + tests + BDD + API BDD)
 # This is the MINIMUM required before pushing
-uv run slower-whisper-verify --quick
+uv run python scripts/verify_all.py --quick
 
 # Full verification (includes Docker and K8s validation)
 # Recommended before creating a PR
-uv run slower-whisper-verify
+uv run python scripts/verify_all.py
 ```
 
 **What this verifies:**
@@ -998,7 +998,7 @@ Run through this checklist before creating your pull request:
 
 **Required (Hard gates - PR will be rejected without these):**
 
-- [ ] **Verification CLI passes**: `uv run slower-whisper-verify --quick`
+- [ ] **Verification CLI passes**: `uv run python scripts/verify_all.py --quick`
   - This verifies code quality, tests, and behavioral contracts (BDD scenarios)
   - If this fails, **do not create a PR**
 - [ ] Tests added for new features or bug fixes
@@ -1007,7 +1007,7 @@ Run through this checklist before creating your pull request:
 
 **Strongly Recommended:**
 
-- [ ] Full verification passes: `uv run slower-whisper-verify`
+- [ ] Full verification passes: `uv run python scripts/verify_all.py`
   - Includes Docker and K8s validation
   - Required for releases, recommended for PRs
 - [ ] Documentation updated (README, docs/, docstrings)
@@ -1118,21 +1118,22 @@ The project uses GitHub Actions for continuous integration:
 
 - Lint check (ruff)
 - Format check (ruff format)
-- Type check (mypy, continue-on-error)
+- Type check (mypy)
 - Unit tests on multiple Python versions
 - Integration tests
+- Strict collection of heavy tests with the locked emotion and dev extras
 
 **On main branch:**
 
 - All of the above
-- Heavy tests (emotion models, optional)
+- Heavy model execution (also on manual CI runs)
 - Code coverage reporting
 
 **Expected behavior:**
 
 - All required checks must pass before merge
-- Type check failures are warnings only
-- Heavy tests are optional (run on main branch only)
+- Type errors and heavy collection errors fail `ci-success` on PRs
+- Heavy model test failures fail `ci-success` on main and manual runs
 
 ---
 
@@ -1914,7 +1915,7 @@ uv run ruff check --fix .        # Lint and fix (editor should do this on save)
 uv run mypy transcription tests  # Type check
 
 # Before pushing (REQUIRED)
-uv run slower-whisper-verify --quick  # Quick verification gate
+uv run python scripts/verify_all.py --quick  # Quick verification gate
 ./scripts/ci-local.sh fast            # Alternative quick check
 
 # Running the pipeline

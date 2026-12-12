@@ -66,15 +66,16 @@ try:
     warnings.filterwarnings("ignore", message=".*FFmpeg.*")
 
     import torch
-    from transformers import AutoModelForAudioClassification, Wav2Vec2FeatureExtractor
+    from transformers import Wav2Vec2FeatureExtractor
 
-    EMOTION_AVAILABLE = True
+    EMOTION_AVAILABLE = isinstance(Wav2Vec2FeatureExtractor, type) and callable(
+        getattr(Wav2Vec2FeatureExtractor, "from_pretrained", None)
+    )
 except Exception:
     # Provide dummy values when dependencies are unavailable.
     # Use cast(Any, None) to satisfy mypy - without cast, mypy reports "already defined"
     # errors because it sees both the import and the except-block assignment.
     torch = cast(Any, None)
-    AutoModelForAudioClassification = cast(Any, None)
     Wav2Vec2FeatureExtractor = cast(Any, None)
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,17 @@ def _clamp01(value: float) -> float:
     if value > 1.0:
         return 1.0
     return value
+
+
+def _load_checkpoint(name: str, *, dimensional: bool, cache_dir: str) -> Any:
+    from ._emotion_model import load_checkpoint
+
+    return load_checkpoint(name, dimensional=dimensional, cache_dir=cache_dir)
+
+
+def _model_name(name: str | None, kind: str, default: str) -> str:
+    value = name or os.getenv(f"SLOWER_WHISPER_ENRICH_{kind}_MODEL_NAME")
+    return value if value and value.lower() != "none" else default
 
 
 class EmotionRecognizer:
@@ -108,60 +120,58 @@ class EmotionRecognizer:
     # Expected sampling rate for models (wav2vec2 standard)
     TARGET_SAMPLE_RATE = 16000
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        device: str | None = None,
+        dimensional_model_name: str | None = None,
+        categorical_model_name: str | None = None,
+    ) -> None:
         """Initialize recognizer with lazy loading."""
         if not EMOTION_AVAILABLE:
             raise RuntimeError(
                 "Emotion recognition requires torch and transformers. "
                 "Install with: uv sync --extra emotion"
             )
-        self._dimensional_model = None
-        self._dimensional_feature_extractor = None
-        self._categorical_model = None
-        self._categorical_feature_extractor = None
-        self._device = "cuda" if torch.cuda.is_available() else "cpu"
+        self._dimensional_model: Any | None = None
+        self._dimensional_feature_extractor: Any | None = None
+        self._categorical_model: Any | None = None
+        self._categorical_feature_extractor: Any | None = None
+        self._device = (
+            ("cuda" if torch.cuda.is_available() else "cpu") if device in (None, "auto") else device
+        )
+        self._dimensional_name = _model_name(
+            dimensional_model_name, "DIMENSIONAL", self.DIMENSIONAL_MODEL
+        )
+        self._categorical_name = _model_name(
+            categorical_model_name, "CATEGORICAL", self.CATEGORICAL_MODEL
+        )
         # Thread-safety locks for lazy model loading
         self._dimensional_lock = threading.Lock()
         self._categorical_lock = threading.Lock()
         logger.info(f"EmotionRecognizer initialized on device: {self._device}")
 
-    def _load_dimensional_model(self) -> None:
-        """Lazy load dimensional emotion model (valence/arousal/dominance)."""
-        if self._dimensional_model is None:
-            with self._dimensional_lock:
-                # Double-check after acquiring lock
-                if self._dimensional_model is None:
-                    from .cache import CachePaths
+    def _load_model(self, name: str, *, dimensional: bool) -> tuple[Any, Any]:
+        from .cache import CachePaths
 
-                    paths = CachePaths.from_env().ensure_dirs()
-                    logger.info(f"Loading dimensional model: {self.DIMENSIONAL_MODEL}")
-                    self._dimensional_feature_extractor = Wav2Vec2FeatureExtractor.from_pretrained(
-                        self.DIMENSIONAL_MODEL, cache_dir=str(paths.emotion_root)
-                    )
-                    self._dimensional_model = AutoModelForAudioClassification.from_pretrained(
-                        self.DIMENSIONAL_MODEL, cache_dir=str(paths.emotion_root)
-                    ).to(self._device)
-                    self._dimensional_model.eval()
-                    logger.info("Dimensional model loaded successfully")
+        cache_dir = str(CachePaths.from_env().ensure_dirs().emotion_root)
+        extractor = Wav2Vec2FeatureExtractor.from_pretrained(name, cache_dir=cache_dir)
+        model = _load_checkpoint(name, dimensional=dimensional, cache_dir=cache_dir)
+        return extractor, model.to(self._device).eval()
+
+    def _load_dimensional_model(self) -> None:
+        with self._dimensional_lock:
+            if self._dimensional_model is None:
+                self._dimensional_feature_extractor, self._dimensional_model = self._load_model(
+                    self._dimensional_name, dimensional=True
+                )
 
     def _load_categorical_model(self) -> None:
-        """Lazy load categorical emotion model."""
-        if self._categorical_model is None:
-            with self._categorical_lock:
-                # Double-check after acquiring lock
-                if self._categorical_model is None:
-                    from .cache import CachePaths
-
-                    paths = CachePaths.from_env().ensure_dirs()
-                    logger.info(f"Loading categorical model: {self.CATEGORICAL_MODEL}")
-                    self._categorical_feature_extractor = Wav2Vec2FeatureExtractor.from_pretrained(
-                        self.CATEGORICAL_MODEL, cache_dir=str(paths.emotion_root)
-                    )
-                    self._categorical_model = AutoModelForAudioClassification.from_pretrained(
-                        self.CATEGORICAL_MODEL, cache_dir=str(paths.emotion_root)
-                    ).to(self._device)
-                    self._categorical_model.eval()
-                    logger.info("Categorical model loaded successfully")
+        with self._categorical_lock:
+            if self._categorical_model is None:
+                self._categorical_feature_extractor, self._categorical_model = self._load_model(
+                    self._categorical_name, dimensional=False
+                )
 
     def _validate_audio(self, audio: np.ndarray, sr: int) -> tuple[np.ndarray, bool]:
         """
@@ -451,26 +461,35 @@ _recognizer_instance: EmotionRecognizerLike | None = None
 _recognizer_lock = threading.Lock()
 
 
-def get_emotion_recognizer() -> EmotionRecognizerLike:
-    """
-    Get or create the singleton EmotionRecognizer instance.
+_recognizer_profile: tuple[str | None, str, str, bool] | None = None
 
-    Returns an object implementing EmotionRecognizerLike - either the real
-    EmotionRecognizer (if dependencies are available) or DummyEmotionRecognizer.
 
-    Thread-safe: Uses double-checked locking to avoid race conditions.
+def get_emotion_recognizer(
+    *,
+    device: str | None = None,
+    dimensional_model_name: str | None = None,
+    categorical_model_name: str | None = None,
+) -> EmotionRecognizerLike:
+    """Reuse one lazy recognizer only for the same model and device profile.
+
+    Callers retain a reference for their whole operation. Changing the profile
+    does not mutate a recognizer being used by a concurrent request.
     """
-    global _recognizer_instance
-    if _recognizer_instance is None:
-        with _recognizer_lock:
-            # Double-check after acquiring lock
-            if _recognizer_instance is None:
-                if EMOTION_AVAILABLE:
-                    _recognizer_instance = EmotionRecognizer()
-                else:
-                    logger.warning("Emotion dependencies unavailable; using dummy recognizer")
-                    _recognizer_instance = DummyEmotionRecognizer()
-    return _recognizer_instance
+    global _recognizer_instance, _recognizer_profile
+    dim = _model_name(dimensional_model_name, "DIMENSIONAL", EmotionRecognizer.DIMENSIONAL_MODEL)
+    cat = _model_name(categorical_model_name, "CATEGORICAL", EmotionRecognizer.CATEGORICAL_MODEL)
+    profile = (device, dim, cat, EMOTION_AVAILABLE)
+    with _recognizer_lock:
+        if _recognizer_instance is None or profile != _recognizer_profile:
+            if EMOTION_AVAILABLE:
+                _recognizer_instance = EmotionRecognizer(
+                    device=device, dimensional_model_name=dim, categorical_model_name=cat
+                )
+            else:
+                logger.warning("Emotion dependencies unavailable; using dummy recognizer")
+                _recognizer_instance = DummyEmotionRecognizer()
+            _recognizer_profile = profile
+        return _recognizer_instance
 
 
 def cleanup_emotion_models() -> None:

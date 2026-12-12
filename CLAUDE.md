@@ -87,15 +87,18 @@ assertions intact when testing wrapper logic with fakes.
 
 ## Test Tiers
 
-Tests are organized into tiers that run at different stages. The `ci-success` gate only blocks on Fast + Smoke + Integration + BDD + Docs.
+Tests are organized into tiers that run at different stages. The `ci-success` job requires lint, format, type checks, wheel smoke, fast tests, smoke, the applicable heavy checks, integration, both BDD jobs and docs.
 
 | Tier | When | What | Blocks merge? |
 |------|------|------|---------------|
 | **Fast** | Every PR | Unit tests, lint, type-check, format | Yes |
 | **Smoke** | Every PR | Real tiny model ASR + compat + pipeline + writers + streaming envelope | Yes |
-| **Heavy** | Main only | Emotion models (`continue-on-error` on PRs, hard fail on main) | No (informational on PR) |
+| **Heavy** | PRs, main and manual runs | Strict collection on PRs, collection and execution on main and manual runs | Yes, for collection on PRs |
 | **Nightly** | Weekly schedule | Diarization (real pyannote), benchmark gate | No (alerts) |
 | **Release** | Tag push | All of the above | PyPI publish |
+
+PRs also collect the heavy selection with the declared emotion and dev extras, without
+executing model tests. Main and manual CI runs execute that same heavy selection.
 
 ---
 

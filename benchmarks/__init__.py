@@ -1,27 +1,26 @@
-"""
-Audio enrichment benchmarking suite.
+"""Benchmark entry points with opt-in audio generation and profiling tools."""
 
-This package provides comprehensive performance benchmarking for the audio
-enrichment pipeline, including:
-- Performance measurement across different configurations
-- CPU vs GPU comparison
-- Memory profiling
-- Scalability testing
-- Automated report generation
-"""
+from importlib import import_module
+from typing import Any
 
 __version__ = "1.0.0"
 
-from .benchmark_audio_enrich import AudioEnrichmentBenchmark, BenchmarkConfig, BenchmarkResult
-from .results_reporter import BenchmarkReporter, generate_reports
-from .test_audio_generator import generate_benchmark_test_suite, generate_test_audio_file
+_EXPORTS = {
+    "AudioEnrichmentBenchmark": "benchmark_audio_enrich",
+    "BenchmarkConfig": "benchmark_audio_enrich",
+    "BenchmarkResult": "benchmark_audio_enrich",
+    "generate_test_audio_file": "test_audio_generator",
+    "generate_benchmark_test_suite": "test_audio_generator",
+    "BenchmarkReporter": "results_reporter",
+    "generate_reports": "results_reporter",
+}
+__all__ = list(_EXPORTS)
 
-__all__ = [
-    "AudioEnrichmentBenchmark",
-    "BenchmarkConfig",
-    "BenchmarkResult",
-    "generate_test_audio_file",
-    "generate_benchmark_test_suite",
-    "BenchmarkReporter",
-    "generate_reports",
-]
+
+def __getattr__(name: str) -> Any:
+    """Keep the standalone evaluation harnesses independent of profiling extras."""
+    if name not in _EXPORTS:
+        raise AttributeError(name)
+    value = getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
+    globals()[name] = value
+    return value

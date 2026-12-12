@@ -308,7 +308,7 @@ jobs:
         uses: codecov/codecov-action@v5
         if: matrix.python-version == '3.12'
         with:
-          file: ./coverage.xml
+          files: ./coverage.xml
           flags: unittests
           name: codecov-umbrella
           fail_ci_if_error: false
@@ -340,16 +340,15 @@ jobs:
           sudo apt-get install -y ffmpeg libsndfile1
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
 
       - name: Restore HuggingFace cache
         uses: actions/cache/restore@v5
         with:
-          path: ~/.cache/huggingface
-          key: hf-smoke-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          path: ~/.cache/slower-whisper/whisper
+          key: slower-whisper-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
           restore-keys: |
-            hf-smoke-${{ runner.os }}-
-            hf-${{ runner.os }}-
+            slower-whisper-${{ runner.os }}-
 
       - name: Run smoke tests (real tiny model)
         env:
@@ -358,18 +357,15 @@ jobs:
           uv run pytest -m smoke --timeout=120 -v --tb=short -x
 
       - name: Save HuggingFace cache
-        if: always()
         continue-on-error: true
         uses: actions/cache/save@v5
         with:
-          path: ~/.cache/huggingface
-          key: hf-smoke-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          path: ~/.cache/slower-whisper/whisper
+          key: slower-whisper-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
 
   test-heavy:
     name: Heavy tests (emotion models)
     runs-on: ubuntu-latest
-    # Only run on main branch or when explicitly triggered
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
 
     steps:
       - uses: actions/checkout@v6
@@ -390,35 +386,40 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg libsndfile1
 
-      - name: Install dependencies with emotion extras
-        run: uv sync --extra emotion
+      - name: Install emotion and test collection dependencies
+        # -m filters after import: collection also needs the API and test plugins.
+        run: uv sync --locked --extra emotion --extra dev
 
-      - name: Install test dependencies
-        run: uv pip install pytest pytest-mock
+      - name: Check heavy test collection
+        run: uv run pytest --collect-only -q -m "heavy" --strict-markers --strict-config
 
       - name: Restore HuggingFace cache
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         uses: actions/cache/restore@v5
         with:
-          path: ~/.cache/huggingface
-          key: hf-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          path: ~/.cache/slower-whisper/emotion
+          key: slower-emotion-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
           restore-keys: |
-            hf-${{ runner.os }}-
+            slower-emotion-${{ runner.os }}-
 
       - name: Run heavy tests
+        # PRs check collection without loading models; execute them on main/manual runs.
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          SLOWER_WHISPER_TEST_REAL: "1"
         run: |
           uv run pytest \
             -v \
             -m "heavy" \
             --tb=short
-        continue-on-error: ${{ github.event_name == 'pull_request' }}
 
       - name: Save HuggingFace cache
-        if: always()
+        if: success() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         continue-on-error: true
         uses: actions/cache/save@v5
         with:
-          path: ~/.cache/huggingface
-          key: hf-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          path: ~/.cache/slower-whisper/emotion
+          key: slower-emotion-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
 
   test-integration:
     name: Integration tests
@@ -799,11 +800,30 @@ jobs:
           exit 1
 
   # Nightly diarization smoke test (real pyannote, not stub)
+  diarization-access:
+    name: Check gated model access
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    outputs:
+      configured: ${{ steps.access.outputs.configured }}
+    steps:
+      - id: access
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [[ "$HF_TOKEN" =~ [^[:space:]] ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Real diarization unmeasured. Configure HF_TOKEN for the gated models."
+            echo "Real diarization skipped because HF_TOKEN is missing. No DER measured." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   diarization-nightly:
     name: Diarization smoke (real pyannote)
     runs-on: ubuntu-latest
-    # Only run on schedule or manual trigger — requires HF_TOKEN for pyannote
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [diarization-access]
+    if: needs.diarization-access.outputs.configured == 'true'
 
     steps:
       - uses: actions/checkout@v6
@@ -825,16 +845,7 @@ jobs:
           sudo apt-get install -y ffmpeg libsndfile1
 
       - name: Install dependencies with diarization extras
-        run: uv sync --extra diarization --extra dev
-
-      - name: Restore HuggingFace cache
-        uses: actions/cache/restore@v5
-        with:
-          path: ~/.cache/huggingface
-          key: hf-diarization-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            hf-diarization-${{ runner.os }}-
-            hf-${{ runner.os }}-
+        run: uv sync --locked --extra diarization --extra dev
 
       - name: Run diarization evaluation (real pyannote)
         env:
@@ -845,42 +856,7 @@ jobs:
             --manifest benchmarks/data/diarization/manifest.jsonl \
             --device cpu \
             --output-json diarization-results.json \
-            --overwrite
-
-      - name: Validate diarization results
-        run: |
-          uv run python -c "
-          import json, sys
-          data = json.load(open('diarization-results.json'))
-          agg = data.get('aggregate', {})
-
-          avg_der = float(agg.get('avg_der', 999))
-          speaker_acc = float(agg.get('speaker_count_accuracy', 0))
-          num_samples = int(agg.get('num_samples', 0))
-
-          errors = []
-          if num_samples < 1:
-              errors.append(f'num_samples too low: {num_samples}')
-          if avg_der > 1.0:
-              errors.append(f'avg_der too high: {avg_der:.4f}')
-          if speaker_acc < 0.5:
-              errors.append(f'speaker_count_accuracy too low: {speaker_acc:.3f}')
-
-          if errors:
-              for e in errors:
-                  print(f'FAIL: {e}', file=sys.stderr)
-              sys.exit(1)
-
-          print(f'OK: avg_der={avg_der:.4f}, speaker_acc={speaker_acc:.3f}, samples={num_samples}')
-          "
-
-      - name: Save HuggingFace cache
-        if: always()
-        continue-on-error: true
-        uses: actions/cache/save@v5
-        with:
-          path: ~/.cache/huggingface
-          key: hf-diarization-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+            --pyannote-mode auto --gate --overwrite
 
   # Documentation build
   docs:
@@ -926,6 +902,7 @@ jobs:
       - wheel-smoke
       - test
       - test-smoke
+      - test-heavy
       - test-integration
       - bdd-library
       - bdd-api
@@ -936,17 +913,18 @@ jobs:
     steps:
       - name: Check all jobs
         run: |
-          if [[ "${{ needs.lint.result }}" == "failure" ]] || \
-             [[ "${{ needs.format.result }}" == "failure" ]] || \
-             [[ "${{ needs.type-check.result }}" == "failure" ]] || \
-             [[ "${{ needs.wheel-smoke.result }}" == "failure" ]] || \
-             [[ "${{ needs.test.result }}" == "failure" ]] || \
-             [[ "${{ needs.test-smoke.result }}" == "failure" ]] || \
-             [[ "${{ needs.test-integration.result }}" == "failure" ]] || \
-             [[ "${{ needs.bdd-library.result }}" == "failure" ]] || \
-             [[ "${{ needs.bdd-api.result }}" == "failure" ]] || \
-             [[ "${{ needs.docs.result }}" == "failure" ]]; then
-            echo "One or more required jobs failed"
+          if [[ "${{ needs.lint.result }}" != "success" ]] || \
+             [[ "${{ needs.format.result }}" != "success" ]] || \
+             [[ "${{ needs.type-check.result }}" != "success" ]] || \
+             [[ "${{ needs.wheel-smoke.result }}" != "success" ]] || \
+             [[ "${{ needs.test.result }}" != "success" ]] || \
+             [[ "${{ needs.test-smoke.result }}" != "success" ]] || \
+             [[ "${{ needs.test-heavy.result }}" != "success" ]] || \
+             [[ "${{ needs.test-integration.result }}" != "success" ]] || \
+             [[ "${{ needs.bdd-library.result }}" != "success" ]] || \
+             [[ "${{ needs.bdd-api.result }}" != "success" ]] || \
+             [[ "${{ needs.docs.result }}" != "success" ]]; then
+            echo "One or more required jobs did not pass"
             exit 1
           fi
 
@@ -978,6 +956,7 @@ jobs:
           echo "✅ Wheel smoke test passed"
           echo "✅ Unit tests passed"
           echo "✅ Smoke tests passed (real tiny model)"
+          echo "✅ Heavy test collection and applicable model checks passed"
           echo "✅ Integration tests passed"
           echo "✅ Library BDD contract enforced"
           echo "✅ API BDD contract enforced"

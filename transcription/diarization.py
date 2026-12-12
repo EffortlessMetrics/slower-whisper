@@ -228,8 +228,8 @@ class Diarizer:
                 self._pipeline_is_stub = True
                 return self._pipeline
 
-            token = os.getenv("HF_TOKEN")
-            if token is None:
+            token = os.getenv("HF_TOKEN", "").strip()
+            if not token:
                 raise RuntimeError(
                     "HF_TOKEN environment variable is required for pyannote.audio diarization"
                 )
@@ -250,37 +250,43 @@ class Diarizer:
             # Load pipeline - device handling: pyannote expects torch device strings
             device_str = None if self.device == "auto" else self.device
 
+            model_id = os.getenv(
+                "SLOWER_WHISPER_PYANNOTE_MODEL", "pyannote/speaker-diarization-3.1"
+            )
             try:
                 from .cache import CachePaths
 
                 paths = CachePaths.from_env().ensure_dirs()
-                token_arg = os.getenv("HF_TOKEN") or True
                 from_pretrained: Callable[..., Any] = cast(
                     Callable[..., Any], Pipeline.from_pretrained
-                )
-                model_id = os.getenv(
-                    "SLOWER_WHISPER_PYANNOTE_MODEL", "pyannote/speaker-diarization-3.1"
                 )
 
                 try:
                     pipeline = from_pretrained(
                         model_id,
-                        token=token_arg,
+                        token=token,
                         cache_dir=str(paths.diarization_root),
                     )
                 except TypeError as exc:
-                    # Backward compatibility for older pyannote.audio versions
+                    # Older pyannote releases use a different keyword. Do not
+                    # retry unrelated loader failures with the same credentials.
+                    if "token" not in str(exc) or not any(
+                        phrase in str(exc) for phrase in ("unexpected keyword", "not supported")
+                    ):
+                        raise
                     logger.debug(
                         "Pipeline.from_pretrained() rejected token=..., retrying with use_auth_token",
                         exc_info=exc,
                     )
                     pipeline = from_pretrained(
                         model_id,
-                        use_auth_token=token_arg,
+                        use_auth_token=token,
                         cache_dir=str(paths.diarization_root),
                     )
 
-                if device_str and pipeline is not None:
+                if pipeline is None:
+                    raise RuntimeError("No pipeline returned by pyannote")
+                if device_str:
                     import torch
 
                     pipeline = pipeline.to(torch.device(device_str))

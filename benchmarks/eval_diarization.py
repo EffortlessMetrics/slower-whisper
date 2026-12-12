@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 from collections.abc import Iterable
@@ -153,9 +154,17 @@ def _turns_to_annotation(turns: Iterable[SpeakerTurn]):
         return None
 
     annotation = Annotation()
-    for turn in turns:
-        annotation[Segment(turn.start, turn.end)] = turn.speaker_id
+    for track, turn in enumerate(turns):
+        annotation[Segment(turn.start, turn.end), track] = turn.speaker_id
     return annotation
+
+
+def _component(values: dict[str, Any], *names: str) -> float | None:
+    """pyannote versions use several spellings. Zero is a valid measurement."""
+    for name in names:
+        if values.get(name) is not None:
+            return _maybe_float(values[name])
+    return None
 
 
 def compute_der(reference: list[SpeakerTurn], hypothesis: list[SpeakerTurn]) -> DerMetrics:
@@ -185,38 +194,27 @@ def compute_der(reference: list[SpeakerTurn], hypothesis: list[SpeakerTurn]) -> 
 
     if isinstance(der_output, tuple) and len(der_output) == 2:
         der_value, components = der_output
-        missed = _maybe_float(getattr(components, "missed_detection", None))
-        false_alarm = _maybe_float(getattr(components, "false_alarm", None))
-        confusion = _maybe_float(getattr(components, "confusion", None))
         if isinstance(components, dict):
-            if missed is None:
-                missed = _maybe_float(
-                    components.get("missed detection") or components.get("missed_detection")
-                )
-            if false_alarm is None:
-                false_alarm = _maybe_float(
-                    components.get("false alarm") or components.get("false_alarm")
-                )
-            if confusion is None:
-                confusion = _maybe_float(components.get("confusion"))
+            return DerMetrics(
+                value=_maybe_float(der_value),
+                missed=_component(components, "missed detection", "missed_detection"),
+                false_alarm=_component(components, "false alarm", "false_alarm"),
+                confusion=_component(components, "confusion"),
+            )
         return DerMetrics(
             value=_maybe_float(der_value),
-            missed=missed,
-            false_alarm=false_alarm,
-            confusion=confusion,
+            missed=_maybe_float(getattr(components, "missed_detection", None)),
+            false_alarm=_maybe_float(getattr(components, "false_alarm", None)),
+            confusion=_maybe_float(getattr(components, "confusion", None)),
         )
 
     if isinstance(der_output, dict):
-        der_value = _maybe_float(
-            der_output.get("diarization error rate")
-            or der_output.get("diarization_error_rate")
-            or der_output.get("der")
+        der_value = _component(
+            der_output, "diarization error rate", "diarization_error_rate", "der"
         )
-        missed = _maybe_float(
-            der_output.get("missed detection") or der_output.get("missed_detection")
-        )
-        false_alarm = _maybe_float(der_output.get("false alarm") or der_output.get("false_alarm"))
-        confusion = _maybe_float(der_output.get("confusion"))
+        missed = _component(der_output, "missed detection", "missed_detection")
+        false_alarm = _component(der_output, "false alarm", "false_alarm")
+        confusion = _component(der_output, "confusion")
         detail = None if der_value is not None else "DER dict missing diarization error rate"
         return DerMetrics(
             value=der_value,
@@ -298,6 +296,32 @@ def aggregate_results(results: list[SampleResult]) -> dict[str, Any]:
         "speaker_count_accuracy": sum(speaker_acc) / len(speaker_acc) if speaker_acc else None,
         "total_runtime": sum(r.runtime_seconds for r in results if r.runtime_seconds is not None),
     }
+
+
+def gate_errors(results: list[SampleResult]) -> list[str]:
+    """Check every result before using averages, which omit missing values."""
+    if not results:
+        return ["No diarization samples evaluated"]
+    errors = []
+    for result in results:
+        der = result.der.value
+        if result.error:
+            errors.append(f"{result.id}: evaluation failed")
+        elif der is None or not math.isfinite(der) or der < 0:
+            errors.append(f"{result.id}: missing or invalid DER")
+        if result.speaker_count is None or result.expected_speaker_count is None:
+            errors.append(f"{result.id}: missing speaker counts")
+    if errors:
+        return errors
+
+    aggregate = aggregate_results(results)
+    if aggregate["avg_der"] > 1.0:
+        errors.append(f"Mean DER too high ({aggregate['avg_der']:.4f} > 1.0)")
+    if aggregate["speaker_count_accuracy"] < 0.5:
+        errors.append(
+            f"Speaker count accuracy too low ({aggregate['speaker_count_accuracy']:.3f} < 0.5)"
+        )
+    return errors
 
 
 def write_json(output: Path, payload: dict[str, Any]) -> None:
@@ -426,6 +450,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Force pyannote mode (sets SLOWER_WHISPER_PYANNOTE_MODE).",
     )
     parser.add_argument(
+        "--gate",
+        action="store_true",
+        help="Require a real backend, complete results and passing nightly thresholds.",
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Allow overwriting existing outputs.",
@@ -438,6 +467,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.pyannote_mode:
         os.environ["SLOWER_WHISPER_PYANNOTE_MODE"] = args.pyannote_mode
+
+    if args.gate:
+        if os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto").lower() != "auto":
+            print("The gate requires real pyannote in auto mode", file=sys.stderr)
+            return 2
+        if not os.getenv("HF_TOKEN", "").strip():
+            print("The real diarization gate requires HF_TOKEN", file=sys.stderr)
+            return 2
 
     manifest_path = args.manifest or (args.dataset / "manifest.jsonl")
     samples = read_manifest(manifest_path)
@@ -479,7 +516,18 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Wrote JSON to {args.output_json}")
     print(f"Wrote Markdown to {args.output_md}")
-    if aggregate["avg_der"] is None:
+    if args.gate:
+        errors = gate_errors(results)
+        if errors:
+            for message in errors:
+                print(f"FAIL: {message}", file=sys.stderr)
+            return 1
+        print(
+            f"Mean DER {aggregate['avg_der']:.4f}, "
+            f"speaker count accuracy {aggregate['speaker_count_accuracy']:.3f}, "
+            f"samples {len(results)}"
+        )
+    elif aggregate["avg_der"] is None:
         print("DER could not be computed (pyannote.metrics missing?)")
     return 0
 

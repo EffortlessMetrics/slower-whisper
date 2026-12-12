@@ -19,7 +19,7 @@ from typing import Any
 
 from .audio_rendering import render_audio_state
 from .audio_utils import AudioSegmentExtractor
-from .emotion import extract_emotion_categorical, extract_emotion_dimensional
+from .emotion import DummyEmotionRecognizer, EmotionRecognizerLike, get_emotion_recognizer
 from .models import AUDIO_STATE_VERSION, Segment, Transcript
 from .prosody import compute_speaker_baseline, extract_prosody
 
@@ -34,6 +34,7 @@ def _enrich_segment_with_extractor(
     enable_emotion: bool = True,
     enable_categorical_emotion: bool = False,
     speaker_baseline: dict[str, Any] | None = None,
+    recognizer: EmotionRecognizerLike | None = None,
 ) -> dict[str, Any]:
     """
     Internal helper that reuses an existing AudioSegmentExtractor.
@@ -104,10 +105,18 @@ def _enrich_segment_with_extractor(
 
     # Extract emotional features
     emotion_data = {}
+    if enable_emotion or enable_categorical_emotion:
+        recognizer = recognizer or get_emotion_recognizer()
+        if isinstance(recognizer, DummyEmotionRecognizer):
+            audio_state["extraction_status"]["errors"].append(
+                "Emotion dependencies unavailable. Install slower-whisper[emotion]."
+            )
+            enable_emotion = enable_categorical_emotion = False
 
     if enable_emotion:
         try:
-            dimensional_result = extract_emotion_dimensional(audio_data, sample_rate)
+            assert recognizer is not None
+            dimensional_result = recognizer.extract_emotion_dimensional(audio_data, sample_rate)
             emotion_data.update(dimensional_result)
             audio_state["extraction_status"]["emotion_dimensional"] = "success"
             logger.debug("Dimensional emotion extraction succeeded for segment %s", segment.id)
@@ -120,7 +129,8 @@ def _enrich_segment_with_extractor(
 
     if enable_categorical_emotion:
         try:
-            categorical_result = extract_emotion_categorical(audio_data, sample_rate)
+            assert recognizer is not None
+            categorical_result = recognizer.extract_emotion_categorical(audio_data, sample_rate)
             emotion_data.update(categorical_result)
             audio_state["extraction_status"]["emotion_categorical"] = "success"
             logger.debug("Categorical emotion extraction succeeded for segment %s", segment.id)
@@ -223,6 +233,10 @@ def enrich_transcript_audio(
     enable_emotion: bool = True,
     enable_categorical_emotion: bool = False,
     compute_baseline: bool = True,
+    *,
+    device: str | None = None,
+    dimensional_model_name: str | None = None,
+    categorical_model_name: str | None = None,
 ) -> Transcript:
     """
     Enrich an entire transcript with audio features for all segments.
@@ -239,6 +253,9 @@ def enrich_transcript_audio(
         enable_categorical_emotion: If True, also extract categorical emotions.
         compute_baseline: If True, compute speaker baseline from all segments
                          for relative normalization.
+        device: Emotion device. When omitted, select CUDA if available.
+        dimensional_model_name: Compatible dimensional checkpoint ID or directory.
+        categorical_model_name: Compatible categorical checkpoint ID or directory.
 
     Returns:
         The enriched Transcript object (same as input, modified in-place).
@@ -277,6 +294,14 @@ def enrich_transcript_audio(
         enable_emotion,
         enable_categorical_emotion,
     )
+
+    recognizer = None
+    if enable_emotion or enable_categorical_emotion:
+        recognizer = get_emotion_recognizer(
+            device=device,
+            dimensional_model_name=dimensional_model_name,
+            categorical_model_name=categorical_model_name,
+        )
 
     # Compute speaker baseline if requested
     speaker_baseline: dict[str, Any] | None = None
@@ -343,6 +368,7 @@ def enrich_transcript_audio(
                 enable_emotion=enable_emotion,
                 enable_categorical_emotion=enable_categorical_emotion,
                 speaker_baseline=speaker_baseline,
+                recognizer=recognizer,
             )
 
             # Attach audio_state to segment
@@ -354,7 +380,10 @@ def enrich_transcript_audio(
 
             if not errors:
                 success_count += 1
-            elif any(status.get(k) == "success" for k in ["prosody", "emotion_dimensional"]):
+            elif any(
+                status.get(k) == "success"
+                for k in ("prosody", "emotion_dimensional", "emotion_categorical")
+            ):
                 partial_count += 1
             else:
                 failed_count += 1
