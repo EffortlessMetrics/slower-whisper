@@ -46,7 +46,7 @@ For semantic evaluation, `--mode tags` stays local. Only use `--mode summary` or
 
 ## Interpret performance results
 
-Use `./scripts/ci-benchmarks.sh` from the repository root for the same report as CI. Both tracks read the same three synthetic recordings. The script defaults to `base` on CPU with `int8` and English speech. Individual CLI runs read your normal transcription settings. The ASR accuracy track uses English references.
+Use `./scripts/ci-benchmarks.sh` from the repository root for the same report as CI. Both tracks read the same three synthetic recordings. The script defaults to `base` on CPU with `float32` and English speech. Individual CLI runs read your normal transcription settings. The ASR accuracy track uses English references.
 
 - Offline ASR times one call to `transcribe_file` per recording. It excludes model startup, reference normalization, scoring and input hashing.
 - Streaming loads one ASR runtime for the run and starts a fresh session per recording. The clock starts before decoding the first block and stops after end-of-stream finalization. PyAV provides 16 kHz mono signed 16-bit PCM in 200 ms blocks, including a short final block. The controller consumes each block as soon as the previous one completes.
@@ -102,10 +102,10 @@ for metric in result.metrics:
 
 ## Baselines
 
-The checked-in ASR smoke reference uses `base` on CPU with `int8` compute. To reproduce the CI gate from a checkout, leave `SLOWER_WHISPER_BASELINES` unset and run the full three-clip selection.
+The checked-in ASR smoke reference uses `base` on CPU with `float32` compute. To reproduce the CI gate from a checkout, leave `SLOWER_WHISPER_BASELINES` unset and run the full three-clip selection.
 
 ```bash
-SLOWER_WHISPER_MODEL=base SLOWER_WHISPER_DEVICE=cpu SLOWER_WHISPER_COMPUTE_TYPE=int8 \
+SLOWER_WHISPER_MODEL=base SLOWER_WHISPER_DEVICE=cpu SLOWER_WHISPER_COMPUTE_TYPE=float32 \
   uv run --locked slower-whisper benchmark run --track asr --dataset smoke \
   --gate --threshold wer=0.10 --threshold cer=0.05
 ```

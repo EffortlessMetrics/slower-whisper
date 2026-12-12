@@ -149,3 +149,25 @@ def test_streaming_dry_run_uses_asr_manifest_without_loading_model(engines, caps
     assert handle_benchmark_run("streaming", "smoke", "test", None, None, False, dry_run=True) == 0
     assert "Samples defined: 3" in capsys.readouterr().out
     assert not engines[1]
+
+
+def test_cpu_math_overrides_affect_identity_but_thread_context_stays_in_system_info(
+    engines, monkeypatch
+):
+    runner = ASRBenchmarkRunner("asr", "smoke")
+    engine = runner._load_engine()
+    monkeypatch.delenv("ONEDNN_MAX_CPU_ISA", raising=False)
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    runner._record_asr(engine)
+    first = runner._generate_receipt()
+    monkeypatch.setenv("ONEDNN_MAX_CPU_ISA", "AVX2")
+    runner._record_asr(engine)
+    assert runner.options["requested_cpu_math"]["ONEDNN_MAX_CPU_ISA"] == "AVX2"
+    assert runner._generate_receipt().config_hash != first.config_hash
+    monkeypatch.delenv("ONEDNN_MAX_CPU_ISA")
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    runner._record_asr(engine)
+    assert runner._generate_receipt().config_hash == first.config_hash
+    info = runner._get_system_info()
+    assert info["OMP_NUM_THREADS"] == 4
+    assert info["faster-whisper"] and info["ctranslate2"]

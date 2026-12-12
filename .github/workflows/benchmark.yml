@@ -47,7 +47,9 @@ jobs:
     env:
       SLOWER_WHISPER_MODEL: base
       SLOWER_WHISPER_DEVICE: cpu
-      SLOWER_WHISPER_COMPUTE_TYPE: int8
+      # Integer kernels selected on different hosted CPUs can change individual words.
+      SLOWER_WHISPER_COMPUTE_TYPE: float32
+      CT2_VERBOSE: '1'
       OMP_NUM_THREADS: '2'
       MKL_NUM_THREADS: '2'
       OPENBLAS_NUM_THREADS: '1'

@@ -180,7 +180,9 @@ The `diarization-nightly` job runs real pyannote diarization (not the stub backe
 | Push to main, weekly schedule or manual CI gate | Same two tracks | Require a comparable ASR reference. WER may increase by at most 10 percent and CER by at most 5 percent relative to it. |
 | Manual Benchmark workflow | Selected track, optional custom limit and optional baseline export | Report by default. Select gate mode only for a track with comparable quality measurements. |
 
-The ASR reference uses `base` on CPU with `int8`. Both error rates must be present. Changes to the dataset, manifest, sample count, split or normalized configuration invalidate the comparison. Processing speed and first-text latency remain informational. The streaming smoke report marks p99 unavailable because the sample count is too small. See [timing methodology](BENCHMARKS.md#interpret-performance-results).
+The smoke gate uses floating-point inference because the integer kernels selected by different CPU libraries changed the decoded words in this small sample. Changing one word moved the average WER from 3.7037% to 5.4581%. The measured reference scores and tolerances stayed the same when switching to `float32`. CPU math overrides are part of the configuration hash. Library versions and thread counts appear in the result's system information. Installed-package tests also exercise `int8`.
+
+The ASR reference uses `base` on CPU with `float32`. Both error rates must be present. Changes to the dataset, manifest, sample count, split or normalized configuration invalidate the comparison. Processing speed and first-text latency remain informational. The streaming smoke report marks p99 unavailable because the sample count is too small. See [timing methodology](BENCHMARKS.md#interpret-performance-results).
 
 ### Reproduce a run
 
