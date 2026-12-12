@@ -28,7 +28,8 @@ permissions:
 
 concurrency:
   group: installed-surface-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  # New PR commits replace pending qualification. Never cancel release or main runs.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
