@@ -1,0 +1,121 @@
+"""Negative and positive controls for the release input manifest and public boundary."""
+
+from __future__ import annotations
+
+import ast
+import io
+import json
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from scripts import qualify_artifacts as qualification
+from scripts.check_installed_surface import PROFILES, TOOLING
+from scripts.write_build_info import render_build_info
+
+COMMIT = "abcde123456789" * 2
+BUILD = "qualification-123-2"
+
+
+def _build(directory: Path, *, change_wheel=None, change_sdist=None) -> None:
+    project = qualification.PROJECT
+    metadata = f"Name: {project['name']}\nVersion: {project['version']}\n"
+    metadata += "".join(f"Provides-Extra: {extra}\n" for extra in project["optional-dependencies"])
+    metadata += "\nFixture package description.\n"
+    files = dict.fromkeys(qualification.REQUIRED, b"")
+    files["transcription/_build_info.py"] = render_build_info(
+        source_commit=COMMIT, build_id=BUILD
+    ).encode()
+    with zipfile.ZipFile(directory / "example.whl", mode="w") as wheel:
+        wheel.writestr("example.dist-info/METADATA", metadata)
+        for name, data in (files | (change_wheel or {})).items():
+            wheel.writestr(name, data)
+    with tarfile.open(directory / "example.tar.gz", mode="w:gz") as source:
+        for name, data in (files | {"PKG-INFO": metadata.encode()} | (change_sdist or {})).items():
+            item = tarfile.TarInfo("example/" + name)
+            item.size = len(data)
+            source.addfile(item, io.BytesIO(data))
+
+
+@pytest.mark.parametrize("name", ["example.whl", "example.tar.gz", "input-receipt.json"])
+def test_installed_checks_are_bound_to_both_artifacts_and_the_build(tmp_path, name):
+    _build(tmp_path)
+    digest = qualification.record(tmp_path, COMMIT, BUILD)
+    result = qualification.verify(tmp_path, digest, COMMIT)
+    assert set(result["artifacts"]) == {"example.whl", "example.tar.gz"}
+    assert result["build_id"] == BUILD
+    assert result["version"] == qualification.PROJECT["version"]
+    with pytest.raises(ValueError, match="different commit"):
+        qualification.verify(tmp_path, digest, COMMIT[::-1])
+    with (tmp_path / name).open("ab") as artifact:
+        artifact.write(b"changed")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        qualification.verify(tmp_path, digest, COMMIT)
+
+
+@pytest.mark.parametrize("in_wheel", [True, False])
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("transcription/historian/llm_client.py", "Repository-only"),
+        ("scripts/verify_all.py", "Repository-only"),
+        ("transcription/schemas/pr-dossier-v2.schema.json", "Repository-only"),
+        ("transcription/_build_info.py", "identity"),
+        ("transcription/schemas/receipt-v1.schema.json", "disagree"),
+        ("transcription/component.py", "disagree"),
+    ],
+)
+def test_reject_wrong_inventory_or_embedded_identity(tmp_path, name, reason, in_wheel):
+    change = {name: b"changed"}
+    _build(
+        tmp_path,
+        change_wheel=change if in_wheel else None,
+        change_sdist=None if in_wheel else change,
+    )
+    with pytest.raises(ValueError, match=reason):
+        qualification.record(tmp_path, COMMIT, BUILD)
+
+
+def test_reject_regenerated_manifest_without_trusted_hash(tmp_path):
+    _build(tmp_path)
+    digest = qualification.record(tmp_path, COMMIT, BUILD)
+    path = tmp_path / "input-receipt.json"
+    data = json.loads(path.read_text())
+    data["version"] = "999.0"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="manifest digest mismatch"):
+        qualification.verify(tmp_path, digest, COMMIT)
+
+
+def test_runtime_profiles_have_one_isolated_probe_each():
+    tests = [item for group in PROFILES.values() for item in group]
+    assert sorted(tests) == sorted(
+        (set(qualification.PROJECT["optional-dependencies"]) - TOOLING) | {"base"}
+    )
+
+
+def test_public_imports_do_not_depend_on_excluded_modules():
+    """Catch delayed imports that a single healthy transaction might not exercise."""
+    errors = []
+    for package in ("transcription", "slower_whisper"):
+        for path in (qualification.ROOT / package).rglob("*.py"):
+            relative = path.relative_to(qualification.ROOT)
+            if relative.as_posix().startswith(qualification.EXCLUDED):
+                continue
+            tree = ast.parse(path.read_bytes())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    base = list(relative.parts[: -node.level]) if node.level else []
+                    if node.module:
+                        base.extend(node.module.split("."))
+                    names = [".".join([*base, alias.name]) for alias in node.names]
+                elif isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                else:
+                    continue
+                for name in names:
+                    if (name.replace(".", "/") + "/").startswith(qualification.EXCLUDED):
+                        errors.append(f"{relative}:{node.lineno} imports {name}")
+    assert errors == []

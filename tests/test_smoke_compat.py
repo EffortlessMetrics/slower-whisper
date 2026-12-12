@@ -1,8 +1,4 @@
-"""Smoke tests: slower_whisper drop-in compatibility layer.
-
-Verifies that slower_whisper.WhisperModel works as a drop-in replacement
-for faster_whisper.WhisperModel with real model loading and transcription.
-"""
+"""Real CPU smoke tests for the slower_whisper migration wrapper."""
 
 from __future__ import annotations
 
@@ -64,10 +60,28 @@ class TestSlowerWhisperCompat:
 
         model = WhisperModel("tiny", device="cpu", compute_type="int8")
         segments, _info = model.transcribe(str(CALL_CENTER_WAV))
-        # Must consume the generator to trigger transcription
-        list(segments)
+        assert segments
 
         transcript = model.last_transcript
         assert transcript is not None, "last_transcript should be set after transcribe()"
         assert transcript.language == "en"
         assert len(transcript.segments) > 0
+
+    def test_language_scores_and_words_come_from_cpu_model(self) -> None:
+        from slower_whisper import WhisperModel
+
+        model = WhisperModel("tiny", device="cpu", compute_type="int8", cpu_threads=2)
+        language, probability, scores = model.detect_language(CALL_CENTER_WAV)
+        assert language == "en"
+        assert probability is not None and 0 < probability <= 1
+        assert scores is not None and dict(scores)[language] == pytest.approx(probability)
+
+        segments, info = model.transcribe(CALL_CENTER_WAV, language=language, word_timestamps=True)
+        assert info.language == language
+        assert info.language_probability is None
+        assert info.duration >= info.duration_after_vad > 0
+        words = [word for segment in segments for word in segment.words or []]
+        assert words
+        assert all(0 <= word.start <= word.end and 0 <= word.probability <= 1 for word in words)
+        assert model.device == "cpu"
+        assert model.compute_type == "int8"

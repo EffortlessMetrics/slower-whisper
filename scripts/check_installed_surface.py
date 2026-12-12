@@ -1,0 +1,185 @@
+"""Exercise each declared runtime profile in a separate temporary installation."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+if __package__:
+    from .qualify_artifacts import PROJECT, ROOT, verify
+else:
+    from qualify_artifacts import PROJECT, ROOT, verify
+
+PROFILES = {
+    "compat": ("base",),
+    "service": (
+        "api",
+        "semantic-openai",
+        "semantic-anthropic",
+        "integrations",
+        "enrich-basic",
+        "enrich-prosody",
+    ),
+    "models": ("semantic-local", "emotion", "diarization", "full", "enrich"),
+}
+TOOLING = {"dev", "docs", "security", "profiling"}
+PROBE = ROOT / "scripts" / "installed_public_capability_probe.py"
+
+
+def exercise(
+    *, artifact: Path, profile: str, python: str, constraints: Path, results: Path, real: bool
+) -> None:
+    kind = "wheel" if artifact.suffix == ".whl" else "sdist"
+    label = f"{kind}-{profile}-{python}"
+    print(f"Checking {label}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="installed-") as folder:
+        work = Path(folder)
+        isolated = work / "venv" / "bin" / "python"
+        env = os.environ.copy()
+        for key in (
+            "PYTHONPATH",
+            "VIRTUAL_ENV",
+            "PYTHONHOME",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+        ):
+            env.pop(key, None)
+        env.update(
+            PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+            OMP_NUM_THREADS="2",
+            OPENBLAS_NUM_THREADS="1",
+            MPLCONFIGDIR=str(work / "matplotlib"),
+        )
+
+        def run(*args):
+            subprocess.run(args, check=True, cwd=work, env=env, timeout=900)
+
+        def install(*packages):
+            run(
+                "uv",
+                "pip",
+                "install",
+                "--quiet",
+                "--python",
+                isolated,
+                "--constraint",
+                constraints,
+                *packages,
+            )
+            run("uv", "pip", "check", "--python", isolated)
+
+        run("uv", "venv", "--quiet", "--python", python, isolated.parents[1])
+        install(str(artifact) if profile == "base" else f"{artifact}[{profile}]")
+        if profile == "api":
+            # Creating the production app must work before adding TestClient's HTTP transport.
+            run(
+                isolated,
+                "-I",
+                "-c",
+                "from transcription.service import create_app; assert create_app()",
+            )
+            install("httpx")
+        probe = shutil.copy(PROBE, work)
+        run(isolated, "-I", probe, profile)
+
+        tests = []
+        options = []
+        if profile == "base":
+            tests = ["test_semantic_async_bridge.py", "test_compat_contract.py"]
+            options = ["-W", "error"]
+            if real:
+                tests.append("test_smoke_compat.py")
+                audio = Path("benchmarks/data/asr/audio/call_center_narrowband.wav")
+                (work / audio.parent).mkdir(parents=True)
+                shutil.copy(ROOT / audio, work / audio)
+        elif profile in ("emotion", "full", "enrich"):
+            tests = ["test_emotion_checkpoints.py"]
+        if tests:
+            # Install tooling only after first use. Limit discovery and imports to this clean directory.
+            install("pytest")
+            checks = work / "tests"
+            checks.mkdir()
+            (work / "pytest.ini").write_text(
+                "[pytest]\nmarkers =\n    smoke: CPU ASR\n    timeout: test deadline\n"
+            )
+            for test in tests:
+                shutil.copy(ROOT / "tests" / test, checks)
+            run(
+                isolated,
+                "-I",
+                "-m",
+                "pytest",
+                "-q",
+                "--tb=short",
+                "--strict-markers",
+                "-p",
+                "no:cacheprovider",
+                "--confcutdir=.",
+                "--import-mode=importlib",
+                "--junitxml",
+                results / f"{label}.xml",
+                *options,
+                checks,
+            )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dist", type=Path, default=Path("dist"))
+    parser.add_argument("--sha256", required=True, help="Input receipt hash from the build job")
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--python", choices=["3.12", "3.13"], required=True)
+    parser.add_argument("--group", choices=PROFILES)
+    parser.add_argument("--results", type=Path, default=Path("qualification"))
+    parser.add_argument("--real", action="store_true", help="Run real tiny CPU compatibility smoke")
+    args = parser.parse_args()
+
+    all_profiles = [profile for group in PROFILES.values() for profile in group]
+    expected = set(PROJECT["optional-dependencies"]) - TOOLING | {"base"}
+    if sorted(all_profiles) != sorted(expected):
+        raise ValueError("Classify and exercise every declared runtime extra exactly once")
+    document = verify(args.dist, args.sha256, args.commit)
+    profiles = PROFILES[args.group] if args.group else all_profiles
+    results = args.results.resolve()
+    results.mkdir(parents=True, exist_ok=True)
+    constraints = results / "constraints.txt"
+    subprocess.run(
+        [
+            "uv",
+            "export",
+            "--locked",
+            "--all-extras",
+            "--no-emit-project",
+            "--no-hashes",
+            "--output-file",
+            constraints,
+        ],
+        cwd=ROOT,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    for profile in profiles:
+        for filename in sorted(document["artifacts"]):
+            exercise(
+                artifact=(args.dist / filename).resolve(),
+                profile=profile,
+                python=args.python,
+                constraints=constraints,
+                results=results,
+                real=args.real,
+            )
+    summary = dict(
+        document, python=args.python, profiles=profiles, real_cpu=args.real and "base" in profiles
+    )
+    (results / f"{args.group or 'all'}-{args.python}.json").write_text(
+        json.dumps(summary, indent=2) + "\n"
+    )
+
+
+if __name__ == "__main__":
+    main()

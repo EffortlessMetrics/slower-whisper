@@ -77,3 +77,7 @@ tests/ export-ignore
 benchmarks/ export-ignore
 docs/ export-ignore
 *.md export-ignore
+
+# Building from a source archive still needs the description and bundled schema guide.
+/README.md -export-ignore
+/transcription/schemas/README.md -export-ignore

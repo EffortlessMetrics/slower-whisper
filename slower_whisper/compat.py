@@ -1,19 +1,4 @@
-"""Compatibility types for faster-whisper drop-in replacement.
-
-This module provides types that match faster-whisper's public interface,
-allowing slower-whisper to be used as a drop-in replacement:
-
-    # Before
-    from faster_whisper import WhisperModel
-
-    # After
-    from slower_whisper import WhisperModel
-
-The key types are:
-- Segment: Matches faster_whisper.transcribe.Segment (supports both attribute and tuple access)
-- Word: Matches faster_whisper.transcribe.Word
-- TranscriptionInfo: Matches faster_whisper.transcribe.TranscriptionInfo
-"""
+"""Result types for the documented subset of the faster-whisper interface."""
 
 from __future__ import annotations
 
@@ -28,6 +13,42 @@ if TYPE_CHECKING:
     from transcription.models import Word as InternalWord
 
 logger = logging.getLogger(__name__)
+
+LanguageResult = tuple[str, float | None, list[tuple[str, float]] | None]
+
+
+def detection_result(raw: Any) -> LanguageResult:
+    """Preserve unknown measurements and copy valid provider-owned score pairs."""
+    from transcription.exceptions import ASROutputError
+
+    def probability(value: Any) -> float:
+        if type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ASROutputError("Invalid language detection probability")
+        return float(value)
+
+    if (
+        not isinstance(raw, tuple)
+        or len(raw) not in (2, 3)
+        or not isinstance(raw[0], str)
+        or not raw[0].strip()
+    ):
+        raise ASROutputError("Invalid language detection result")
+    confidence = probability(raw[1]) if raw[1] is not None else None
+    scores = None
+    if len(raw) == 3 and raw[2] is not None:
+        if not isinstance(raw[2], list | tuple):
+            raise ASROutputError("Invalid language detection scores")
+        scores = []
+        for item in raw[2]:
+            if (
+                not isinstance(item, tuple | list)
+                or len(item) != 2
+                or not isinstance(item[0], str)
+                or not item[0].strip()
+            ):
+                raise ASROutputError("Invalid language detection score")
+            scores.append((item[0], probability(item[1])))
+    return raw[0], confidence, scores
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,16 +90,16 @@ class Segment:
 
     Attributes:
         id: Segment index (0-based).
-        seek: Seek position (always 0 for compatibility).
+        seek: Backend seek position, or 0 when absent.
         start: Start time in seconds.
         end: End time in seconds.
         text: Transcribed text.
-        tokens: Token IDs (empty list for compatibility).
-        avg_logprob: Average log probability (0.0 for compatibility).
-        compression_ratio: Compression ratio (1.0 for compatibility).
-        no_speech_prob: No-speech probability (0.0 for compatibility).
+        tokens: Token IDs, or an empty list when absent.
+        avg_logprob: Average log probability (0.0 when absent).
+        compression_ratio: Compression ratio (1.0 when absent).
+        no_speech_prob: No-speech probability (0.0 when absent).
         words: Optional list of Word objects with word-level timestamps.
-        temperature: Temperature used (0.0 for compatibility).
+        temperature: Temperature used (0.0 when absent).
     """
 
     __slots__ = (
@@ -246,7 +267,7 @@ class TranscriptionInfo:
 
     Attributes:
         language: Detected or specified language code.
-        language_probability: Confidence in language detection (1.0 default).
+        language_probability: Backend language detection confidence, or None if unknown.
         duration: Total audio duration in seconds.
         duration_after_vad: Duration after VAD filtering (same as duration if no VAD).
         all_language_probs: List of (language, probability) tuples.
@@ -255,7 +276,7 @@ class TranscriptionInfo:
     """
 
     language: str
-    language_probability: float
+    language_probability: float | None
     duration: float
     duration_after_vad: float
     all_language_probs: list[tuple[str, float]] | None
@@ -266,12 +287,15 @@ class TranscriptionInfo:
     def from_transcript(
         cls,
         transcript: Transcript,
-        language_probability: float = 1.0,
+        language_probability: float | None = None,
         transcription_options: dict[str, Any] | None = None,
         vad_options: dict[str, Any] | None = None,
     ) -> TranscriptionInfo:
         """Create TranscriptionInfo from a slower-whisper Transcript."""
-        duration = transcript.duration
+        evidence = transcript.meta or {}
+        duration = evidence.get("asr_duration_sec", transcript.duration)
+        if language_probability is None:
+            language_probability = evidence.get("asr_language_probability")
         # Use VAD duration from transcript if available, otherwise fall back to total duration
         duration_after_vad = getattr(transcript, "duration_after_vad", None)
         if duration_after_vad is None:
@@ -281,7 +305,7 @@ class TranscriptionInfo:
             language_probability=language_probability,
             duration=duration,
             duration_after_vad=duration_after_vad,
-            all_language_probs=[(transcript.language, language_probability)],
+            all_language_probs=evidence.get("asr_all_language_probs"),
             transcription_options=transcription_options or {},
             vad_options=vad_options,
         )

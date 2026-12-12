@@ -40,7 +40,6 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
     "Typing :: Typed",
     "Topic :: Multimedia :: Sound/Audio :: Speech",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -48,7 +47,7 @@ classifiers = [
     "Topic :: Text Processing :: Linguistic",
 ]
 
-# Minimum viable dependencies (Stage 1: Transcription only, ~2.5GB)
+# Core transcription, validation and CLI dependencies
 dependencies = [
     "faster-whisper>=1.2.1,<2",
     "typing-extensions>=4.15.0",
@@ -229,6 +228,9 @@ exclude = [
 [tool.setuptools.package-data]
 transcription = ["py.typed", "schemas/*.json", "schemas/README.md"]
 slower_whisper = ["py.typed"]
+
+[tool.setuptools.exclude-package-data]
+transcription = ["schemas/pr-dossier-v2.schema.json"]
 
 [tool.black]
 line-length = 100

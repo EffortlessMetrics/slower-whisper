@@ -1,0 +1,155 @@
+"""Record and verify the two immutable distribution inputs to installed acceptance."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import tarfile
+import tomllib
+import zipfile
+from email.parser import BytesParser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+REQUIRED = {
+    "transcription/llm_provider.py",
+    "transcription/integrations/langchain_loader.py",
+    "transcription/integrations/llamaindex_reader.py",
+    "transcription/schemas/transcript-v2.schema.json",
+    "transcription/schemas/stream_event.schema.json",
+    "transcription/schemas/receipt-v1.schema.json",
+    "transcription/schemas/README.md",
+    "transcription/_build_info.py",
+    "transcription/py.typed",
+    "slower_whisper/py.typed",
+    "slower_whisper/model.py",
+}
+EXCLUDED = (
+    "transcription/historian/",
+    "transcription/schemas/pr-dossier-v2.schema.json",
+    "integrations/",
+    "scripts/",
+    "benchmarks/",
+    "examples/",
+    "tests/",
+    ".github/",
+    "k8s/",
+    "config/",
+)
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def _files(path: Path) -> dict[str, bytes]:
+    if path.suffix == ".whl":
+        with zipfile.ZipFile(path) as wheel:
+            return {name: wheel.read(name) for name in wheel.namelist() if not name.endswith("/")}
+    with tarfile.open(path) as sdist:
+        files = {}
+        for item in sdist:
+            if item.isfile():
+                stream = sdist.extractfile(item)
+                if stream is None:
+                    raise ValueError(f"Cannot read {item.name}")
+                files[item.name.split("/", 1)[1]] = stream.read()
+        return files
+
+
+def inventory(
+    files: dict[str, bytes], *, wheel: bool, commit: str, build_id: str
+) -> dict[str, bytes]:
+    """Compare the complete installed payload including data files, excluding packaging metadata."""
+    forbidden = {name for name in files if name.startswith(EXCLUDED)}
+    missing = REQUIRED.difference(files)
+    if missing or forbidden:
+        raise ValueError(f"Missing {sorted(missing)}. Repository-only files {sorted(forbidden)}")
+    if wheel:
+        (metadata,) = [data for name, data in files.items() if name.endswith(".dist-info/METADATA")]
+    else:
+        metadata = files["PKG-INFO"]
+    package = BytesParser().parsebytes(metadata, headersonly=True)
+    if (package["Name"], package["Version"]) != (PROJECT["name"], PROJECT["version"]):
+        raise ValueError("Distribution name or version differs from pyproject.toml")
+    if not package.get_payload().strip():
+        raise ValueError("Missing distribution description")
+    if set(package.get_all("Provides-Extra", [])) != set(PROJECT["optional-dependencies"]):
+        raise ValueError("Optional dependency profiles differ from pyproject.toml")
+
+    identity = ast.parse(files["transcription/_build_info.py"])
+    fields = {
+        node.target.id: ast.literal_eval(node.value)
+        for node in identity.body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+    }
+    if fields.get("SOURCE_COMMIT") != commit[:12] or fields.get("BUILD_ID") != build_id:
+        raise ValueError("Embedded build identity does not match the requested build")
+    return {
+        name: content
+        for name, content in files.items()
+        if name.startswith(("transcription/", "slower_whisper/"))
+    }
+
+
+def receipt(directory: Path, commit: str, build_id: str) -> dict:
+    (wheel,) = directory.glob("*.whl")
+    (sdist,) = directory.glob("*.tar.gz")
+    installed = inventory(_files(wheel), wheel=True, commit=commit, build_id=build_id)
+    source = inventory(_files(sdist), wheel=False, commit=commit, build_id=build_id)
+    mismatches = [
+        name for name in installed.keys() | source.keys() if installed.get(name) != source.get(name)
+    ]
+    if mismatches:
+        raise ValueError(f"Wheel and sdist disagree on {sorted(mismatches)}")
+    return {
+        "commit": commit,
+        "build_id": build_id,
+        "version": PROJECT["version"],
+        "artifacts": {path.name: digest(path) for path in (wheel, sdist)},
+    }
+
+
+def record(directory: Path, commit: str, build_id: str) -> str:
+    manifest = directory / "input-receipt.json"
+    document = receipt(directory, commit, build_id)
+    manifest.write_text(json.dumps(document, sort_keys=True, indent=2) + "\n")
+    return digest(manifest)
+
+
+def verify(directory: Path, expected_sha256: str, commit: str) -> dict:
+    """Require an independent hash from the build job before trusting any manifest fields."""
+    manifest = directory / "input-receipt.json"
+    if digest(manifest) != expected_sha256:
+        raise ValueError("Input manifest digest mismatch")
+    document = json.loads(manifest.read_bytes())
+    if document["commit"] != commit:
+        raise ValueError("Input manifest belongs to a different commit")
+    for name, expected in document["artifacts"].items():
+        if name != Path(name).name or digest(directory / name) != expected:
+            raise ValueError(f"Distribution digest mismatch for {name}")
+    if receipt(directory, commit, document["build_id"]) != document:
+        raise ValueError("Unexpected distribution inputs")
+    return document
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dist", type=Path, default=Path("dist"))
+    parser.add_argument("--commit", required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--record", metavar="BUILD_ID")
+    action.add_argument("--verify", metavar="SHA256")
+    args = parser.parse_args()
+    if args.record:
+        print(record(args.dist, args.commit, args.record))
+    else:
+        print(json.dumps(verify(args.dist, args.verify, args.commit), indent=2))
+
+
+if __name__ == "__main__":
+    main()

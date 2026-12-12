@@ -1,34 +1,40 @@
 # slower-whisper
 
-**Know who said what, when, and how they said it — with streaming, topic structure, and stable contracts. Local-first, from any audio file, on your machine.**
+Turn recordings into timestamped transcripts, subtitles and schema-v2 JSON. Run speech recognition locally from Python, the command line or the API. For a live microphone, send mono PCM over a WebSocket and replace partial results until each segment is final.
 
-Transcription gives you words. slower-whisper gives you the whole conversation: speakers, timing, tone, emotion, and topic structure — as stable, versioned JSON you can build on. Local-first. No cloud, no API keys, no per-minute billing.
+This branch contains the **v2 release candidate**. The [installed product checks](docs/INSTALLED_PRODUCT.md) cover Linux on Python 3.12 and 3.13. A published package may lag behind this branch.
 
 [![CI](https://github.com/EffortlessMetrics/slower-whisper/actions/workflows/ci.yml/badge.svg)](https://github.com/EffortlessMetrics/slower-whisper/actions/workflows/ci.yml)
 [![Verify](https://github.com/EffortlessMetrics/slower-whisper/actions/workflows/verify.yml/badge.svg)](https://github.com/EffortlessMetrics/slower-whisper/actions/workflows/verify.yml)
 [![PyPI](https://img.shields.io/pypi/v/slower-whisper)](https://pypi.org/project/slower-whisper/)
-[![Python](https://img.shields.io/badge/python-3.12--3.14-blue)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.12--3.13-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue)](#license)
+
+## Install
+
+Install FFmpeg and libsndfile using your system package manager. The first transcription downloads the selected model unless you have already cached it.
+
+```bash
+python -m pip install slower-whisper
+```
+
+## Transcribe a file
 
 ```python
 from transcription import TranscriptionConfig, transcribe_file
 
-cfg = TranscriptionConfig(model="base", device="auto", language="en")
-transcript = transcribe_file("meeting.wav", root=".", config=cfg)
-
+config = TranscriptionConfig(model="base", device="cpu", word_timestamps=True)
+transcript = transcribe_file("meeting.wav", root=".", config=config)
 print(transcript.full_text)
-print(transcript.segments[0].speaker)       # "spk_0"
-print(transcript.segments[0].audio_state)   # prosody, emotion, timing
+for segment in transcript.segments:
+    print(segment.start, segment.end, segment.text)
 ```
 
-## Install
+Base transcription runs locally without an API key. Optional speaker diarization uses gated model weights. The cloud semantic adapters send text to the selected provider, require credentials and may incur charges.
 
-```bash
-uv add slower-whisper
-# or: pip install slower-whisper
-```
+## Optional packages
 
-Add what you need:
+Install the profiles you need, for example `python -m pip install 'slower-whisper[api,enrich-prosody]'`.
 
 | Extra | What it adds |
 |-------|-------------|
@@ -36,70 +42,54 @@ Add what you need:
 | `enrich-prosody` | Praat-based prosody (`praat-parselmouth`) |
 | `emotion` | Emotion models (`torch`, `torchaudio`, `transformers`) |
 | `diarization` | Speaker diarization (`pyannote.audio`) |
-| `full` | Everything above |
+| `full` or `enrich` | The four audio extras above |
 | `api` | FastAPI service runtime |
-| `semantic-local` | Local semantic LLM runtime (PyTorch + Transformers) |
+| `semantic-local` | Local semantic LLM runtime (PyTorch, Transformers and Accelerate) |
 | `semantic-openai` | OpenAI semantic provider SDK |
 | `semantic-anthropic` | Anthropic semantic provider SDK |
 | `integrations` | LangChain + LlamaIndex adapters |
 
-```bash
-uv sync                              # transcription only
-uv sync --extra full                 # all enrichment
-uv sync --extra full --extra dev     # contributor toolchain
-```
+For a contributor checkout, run `uv sync --locked --extra dev`. See the [installation matrix](docs/INSTALLED_PRODUCT.md) for isolated package tests and the canonical LangChain and LlamaIndex imports.
 
 ## Package Map
 
 | Package | What it is |
 |---------|-----------|
 | `transcription` | Core Python API — batch, file, streaming, enrichment, post-processing |
-| `slower_whisper` | `faster-whisper` drop-in replacement (`WhisperModel`, `Segment`, `Word`) |
+| `slower_whisper` | Migration wrapper for the common `faster-whisper` subset (`WhisperModel`, `Segment`, `Word`) |
 | `slower-whisper` | CLI — `transcribe`, `enrich`, `benchmark`, `export`, `validate` |
 
 ## `faster-whisper` Migration
 
-Change one import:
+The wrapper returns an eager segment list. Use keyword arguments and check for missing measurements, including language confidence.
 
 ```python
-# Before
-from faster_whisper import WhisperModel
-
-# After
 from slower_whisper import WhisperModel
 
-model = WhisperModel("base", device="auto")
-segments, info = model.transcribe("audio.wav", word_timestamps=True)
-
-# slower-whisper extension — full transcript with enrichment
-transcript = model.last_transcript
+model = WhisperModel("base", device="cpu")
+segments, info = model.transcribe("meeting.wav", word_timestamps=True)
+print(info.language, info.language_probability)
+for segment in segments:
+    print(segment.text)
 ```
 
-Full option mapping: [docs/FASTER_WHISPER_MIGRATION.md](docs/FASTER_WHISPER_MIGRATION.md)
+See the [parameter and result contract](docs/FASTER_WHISPER_MIGRATION.md) for VAD defaults, supported model names, input formats and errors.
 
 ## CLI Quickstart
 
 ```bash
-# Transcribe (reads raw_audio/, writes whisper_json/)
-uv run slower-whisper transcribe --root .
-
-# Enrich with prosody + emotion
-uv run slower-whisper enrich --root .
-
-# Benchmark against baselines
-uv run slower-whisper benchmark run --track asr --dataset smoke
-uv run slower-whisper benchmark compare --track asr --dataset smoke --gate
+mkdir -p raw_audio
+cp meeting.wav raw_audio/
+slower-whisper transcribe --root . --model base --device cpu --word-timestamps
+slower-whisper validate whisper_json/meeting.json
 ```
 
-## What You Get
+## Output and streaming
 
-- **Local-first** — all processing on your hardware. No accounts, no rate limits, no per-minute billing.
-- **Beyond words** — speaker diarization, prosody, emotion, semantic annotation as opt-in layers.
-- **Stable contracts** — JSON schema v2 with `schema_version`, `receipt`, and `run_id`. Same input + config = same output.
-- **[Streaming](docs/STREAMING_API.md)** — Live mono PCM with bounded delivery and authenticated, process-local resume. Use file-based transcription for speaker attribution or SSE progress.
-- **Post-processing** — topic segmentation (TF-IDF), turn-taking policies, domain presets for call centers and meetings.
-- **Benchmarks** — ASR WER, diarization DER, emotion, streaming latency — with baseline gating in CI.
-- **`faster-whisper` compatible** — change one import line.
+- **Batch output** includes timestamped segments and a run receipt. JSON schema v2 defines the data format. Text and timing can vary with the model, hardware and decoding settings.
+- **Optional audio analysis** adds within-recording speaker labels, prosody or model-estimated emotion. Enable each explicitly.
+- **[Live transcription](docs/STREAMING_API.md)** accepts 16 kHz mono PCM S16LE with bounded delivery and authenticated, process-local resume. Use one service worker per instance or strict process affinity. File-based diarization is separate.
+- **[Benchmarks](docs/BENCHMARKS.md)** include smoke fixtures for checking that the runners work. Compare quality and latency only with an identified model, dataset and runtime.
 
 ## Documentation
 

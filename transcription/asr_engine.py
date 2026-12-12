@@ -12,6 +12,7 @@ import inspect
 import logging
 import math
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -62,6 +63,53 @@ except Exception as exc:  # pragma: no cover - environment-dependent import
 _faster_whisper_available = _FASTER_WHISPER_AVAILABLE
 
 
+@dataclass(frozen=True, slots=True)
+class WhisperLoadOptions:
+    """Optional faster-whisper loading controls, kept out of the batch defaults."""
+
+    device_index: int | list[int] = 0
+    cpu_threads: int = 0
+    num_workers: int = 1
+    download_root: Path | None = None
+    local_files_only: bool = False
+
+
+def _backend_measurements(info: Any, *, detect_language: bool) -> dict[str, Any]:
+    """Record only supplied, finite measurements for the compatibility result."""
+    evidence: dict[str, Any] = {}
+    duration = getattr(info, "duration", None)
+    if (
+        isinstance(duration, int | float)
+        and not isinstance(duration, bool)
+        and math.isfinite(duration)
+        and duration >= 0
+    ):
+        evidence["asr_duration_sec"] = float(duration)
+    if not detect_language:
+        return evidence
+    probability = getattr(info, "language_probability", None)
+    if (
+        isinstance(probability, int | float)
+        and not isinstance(probability, bool)
+        and 0 <= probability <= 1
+    ):
+        evidence["asr_language_probability"] = float(probability)
+    scores = getattr(info, "all_language_probs", None)
+    if isinstance(scores, list | tuple) and all(
+        isinstance(pair, tuple | list)
+        and len(pair) == 2
+        and isinstance(pair[0], str)
+        and isinstance(pair[1], int | float)
+        and not isinstance(pair[1], bool)
+        and 0 <= pair[1] <= 1
+        for pair in scores
+    ):
+        evidence["asr_all_language_probs"] = [
+            (language, float(score)) for language, score in scores
+        ]
+    return evidence
+
+
 class TranscriptionEngine:
     """Thin, fail-closed wrapper around faster-whisper."""
 
@@ -70,7 +118,11 @@ class TranscriptionEngine:
         cfg: AsrConfig,
         *,
         backend_factory: BackendFactory | None = None,
+        load_options: WhisperLoadOptions | None = None,
     ) -> None:
+        if backend_factory is not None and load_options is not None:
+            raise ValueError("Custom backend factories own their loading options")
+        self._load_options = load_options
         self.cfg = cfg
         self._backend_factory = backend_factory
         self.model_load_attempts: list[dict[str, str]] = []
@@ -107,11 +159,21 @@ class TranscriptionEngine:
                 "The faster-whisper backend is unavailable",
                 context={"backend": "faster-whisper"},
             )
+        options = self._load_options
+        kwargs: dict[str, Any] = {}
+        if options is not None:
+            kwargs.update(
+                device_index=options.device_index,
+                cpu_threads=options.cpu_threads,
+                num_workers=options.num_workers,
+                local_files_only=options.local_files_only,
+            )
         model = WhisperModel(
             self.cfg.model_name,
             device=device,
             compute_type=compute_type,
             download_root=str(download_root),
+            **kwargs,
         )
         return cast(WhisperModelProtocol, model)
 
@@ -147,7 +209,9 @@ class TranscriptionEngine:
             raise unavailable_error
 
         try:
-            paths = CachePaths.from_env().ensure_dirs()
+            download_root = self._load_options.download_root if self._load_options else None
+            if download_root is None:
+                download_root = CachePaths.from_env().ensure_dirs().whisper_root
         except Exception as exc:  # noqa: BLE001 - preserve provider/cache cause locally
             raise ASRModelLoadError(
                 "The ASR model cache could not be prepared",
@@ -166,7 +230,7 @@ class TranscriptionEngine:
                 model = self._load_whisper_model(
                     device=device,
                     compute_type=compute_type,
-                    download_root=paths.whisper_root,
+                    download_root=download_root,
                 )
             except ASRUnavailableError:
                 raise
@@ -389,7 +453,9 @@ class TranscriptionEngine:
             error.__cause__ = cause
         return error
 
-    def _build_segments(self, raw_segments: Iterable[Any]) -> list[Segment]:
+    def _build_segments(
+        self, raw_segments: Iterable[Any], *, word_timestamps: bool | None = None
+    ) -> list[Segment]:
         """Convert validated backend segments into the public model."""
         validated: list[
             tuple[
@@ -405,7 +471,7 @@ class TranscriptionEngine:
                 int,
             ]
         ] = []
-        extract_words = getattr(self.cfg, "word_timestamps", False)
+        extract_words = self.cfg.word_timestamps if word_timestamps is None else word_timestamps
 
         for index, seg in enumerate(raw_segments):
             try:
@@ -534,8 +600,15 @@ class TranscriptionEngine:
             )
         return words
 
-    def transcribe_file(self, audio_path: Path) -> Transcript:
-        """Transcribe one audio file without synthetic fallback output."""
+    def transcribe_file(
+        self, audio_path: Path, *, decoding_options: Mapping[str, Any] | None = None
+    ) -> Transcript:
+        """Transcribe one file, optionally with a complete per-request provider call.
+
+        The compatibility wrapper supplies all of its own decoding controls. Its
+        explicit options must reach the backend intact or fail. Ordinary batch
+        requests retain the existing VAD negotiation for older providers.
+        """
         audio_path = Path(audio_path)
         if not audio_path.exists():
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
@@ -549,7 +622,10 @@ class TranscriptionEngine:
         )
 
         try:
-            result = self._transcribe_with_model(audio_path)
+            if decoding_options is None:
+                result = self._transcribe_with_model(audio_path)
+            else:
+                result = self.model.transcribe(str(audio_path), **decoding_options)
         except ASRInferenceError:
             raise
         except Exception as exc:  # noqa: BLE001 - provider exception remains chained
@@ -569,18 +645,32 @@ class TranscriptionEngine:
 
         raw_segments, info = result
         segments = self._materialize_segments(raw_segments)
-        segment_objects = self._build_segments(segments)
+        segment_objects = self._build_segments(
+            segments,
+            word_timestamps=decoding_options.get("word_timestamps")
+            if decoding_options is not None
+            else None,
+        )
 
         duration_after_vad: float | None = None
         if info is not None and hasattr(info, "duration_after_vad"):
             try:
                 duration_after_vad = float(info.duration_after_vad)
+                if not math.isfinite(duration_after_vad) or duration_after_vad < 0:
+                    duration_after_vad = None
             except (TypeError, ValueError):
                 duration_after_vad = None
 
+        language = self._normalize_language(info)
+        if (
+            language == "unknown"
+            and decoding_options is not None
+            and decoding_options.get("language")
+        ):
+            language = decoding_options["language"]
         transcript = Transcript(
             file_name=audio_path.name,
-            language=self._normalize_language(info),
+            language=language,
             segments=segment_objects,
             duration_after_vad=duration_after_vad,
         )
@@ -590,6 +680,12 @@ class TranscriptionEngine:
             "asr_compute_type": self.cfg.compute_type or "unknown",
             "asr_model_load_attempts": [dict(attempt) for attempt in self.model_load_attempts],
         }
+        if decoding_options is not None:
+            asr_meta.update(
+                _backend_measurements(
+                    info, detect_language=decoding_options.get("language") is None
+                )
+            )
         if self.model_load_warnings:
             asr_meta["asr_model_load_warnings"] = list(self.model_load_warnings)
         transcript.meta = {**(transcript.meta or {}), **asr_meta}

@@ -188,3 +188,6 @@ result-*
 # Note: flake.nix and flake.lock should be committed
 
 /.runs/pr_glass_cockpit/
+
+# Isolated installed-product checks
+/qualification/
