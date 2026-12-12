@@ -1,12 +1,7 @@
 """
 Unified CLI for slower-whisper.
 
-Provides a single entry point with two subcommands:
-- slower-whisper transcribe: Stage 1 transcription
-- slower-whisper enrich: Stage 2 audio enrichment
-
-This replaces the separate slower-whisper and slower-whisper-enrich commands
-with a more coherent interface.
+File processing, transcript analysis, benchmarks and project maintenance.
 """
 
 from __future__ import annotations
@@ -25,6 +20,7 @@ from .benchmark_cli import build_benchmark_parser, handle_benchmark_command
 from .cli_commands.cache import CACHE_NAMES, handle_cache_command
 from .cli_commands.samples import build_samples_parser, handle_samples_command
 from .cli_commands.shared import (
+    CommandParser,
     default_export_path,
     format_size,
     get_cache_size,
@@ -80,9 +76,9 @@ def _setup_progress_logging(show_progress: bool) -> None:
     setup_progress_logging(show_progress)
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser() -> CommandParser:
     """Build the argument parser with subcommands."""
-    parser = argparse.ArgumentParser(
+    parser = CommandParser(
         prog="slower-whisper",
         description="Local transcription and audio enrichment pipeline.",
     )
@@ -567,6 +563,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ============================================================================
     build_integrations_parser(subparsers)
 
+    parser.commands = tuple(subparsers.choices)
     return parser
 
 
@@ -1097,7 +1094,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             and (arguments[1].startswith("-") and arguments[1] not in {"--help", "-h"})
         ):
             arguments.insert(1, "run")
-        args = parser.parse_args(arguments)
+        args = parser.parse_command(arguments)
 
         if args.command == "transcribe":
             return _handle_transcribe_command(args)
