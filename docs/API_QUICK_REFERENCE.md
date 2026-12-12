@@ -128,13 +128,34 @@ enriched = enrich_transcript(
 )
 ```
 
+### Add keywords after the recording has been removed
+
+Disable all three audio features to run the local keyword annotator on saved
+transcripts alone. The directory call reads and updates `whisper_json/`.
+It preserves existing audio measurements.
+
+```python
+text_only = EnrichmentConfig(
+    enable_prosody=False,
+    enable_emotion=False,
+    enable_categorical_emotion=False,
+    enable_semantic_annotator=True,
+    enable_turn_metadata=False,
+    enable_speaker_stats=False,
+)
+annotated = enrich_directory("/path/to/project", text_only)
+```
+
+The single-transcript API keeps its `audio_path` argument. It only needs the
+file when a new audio pass is required.
+
 ## Batch processing results
 
 `transcribe_directory(root, config)` returns the transcripts written or successfully reused by this run in normalized filename order. It leaves unrelated JSON files and previous outputs of failed inputs on disk, outside the returned list. It raises `TranscriptionError` if there are no successful outputs or a selected file cannot be loaded. To read a saved transcript independently, use `load_transcript`.
 
 `transcribe_file` processes only the requested source, even if a previous recording with the same name had a newer modification time. Conversion, inference and serialization run in a staging directory. Files are replaced individually, with the JSON resume marker last. Keep separate roots for concurrent writers or recordings that share a name.
 
-`enrich_directory(root, config)` also returns a list of transcripts. Inspect logs and individual extraction status for skipped or unavailable features. Neither list is a complete per-file failure report.
+`enrich_directory(root, config)` returns successful and reused transcripts. It logs each failed input and raises `EnrichmentError` if none succeeded. Inspect the individual extraction statuses for unavailable features. Neither list is a complete per-file failure report.
 
 For per-file transcription outcomes, use `run_pipeline`. Its `PipelineBatchResult.total_time_seconds` sums successful ASR calls. It excludes normalization, engine creation, reuse, diarization and file writes. A reuse-only batch reports zero and does not load an ASR model. `transcript_paths` lists the successful JSON outputs. Measure elapsed time around the call for end-to-end timing. The example explicitly enables reuse of loadable transcripts. A failed file has status `error` and an `error_message`.
 

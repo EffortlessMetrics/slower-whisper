@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
-from ._batch_plan import TurnsHaveMetadataFn, enrichment_action
+from ._batch_plan import TurnsHaveMetadataFn, audio_requested, enrichment_action
 from .config import EnrichmentConfig, Paths
 from .exceptions import EnrichmentError
 from .models import AUDIO_STATE_VERSION, SCHEMA_VERSION, Transcript
@@ -254,13 +254,13 @@ def _enrich_directory_impl(
             f"JSON directory does not exist: {json_dir}. "
             f"Run transcription first using transcribe_directory() or ensure the project structure is correct."
         )
-    if not audio_dir.exists():
+    json_files = sorted(json_dir.glob("*.json"))
+    if not json_files and audio_requested(config) and not audio_dir.is_dir():
         raise EnrichmentError(
             f"Audio directory does not exist: {audio_dir}. "
             f"Run transcription first to generate normalized audio files in {audio_dir}."
         )
 
-    json_files = sorted(json_dir.glob("*.json"))
     if not json_files:
         raise EnrichmentError(
             f"No JSON transcript files found in {json_dir}. "
@@ -271,24 +271,32 @@ def _enrich_directory_impl(
     errors: list[str] = []
     total = len(json_files)
 
+    def report_failure(path: Path, reason: str, *, exc_info: bool = False) -> None:
+        # A partial batch returns a list of successes. Keep failures visible too.
+        message = f"{path.name}: {reason}"
+        logger.warning("Enrichment failed for %s", message, exc_info=exc_info)
+        errors.append(message)
+
     for idx, json_path in enumerate(json_files, start=1):
         logger.info("[%d/%d] %s", idx, total, json_path.name)
         stem = json_path.stem
         wav_path = audio_dir / f"{stem}.wav"
 
-        if not wav_path.exists():
-            errors.append(f"{json_path.name}: Audio file not found at {wav_path}")
-            continue
-
         try:
             transcript = load_transcript_from_json(json_path)
         except Exception as e:
-            errors.append(f"{json_path.name}: Failed to load transcript - {e}")
+            report_failure(json_path, f"Failed to load transcript - {e}")
             continue
 
         action = enrichment_action(transcript, config, turns_have_metadata)
         if action == "skip":
             enriched_transcripts.append(transcript)
+            continue
+        if action == "enrich" and not wav_path.is_file():
+            if audio_dir.is_dir():
+                report_failure(json_path, f"Audio file not found at {wav_path}")
+            else:
+                report_failure(json_path, f"Audio directory does not exist: {audio_dir}")
             continue
 
         try:
@@ -305,8 +313,7 @@ def _enrich_directory_impl(
                 f"Error: {e}"
             ) from e
         except Exception as e:
-            errors.append(f"{json_path.name}: Enrichment failed - {e}")
-            logger.warning("Enrichment failed for %s: %s", json_path.name, e, exc_info=True)
+            report_failure(json_path, str(e), exc_info=True)
 
     if errors and not enriched_transcripts:
         raise EnrichmentError(
@@ -333,7 +340,7 @@ def _enrich_transcript_impl(
     if action == "skip":
         return transcript
 
-    if not audio_path.exists():
+    if action == "enrich" and not audio_path.is_file():
         raise EnrichmentError(
             f"Audio file not found: {audio_path}. "
             f"Ensure the audio file exists and the path is correct."

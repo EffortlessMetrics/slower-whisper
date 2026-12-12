@@ -130,7 +130,7 @@ slower-whisper transcribe --config config/transcribe.json --language en
 
 ## Command: `slower-whisper enrich`
 
-Enrich existing transcripts with prosody and emotion. Requires Stage 1 outputs (`whisper_json/`, `input_audio/`).
+Use transcripts from `whisper_json/`. A matching WAV in `input_audio/` is required for new audio measurements. You can add text annotations or reuse existing audio measurements after removing the WAV.
 
 ```bash
 slower-whisper enrich --help
@@ -149,8 +149,11 @@ slower-whisper enrich --help
 | `--enable-prosody / --no-enable-prosody` | `True` | Extract prosody features |
 | `--enable-emotion / --no-enable-emotion` | `True` | Extract dimensional emotion |
 | `--enable-categorical-emotion / --no-enable-categorical-emotion` | `False` | Extract categorical emotions (slower) |
+| `--enable-semantics / --no-enable-semantics` | `False` | Add local keyword annotations to the transcript |
+| `--enable-turn-metadata / --no-enable-turn-metadata` | `True` | Annotate speaker turns |
+| `--enable-speaker-stats / --no-enable-speaker-stats` | `True` | Compute speaker aggregates |
 | `--enable-speaker-analytics / --no-enable-speaker-analytics` | `None` | Enable both turn metadata and speaker stats (overrides individual flags) |
-| `--device {cpu,cuda}` | `cpu` | Device for emotion model inference |
+| `--device {auto,cpu,cuda}` | `cpu` | Device for emotion model inference |
 | `--pause-threshold FLOAT` | `None` | Min pause (seconds) to split turns for same speaker |
 
 **Examples**
@@ -170,6 +173,10 @@ slower-whisper enrich --config config/enrich.json --skip-existing
 
 # Enable speaker analytics (turn metadata + speaker stats)
 slower-whisper enrich --enable-speaker-analytics
+
+# Add keyword tags without opening audio or running an emotion model
+slower-whisper enrich --enable-semantics --no-enable-speaker-analytics \
+  --no-enable-prosody --no-enable-emotion --no-enable-categorical-emotion
 ```
 
 ---
