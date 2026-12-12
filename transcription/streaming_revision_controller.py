@@ -70,7 +70,10 @@ class PCMChunkEnergyClassifier:
         sample_count = len(pcm_s16le) // 2
         if sample_count == 0:
             return False
-        sum_squares = sum(sample * sample for (sample,) in struct.iter_unpack("<h", pcm_s16le))
+        # Frames are bounded by PCMFrameBuffer. Decode S16LE once and keep
+        # the sum exact even for a full frame of negative full-scale samples.
+        samples = struct.unpack(f"<{sample_count}h", pcm_s16le)
+        sum_squares = math.sumprod(samples, samples)
         normalized_rms = math.sqrt(sum_squares / sample_count) / 32_768.0
         return normalized_rms > self.threshold
 

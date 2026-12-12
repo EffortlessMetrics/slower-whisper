@@ -1,33 +1,22 @@
-"""Streaming ASR adapter for WebSocket real-time transcription.
+"""Compatibility adapter for direct chunked transcription.
 
-Adapts batch faster-whisper for streaming use via VAD-triggered chunked transcription.
-Since faster-whisper has no native streaming mode, this adapter implements a
-VAD-triggered approach:
-
-1. Audio chunks arrive as PCM bytes
-2. Audio is buffered internally as float32 numpy array
-3. Energy-based VAD detects speech boundaries
-4. Complete speech segments are transcribed using faster-whisper
-5. Results are returned as StreamChunk objects
-
-This provides reasonable streaming latency while leveraging the full
-accuracy of faster-whisper's batch transcription.
+The adapter buffers one PCM window, tests recent audio for silence and
+projects model segments onto a sample clock. The public WebSocket route
+uses the revision-aware controller in streaming_revision_controller.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import tempfile
-import wave
+import math
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from .streaming import StreamChunk
-from .streaming_pcm import pcm_s16le_to_float32
+from .streaming_pcm import pcm_s16le_to_float32, temporary_pcm_wav
 
 if TYPE_CHECKING:
     from .asr_engine import WhisperModelProtocol
@@ -62,28 +51,6 @@ class StreamingASRConfig:
 
 
 @dataclass
-class VADState:
-    """Internal state for voice activity detection.
-
-    Tracks speech/silence transitions and accumulated audio for
-    determining when to trigger transcription.
-    """
-
-    # Current speech detection state
-    is_speech_active: bool = False
-
-    # Audio accumulated during current speech segment
-    speech_start_sample: int = 0
-    speech_end_sample: int = 0
-
-    # Silence tracking for segment finalization
-    silence_start_sample: int | None = None
-
-    # Total samples processed (for absolute timestamps)
-    total_samples_processed: int = 0
-
-
-@dataclass
 class TranscriptionSegment:
     """Internal representation of a transcribed segment.
 
@@ -91,8 +58,8 @@ class TranscriptionSegment:
     before conversion to StreamChunk.
     """
 
-    start: float  # Start time in seconds (absolute)
-    end: float  # End time in seconds (absolute)
+    start: float  # Seconds relative to the decoded window
+    end: float
     text: str
     is_final: bool = False
 
@@ -101,7 +68,7 @@ class StreamingASRAdapter:
     """Adapts batch faster-whisper for streaming use via VAD-triggered chunked transcription.
 
     This adapter enables real-time transcription by:
-    1. Buffering incoming PCM audio as float32 numpy arrays
+    1. Buffering at most one pending PCM window
     2. Using energy-based VAD to detect speech boundaries
     3. Transcribing complete speech segments using faster-whisper
     4. Returning results as StreamChunk objects compatible with StreamingSession
@@ -137,27 +104,28 @@ class StreamingASRAdapter:
         self.model = model
         self.config = config or StreamingASRConfig()
 
-        # Audio buffer (float32, mono, 16kHz)
-        self._audio_buffer: np.ndarray = np.array([], dtype=np.float32)
-
-        # VAD state
-        self._vad_state = VADState()
-
-        # Pending speech audio for transcription
-        self._pending_speech: np.ndarray = np.array([], dtype=np.float32)
-
-        # Track absolute time offset for accurate timestamps
-        self._time_offset: float = 0.0
-
-        # Samples per second (for timestamp calculation)
         self._samples_per_sec = self.config.sample_rate
+        if self._samples_per_sec != 16_000:
+            raise ValueError("StreamingASRAdapter requires 16 kHz PCM")
+        for field in ("min_chunk_duration_sec", "vad_silence_duration_sec"):
+            value = getattr(self.config, field)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{field} must be finite and nonnegative")
+        if not 0.0 <= self.config.vad_energy_threshold <= 1.0:
+            raise ValueError("vad_energy_threshold must be finite and within [0, 1]")
+        max_samples = self.config.max_chunk_duration_sec * self._samples_per_sec
+        if not math.isfinite(max_samples) or max_samples < 1:
+            raise ValueError("max_chunk_duration_sec must cover a finite, positive sample count")
+        self._max_samples = int(max_samples)
+        self._pending_pcm = bytearray()
+        self._consumed_samples = 0
 
         logger.debug(
             "StreamingASRAdapter initialized: config=%s",
             self.config,
         )
 
-    def _pcm_bytes_to_float32(self, pcm_bytes: bytes) -> np.ndarray:
+    def _pcm_bytes_to_float32(self, pcm_bytes: bytes | bytearray) -> np.ndarray:
         """Convert PCM S16LE bytes to float32 numpy array.
 
         Args:
@@ -192,85 +160,43 @@ class StreamingASRAdapter:
             List of booleans indicating speech presence for each frame.
         """
         frame_size = int(self.config.sample_rate * frame_size_ms / 1000)
+        if frame_size <= 0:
+            raise ValueError("frame_size_ms must cover at least one sample")
         num_frames = len(audio) // frame_size
+        if not num_frames:
+            return []
+        frames = audio[: num_frames * frame_size].reshape(num_frames, frame_size)
+        energies = np.sqrt(np.mean(np.square(frames), axis=1))
+        # The old scalar test compared a Python float. A float32 comparison
+        # can round a threshold just below an observed RMS up to equality.
+        decisions: list[bool] = (
+            energies.astype(np.float64) > self.config.vad_energy_threshold
+        ).tolist()
+        return decisions
 
-        speech_frames = []
-        for i in range(num_frames):
-            frame = audio[i * frame_size : (i + 1) * frame_size]
-            energy = self._calculate_energy(frame)
-            speech_frames.append(energy > self.config.vad_energy_threshold)
-
-        return speech_frames
-
-    def _process_vad(
-        self,
-        new_audio: np.ndarray,
-    ) -> tuple[np.ndarray | None, bool]:
-        """Process audio through VAD to detect speech segments.
-
-        Updates internal VAD state and determines when to trigger transcription.
-
-        Args:
-            new_audio: New audio samples to process.
-
-        Returns:
-            Tuple of (audio_to_transcribe, is_final):
-            - audio_to_transcribe: Speech audio ready for transcription, or None
-            - is_final: Whether this is a finalized segment (silence detected)
-        """
-        if len(new_audio) == 0:
+    def _process_vad(self, audio: np.ndarray) -> tuple[np.ndarray | None, bool]:
+        """Select the part to decode and whether to retire the entire window."""
+        if len(audio) >= self._max_samples:
+            return audio, True
+        if len(audio) < self.config.min_chunk_duration_sec * self._samples_per_sec:
             return None, False
 
-        # Append new audio to pending speech buffer
-        self._pending_speech = np.concatenate([self._pending_speech, new_audio])
+        silence = int(self.config.vad_silence_duration_sec * self._samples_per_sec)
+        if 0 < silence <= len(audio):
+            recent = audio[-silence:]
+            frame_ms = 30
+            decisions = self._detect_speech_frames(recent, frame_ms)
+            frame_samples = self._samples_per_sec * frame_ms // 1000
+            tail = recent[len(decisions) * frame_samples :]
+            # A non-integral number of frames (e.g. 800 ms) can end in
+            # speech. Only trim the interval if every sample was examined.
+            if (
+                not any(decisions)
+                and self._calculate_energy(tail) <= self.config.vad_energy_threshold
+            ):
+                return (audio[:-silence] if len(audio) > silence else None), True
 
-        # Calculate current duration
-        pending_duration = len(self._pending_speech) / self._samples_per_sec
-
-        # Check if we have enough audio
-        if pending_duration < self.config.min_chunk_duration_sec:
-            return None, False
-
-        # Force transcription if we've hit max duration
-        if pending_duration >= self.config.max_chunk_duration_sec:
-            audio_to_transcribe = self._pending_speech.copy()
-            self._pending_speech = np.array([], dtype=np.float32)
-            logger.debug(
-                "Force transcription at max duration: %.2f sec",
-                pending_duration,
-            )
-            return audio_to_transcribe, False
-
-        # Analyze recent audio for silence
-        # Look at the last vad_silence_duration_sec of audio
-        silence_samples = int(self.config.vad_silence_duration_sec * self._samples_per_sec)
-        if len(self._pending_speech) >= silence_samples:
-            recent_audio = self._pending_speech[-silence_samples:]
-            speech_frames = self._detect_speech_frames(recent_audio)
-
-            # If all recent frames are silence, finalize the segment
-            if speech_frames and not any(speech_frames):
-                # Trim silence from the end
-                audio_to_transcribe = self._pending_speech[:-silence_samples]
-                if len(audio_to_transcribe) > 0:
-                    self._pending_speech = np.array([], dtype=np.float32)
-                    logger.debug(
-                        "Finalize segment on silence: %.2f sec",
-                        len(audio_to_transcribe) / self._samples_per_sec,
-                    )
-                    return audio_to_transcribe, True
-                else:
-                    # Only silence, discard it
-                    self._pending_speech = np.array([], dtype=np.float32)
-                    return None, False
-
-        # Not enough audio or speech ongoing - return partial if we have min duration
-        if pending_duration >= self.config.min_chunk_duration_sec:
-            # Return a copy for partial transcription without clearing buffer
-            # This enables showing partial results while accumulating more audio
-            return self._pending_speech.copy(), False
-
-        return None, False
+        return audio, False
 
     async def _transcribe_audio(
         self,
@@ -293,16 +219,6 @@ class StreamingASRAdapter:
         def _sync_transcribe() -> list[TranscriptionSegment]:
             """Synchronous transcription worker."""
             try:
-                # Check minimum audio length (faster-whisper requires at least 400ms)
-                min_samples = int(0.4 * self._samples_per_sec)
-                if len(audio) < min_samples:
-                    logger.debug(
-                        "Audio too short for transcription: %d samples (need %d)",
-                        len(audio),
-                        min_samples,
-                    )
-                    return []
-
                 # Build kwargs for transcribe
                 kwargs: dict[str, Any] = {
                     "beam_size": self.config.beam_size,
@@ -363,19 +279,9 @@ class StreamingASRAdapter:
         Returns:
             List of TranscriptionSegment objects.
         """
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
-            tmp_path = Path(tmp.name)
-
-            # Convert float32 to int16 for WAV
-            int16_audio = (audio * 32767).astype(np.int16)
-
-            # Write WAV file
-            with wave.open(str(tmp_path), "wb") as wav:
-                wav.setnchannels(1)
-                wav.setsampwidth(2)  # 16-bit
-                wav.setframerate(self.config.sample_rate)
-                wav.writeframes(int16_audio.tobytes())
-
+        # PCM decoded with 1/32768 round-trips exactly, including -32768.
+        pcm = (audio * 32768.0).clip(-32768, 32767).astype("<i2").tobytes()
+        with temporary_pcm_wav(pcm, self._samples_per_sec) as tmp_path:
             # Transcribe from file
             segments_iter, _info = self.model.transcribe(str(tmp_path), **kwargs)
 
@@ -393,161 +299,69 @@ class StreamingASRAdapter:
 
             return segments
 
-    def _segments_to_chunks(
-        self,
-        segments: list[TranscriptionSegment],
-        audio_duration: float,
-    ) -> list[StreamChunk]:
-        """Convert TranscriptionSegments to StreamChunk format.
+    async def _decode_pending(self, *, flush: bool = False) -> list[StreamChunk]:
+        """Project one window onto the original sample clock, including skipped silence."""
+        sample_count = len(self._pending_pcm) // 2
+        if not sample_count:
+            return []
+        if not flush and sample_count < min(
+            self._max_samples, self.config.min_chunk_duration_sec * self._samples_per_sec
+        ):
+            return []
+        samples = self._pcm_bytes_to_float32(self._pending_pcm)
+        audio, final = (samples, True) if flush else self._process_vad(samples)
+        start = self._consumed_samples / self._samples_per_sec
+        segments = await self._transcribe_audio(audio) if audio is not None else []
 
-        Adjusts timestamps to absolute time in the stream.
+        if final:
+            self._consumed_samples += sample_count
+            self._pending_pcm.clear()
 
-        Args:
-            segments: Transcription segments with relative timestamps.
-            audio_duration: Duration of the transcribed audio segment.
-
-        Returns:
-            List of StreamChunk objects with absolute timestamps.
-        """
-        chunks: list[StreamChunk] = []
-
-        for seg in segments:
-            # Adjust timestamps to absolute stream time
-            abs_start = self._time_offset + seg.start
-            abs_end = self._time_offset + seg.end
-
-            chunk: StreamChunk = {
-                "start": abs_start,
-                "end": abs_end,
-                "text": seg.text,
-                "speaker_id": None,  # Streaming adapter doesn't do diarization
+        return [
+            {
+                "start": start + segment.start,
+                "end": start + segment.end,
+                "text": segment.text,
+                "speaker_id": None,
             }
-            chunks.append(chunk)
-
-        return chunks
+            for segment in segments
+        ]
 
     async def ingest_audio(self, pcm_bytes: bytes) -> list[StreamChunk]:
-        """Ingest PCM audio bytes and return any resulting transcription chunks.
+        """Ingest complete 16 kHz mono S16LE samples and return absolute-time chunks.
 
-        This is the main entry point for streaming audio. Audio is buffered
-        and processed through VAD to detect speech segments. When a complete
-        speech segment is detected, it is transcribed and returned as StreamChunk
-        objects.
-
-        Args:
-            pcm_bytes: Raw PCM audio in signed 16-bit little-endian format (PCM_S16LE).
-                      Expected sample rate is configured in StreamingASRConfig.
-
-        Returns:
-            List of StreamChunk objects (may be empty if no transcription ready).
-
-        Example:
-            >>> chunks = await adapter.ingest_audio(audio_bytes)
-            >>> for chunk in chunks:
-            ...     session.ingest_chunk(chunk)  # Feed to StreamingSession
+        A single call can cross multiple maximum windows. A partial decode
+        keeps the current window and its original time offset until finalized.
         """
-        if not pcm_bytes:
-            return []
-
-        # Convert PCM to float32
-        new_audio = self._pcm_bytes_to_float32(pcm_bytes)
-
-        # Append to buffer
-        self._audio_buffer = np.concatenate([self._audio_buffer, new_audio])
-
-        # Process through VAD
-        audio_to_transcribe, is_final = self._process_vad(new_audio)
-
-        if audio_to_transcribe is None:
-            return []
-
-        # Transcribe the audio
-        segments = await self._transcribe_audio(audio_to_transcribe)
-
-        if not segments:
-            return []
-
-        # Calculate audio duration for time offset update
-        audio_duration = len(audio_to_transcribe) / self._samples_per_sec
-
-        # Convert to StreamChunk format
-        chunks = self._segments_to_chunks(segments, audio_duration)
-
-        # Update time offset if this was a finalized segment
-        if is_final:
-            self._time_offset += audio_duration
-
-        logger.debug(
-            "Transcribed %d chunks from %.2f sec audio (final=%s)",
-            len(chunks),
-            audio_duration,
-            is_final,
-        )
-
+        if len(pcm_bytes) % 2:
+            raise ValueError("PCM must contain complete 16-bit samples")
+        remaining = memoryview(pcm_bytes)
+        chunks: list[StreamChunk] = []
+        while remaining:
+            take = min(len(remaining), self._max_samples * 2 - len(self._pending_pcm))
+            self._pending_pcm.extend(remaining[:take])
+            remaining = remaining[take:]
+            chunks.extend(await self._decode_pending())
         return chunks
 
     async def flush(self) -> list[StreamChunk]:
-        """Flush any remaining audio buffer and return final transcription.
-
-        Call this at end-of-stream to ensure all accumulated audio is
-        transcribed, even if it doesn't meet the normal VAD criteria.
-
-        Returns:
-            List of final StreamChunk objects.
-        """
-        if len(self._pending_speech) == 0:
-            return []
-
-        # Transcribe whatever we have left
-        segments = await self._transcribe_audio(self._pending_speech)
-
-        if not segments:
-            self._pending_speech = np.array([], dtype=np.float32)
-            return []
-
-        # Calculate audio duration
-        audio_duration = len(self._pending_speech) / self._samples_per_sec
-
-        # Convert to StreamChunk format
-        chunks = self._segments_to_chunks(segments, audio_duration)
-
-        # Update time offset
-        self._time_offset += audio_duration
-
-        # Clear buffer
-        self._pending_speech = np.array([], dtype=np.float32)
-
-        logger.debug("Flushed %d final chunks from %.2f sec audio", len(chunks), audio_duration)
-
-        return chunks
+        """Decode the remaining samples once, even for a short final window."""
+        return await self._decode_pending(flush=True)
 
     def reset(self) -> None:
-        """Reset adapter state for a new stream.
-
-        Clears all internal buffers and resets time tracking.
-        Useful when reusing an adapter for a new session.
-        """
-        self._audio_buffer = np.array([], dtype=np.float32)
-        self._pending_speech = np.array([], dtype=np.float32)
-        self._vad_state = VADState()
-        self._time_offset = 0.0
-        logger.debug("StreamingASRAdapter reset")
+        """Clear pending audio and restart the sample clock for a new stream."""
+        self._pending_pcm.clear()
+        self._consumed_samples = 0
 
     @property
     def buffer_duration_sec(self) -> float:
-        """Return current buffer duration in seconds.
-
-        Useful for monitoring backpressure or debugging.
-        """
-        return len(self._audio_buffer) / self._samples_per_sec
+        """Cumulative audio received since reset, including finalized windows."""
+        return (self._consumed_samples + len(self._pending_pcm) // 2) / self._samples_per_sec
 
     @property
     def pending_duration_sec(self) -> float:
-        """Return duration of pending speech audio in seconds.
-
-        Audio accumulated since last transcription.
-        """
-        return len(self._pending_speech) / self._samples_per_sec
+        """Duration of the audio still retained in memory."""
+        return len(self._pending_pcm) / (2 * self._samples_per_sec)
 
 
 __all__ = [

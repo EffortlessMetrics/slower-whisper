@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 
-def pcm_s16le_to_float32(pcm: bytes) -> np.ndarray:
+def pcm_s16le_to_float32(pcm: bytes | bytearray) -> np.ndarray:
     """Decode complete mono S16LE samples on the same scale as faster-whisper."""
     import numpy as np
 

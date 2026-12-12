@@ -122,3 +122,22 @@ The `Incremental ASR Contract` workflow proves on Python 3.12 and 3.13:
 The `WebSocket Real ASR Contract` additionally proves that the public installed
 route uses this core with the process-owned engine, stable envelope identity,
 bounded silence, and sanitized terminal failure.
+
+## Direct use of the older adapter
+
+`StreamingASRAdapter` remains available to Python callers with their own model.
+It accepts complete S16LE samples at 16 kHz and returns chunks with absolute
+timestamps. A call that crosses `max_chunk_duration_sec` can return multiple
+windows. A partial decode keeps the current origin. An empty result, a forced
+split or a trimmed silent tail advances the clock by the full number of samples
+consumed. `flush()` sends any remaining audio once, including a final window
+shorter than 400 ms. `reset()` starts a new sample clock.
+
+`buffer_duration_sec` continues to report total input time since reset. The
+adapter stores an integer sample count and at most one pending window of PCM.
+Check `pending_duration_sec` to see how much audio it retains. The caller owns
+the original input message.
+
+This adapter can decode the same prefix more than once as the window grows.
+For packetization-independent revisions, final event identities and replay,
+use the public `/stream` contract above.
