@@ -32,6 +32,8 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Fixed
 
+- All [LibriSpeech setup commands](docs/LIBRISPEECH_SETUP.md) use the runner's cache location. Three corrected archive digests, full extraction checks and a split-aware dry run prevent misleading verification results.
+
 - Empty configuration files preserve environment settings for transcription and enrichment.
 - Preserve unreadable batch outputs on resume. Preserve subtitle timing, text and cue boundaries on export.
 - Use trained emotion classifiers and report incompatible checkpoints. Test the advertised optional profiles from both distributions.

@@ -1240,7 +1240,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     try:
         parser = build_parser()
-        args = parser.parse_args(argv)
+        arguments = list(argv if argv is not None else sys.argv[1:])
+        # Earlier benchmark examples put run options directly after the command.
+        if (
+            arguments[:1] == ["benchmark"]
+            and len(arguments) > 1
+            and (arguments[1].startswith("-") and arguments[1] not in {"--help", "-h"})
+        ):
+            arguments.insert(1, "run")
+        args = parser.parse_args(arguments)
 
         if args.command == "transcribe":
             return _handle_transcribe_command(args)

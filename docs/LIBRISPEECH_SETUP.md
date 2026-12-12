@@ -1,209 +1,76 @@
-# LibriSpeech Setup for ASR Evaluation
+# LibriSpeech setup
 
-This guide explains how to set up the **LibriSpeech ASR corpus** for evaluating slower-whisper's transcription accuracy using Word Error Rate (WER) and Character Error Rate (CER) metrics.
+Use these English audiobook recordings to measure offline recognition or incremental processing. The [OpenSLR release](https://www.openslr.org/12/) is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Retain attribution when sharing results. Keep the recordings outside the repository.
 
-## Quick Start
+## Quick start
 
-```bash
-# Download and setup test-clean (recommended for evaluation)
-python scripts/setup_benchmark_datasets.py setup librispeech-test-clean
-
-# Or use the fetch script
-python scripts/fetch_datasets.py fetch --dataset librispeech-test-clean
-
-# Run ASR benchmark
-slower-whisper benchmark run --track asr --dataset librispeech --split test-clean
-```
-
-## Overview
-
-LibriSpeech is the gold standard benchmark for evaluating ASR systems on English speech. It consists of ~1000 hours of read English speech derived from LibriVox audiobooks.
-
-**Key characteristics:**
-- **Source:** Public domain audiobooks from LibriVox
-- **Language:** English only
-- **Audio:** 16 kHz FLAC, single channel
-- **License:** CC-BY-4.0 (free to use with attribution)
-- **Quality:** Clean studio recordings
-
-## Available Splits
-
-| Split | Hours | Samples | Speakers | Quality | Purpose |
-|-------|-------|---------|----------|---------|---------|
-| test-clean | 5.4 | 2,620 | 40 | High | Final evaluation |
-| dev-clean | 5.4 | 2,703 | 40 | High | Development/tuning |
-| test-other | 5.1 | 2,939 | 33 | Challenging | Robustness evaluation |
-| dev-other | 5.3 | 2,864 | 33 | Challenging | Robustness tuning |
-
-### Recommended Usage
-
-| Scenario | Split(s) |
-|----------|----------|
-| Quick smoke test | Use built-in `smoke` dataset |
-| Standard evaluation | test-clean |
-| Development/tuning | dev-clean |
-| Robustness testing | test-other |
-| Full evaluation | test-clean + test-other |
-
-## Setup Instructions
-
-### Option 1: Automated Setup (Recommended)
-
-Use the setup script for automatic download and verification:
+Run these commands from a checkout using Python 3.12 or 3.13. The dataset installer uses the standard library. The scoring command needs the locked development environment, including `jiwer`. Initial use of an ASR model can download weights.
 
 ```bash
-# Download a single split
+uv sync --locked --extra dev
 python scripts/setup_benchmark_datasets.py setup librispeech-test-clean
-
-# Download all splits
-python scripts/setup_benchmark_datasets.py setup --all-librispeech
-
-# Verify installation
 python scripts/setup_benchmark_datasets.py verify librispeech-test-clean
+uv run --locked slower-whisper benchmark run --track asr \
+  --dataset librispeech --split test-clean --limit 5 --dry-run
+./scripts/ci-benchmarks.sh --track asr --dataset librispeech --split test-clean --limit 5
 ```
 
-### Option 2: Manual Download
+The preview prints the selected split and the first few matching utterance IDs. It can describe a manifest before downloading audio. Run `verify` separately to check the entire installation. A limit of five exercises the setup. Use the full split for any split-level accuracy claim.
 
-1. **Download from OpenSLR:**
+## Available splits
 
-   ```bash
-   # Create benchmarks directory
-   BENCHMARKS_ROOT="${HOME}/.cache/slower-whisper/benchmarks"
-   mkdir -p "${BENCHMARKS_ROOT}/librispeech"
-   cd "${BENCHMARKS_ROOT}/librispeech"
+| Manifest | Recordings | Speakers | Hours | Compressed bytes |
+| --- | ---: | ---: | ---: | ---: |
+| [test-clean](../benchmarks/datasets/asr/librispeech-test-clean/manifest.json) | 2,620 | 40 | 5.4 | 346,663,984 |
+| [test-other](../benchmarks/datasets/asr/librispeech-test-other/manifest.json) | 2,939 | 33 | 5.1 | 328,757,843 |
+| [dev-clean](../benchmarks/datasets/asr/librispeech-dev-clean/manifest.json) | 2,703 | 40 | 5.4 | 337,926,286 |
+| [dev-other](../benchmarks/datasets/asr/librispeech-dev-other/manifest.json) | 2,864 | 33 | 5.3 | 314,305,928 |
 
-   # Download test-clean (346 MB)
-   wget https://www.openslr.org/resources/12/test-clean.tar.gz
+Use the development splits while choosing settings. Keep the test splits for held-out evaluation and report clean and other separately. Each recording has mono 16 kHz FLAC audio and a normalized English reference. The four archives together require about 1.33 GB for download. Allow additional space for extraction and any previous copies.
 
-   # Verify SHA256
-   echo "39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23  test-clean.tar.gz" | sha256sum -c
+## Download checksums
 
-   # Extract
-   tar -xzf test-clean.tar.gz
+Each linked manifest contains its archive URL, exact size and SHA-256. We cross-checked all four digests with [TorchAudio 2.8.0](https://github.com/pytorch/audio/blob/v2.8.0/src/torchaudio/datasets/librispeech.py) and [TensorFlow Datasets 4.9.9](https://github.com/tensorflow/datasets/blob/v4.9.9/tensorflow_datasets/datasets/librispeech/checksums.tsv). Updating a source requires a fresh review of its size, digest, licence and resulting selection.
 
-   # Clean up
-   rm test-clean.tar.gz
-   ```
+The installer counts bytes and hashes the archive before extraction. In a temporary directory it checks speaker and recording counts and requires each reference to have exactly one matching FLAC file. It records file hashes, attribution and the archive identity in `.slower-whisper-index.json` under the split. Later verification reads all chapter references and recordings. A changed file or a missing index fails the check.
 
-2. **Verify structure:**
+## Cache and recovery
 
-   ```bash
-   ls "${BENCHMARKS_ROOT}/librispeech/LibriSpeech/test-clean/"
-   # Should show speaker directories: 1089, 1188, 1221, ...
-   ```
+The reader and all three setup commands use `$SLOWER_WHISPER_BENCHMARKS/librispeech/LibriSpeech/<split>`. If unset, the benchmark root is `$SLOWER_WHISPER_CACHE_ROOT/benchmarks` or `~/.cache/slower-whisper/benchmarks`. A typical chapter contains the following files.
 
-### Expected Directory Structure
-
-After setup, the directory structure should be:
-
-```
-~/.cache/slower-whisper/benchmarks/librispeech/
-└── LibriSpeech/
-    ├── test-clean/
-    │   ├── 1089/
-    │   │   ├── 134686/
-    │   │   │   ├── 1089-134686.trans.txt
-    │   │   │   ├── 1089-134686-0000.flac
-    │   │   │   ├── 1089-134686-0001.flac
-    │   │   │   └── ...
-    │   │   └── 134691/
-    │   │       └── ...
-    │   └── 1188/
-    │       └── ...
-    ├── dev-clean/
-    │   └── ...
-    ├── test-other/
-    │   └── ...
-    └── dev-other/
-        └── ...
+```text
+librispeech/LibriSpeech/test-clean/1089/134686/
+  1089-134686.trans.txt
+  1089-134686-0000.flac
+  1089-134686-0001.flac
 ```
 
-The structure is: `<split>/<speaker_id>/<chapter_id>/<files>`
-
-### Transcript Format
-
-Each chapter directory contains a `.trans.txt` file with format:
-
-```
-<utterance_id> <normalized transcript>
-```
-
-Example (`1089-134686.trans.txt`):
-```
-1089-134686-0000 HE HOPED THERE WOULD BE STEW FOR DINNER TURNIPS AND CARROTS AND BRUISED POTATOES AND FAT MUTTON PIECES TO BE LADLED OUT IN THICK PEPPERED FLOUR FATTENED SAUCE
-1089-134686-0001 STUFF IT INTO YOU HIS BELLY COUNSELLED HIM
-```
-
-**Note:** Transcripts are normalized (uppercase, no punctuation) per LibriSpeech conventions.
-
-## Running Benchmarks
-
-### Basic ASR Evaluation
+Use the first example to import an archive you already have. The other commands verify the same installation.
 
 ```bash
-# Evaluate on test-clean (full)
-slower-whisper benchmark run --track asr --dataset librispeech --split test-clean
-
-# Quick evaluation (first 50 samples)
-slower-whisper benchmark run --track asr --dataset librispeech --split test-clean --limit 50
-
-# Verbose output with per-sample details
-slower-whisper benchmark run --track asr --dataset librispeech --split test-clean --limit 10 -v
+python scripts/setup_benchmark_datasets.py setup librispeech-test-clean --archive /path/to/test-clean.tar.gz
+python scripts/fetch_datasets.py verify --dataset librispeech-test-clean
+python scripts/download_datasets.py --dataset librispeech-test-clean --verify
 ```
 
-### Comparison with Baseline
+An existing split is rechecked and reused. If the original directory was manually unpacked or fails verification, add `--force` to the setup command with a verified source. The installer stages a complete replacement first and retains the old directory under a separate name. Inspect the printed backup path before deciding when to remove it. An older download under `asr/librispeech-<split>` can be kept while installing the verified copy. The runner reads the canonical location above.
+
+## Running benchmarks
 
 ```bash
-# Compare current results against baseline
-slower-whisper benchmark compare --track asr --dataset librispeech --split test-clean
-
-# Gate mode (fail CI if regression)
-slower-whisper benchmark compare --track asr --dataset librispeech --split test-clean --gate
+export SLOWER_WHISPER_MODEL=base
+export SLOWER_WHISPER_DEVICE=cpu
+export SLOWER_WHISPER_COMPUTE_TYPE=int8
+export SLOWER_WHISPER_LANGUAGE=en
+uv run --locked slower-whisper benchmark run --track asr \
+  --dataset librispeech-test-clean --output benchmark-results/test-clean.json
+uv run --locked slower-whisper benchmark run --track streaming \
+  --dataset librispeech --split dev-other --limit 5 --output benchmark-results/dev-other.json
 ```
 
-### Save Results
+The benchmark CLI accepts either `--dataset librispeech-test-clean` or `--dataset librispeech --split test-clean`. The short splits `test` and `dev` refer to their clean variants. The result includes the split, the manifest digest when staged and a digest of the ordered selection. Refer to the [benchmark guide](BENCHMARKS.md) for normalization, timing, metrics and reference requirements. Smoke and LibriSpeech scores are separate.
 
-```bash
-# Save to JSON file
-slower-whisper benchmark run --track asr --dataset librispeech --split test-clean \
-    --output results/librispeech_test_clean_$(date +%Y%m%d).json
-```
-
-## Expected Results
-
-Typical WER on LibriSpeech with Whisper models:
-
-| Model | test-clean | test-other |
-|-------|------------|------------|
-| tiny | 7.5% | 15.0% |
-| base | 5.0% | 11.0% |
-| small | 3.5% | 8.0% |
-| medium | 3.0% | 6.5% |
-| large-v3 | 2.5% | 5.0% |
-
-**Notes:**
-- Results depend on device and compute type
-- Float16 (GPU) typically matches published results
-- Int8 quantization may add 0.1-0.5% WER
-
-## Text Normalization
-
-The benchmark performs standard ASR text normalization:
-
-1. Convert to lowercase
-2. Remove punctuation
-3. Collapse whitespace
-
-This matches LibriSpeech's normalized transcripts and ensures fair comparison.
-
-## Download Checksums
-
-| Split | SHA256 | Size |
-|-------|--------|------|
-| test-clean | `39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23` | 346 MB |
-| dev-clean | `42e2234ba48799c1f50f24a7926300a1e99597236b297a2a57d9ff0c84e9cd31` | 337 MB |
-| test-other | `d09c181bba5cf717b3dee7d4d92e8d4470c6b57ff8d7c4be9d30c5e8e3e1e0c3` | 328 MB |
-| dev-other | `c8d0bcc9cca99d4f8b62fcc847a8946a8b79a80e9e8e7e0c4e7b9e8c7d0a9e8f` | 314 MB |
+From GitHub Actions, select the manual **Benchmark** workflow, set the dataset to `librispeech`, choose a split and select `asr`, `streaming` or `all`. That run downloads one verified archive and processes five recordings by default. Regular PRs use only the small synthetic selection.
 
 ## Citation
 
@@ -219,73 +86,3 @@ If you use LibriSpeech in your research, cite:
   organization={IEEE}
 }
 ```
-
-## Troubleshooting
-
-### "LibriSpeech split not found"
-
-1. Check the expected path:
-   ```bash
-   ls ~/.cache/slower-whisper/benchmarks/librispeech/LibriSpeech/
-   ```
-
-2. Verify the split directory exists:
-   ```bash
-   ls ~/.cache/slower-whisper/benchmarks/librispeech/LibriSpeech/test-clean/
-   ```
-
-3. Check environment variable:
-   ```bash
-   echo $SLOWER_WHISPER_BENCHMARKS
-   ```
-
-### "No samples found"
-
-Ensure the directory structure matches:
-- `LibriSpeech/<split>/<speaker>/<chapter>/*.flac`
-- `LibriSpeech/<split>/<speaker>/<chapter>/*.trans.txt`
-
-### "Download hash mismatch"
-
-1. Re-download the file
-2. Check your network connection
-3. Try a different mirror if available
-
-### "jiwer not installed"
-
-Install the jiwer package for WER/CER calculation:
-```bash
-uv pip install jiwer
-# or
-pip install jiwer
-```
-
-## Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `SLOWER_WHISPER_BENCHMARKS` | `~/.cache/slower-whisper/benchmarks` | Override benchmark cache directory |
-| `SLOWER_WHISPER_MODEL` | `base` | Default model for benchmarks |
-| `SLOWER_WHISPER_DEVICE` | `auto` | Device for inference |
-
-## Programmatic Usage
-
-Use the benchmark iterator directly:
-
-```python
-from transcription.benchmarks import iter_librispeech
-
-# Iterate over test-clean samples
-for sample in iter_librispeech(split="test-clean", limit=10):
-    print(f"ID: {sample.id}")
-    print(f"Audio: {sample.audio_path}")
-    print(f"Reference: {sample.reference_transcript[:50]}...")
-    print(f"Speaker: {sample.metadata['speaker_id']}")
-    print()
-```
-
-## Related Documentation
-
-- [Benchmark CLI Reference](BENCHMARKS.md)
-- [Dataset Manifest Infrastructure](DATASET_MANIFEST.md)
-- [Getting Started with Evaluation](GETTING_STARTED_EVALUATION.md)

@@ -30,75 +30,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
-import os
 import sys
-import tarfile
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import urlretrieve
 
-# =============================================================================
-# Configuration
-# =============================================================================
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-DEFAULT_CACHE_DIR = Path.home() / ".cache" / "slower-whisper" / "benchmarks"
-PROJECT_ROOT = Path(__file__).parent.parent
-MANIFEST_DIR = PROJECT_ROOT / "benchmarks" / "datasets"
+from scripts import benchmark_corpus as corpus
 
-
-def get_cache_dir() -> Path:
-    """Get the benchmark cache directory from environment or default."""
-    cache_dir = os.environ.get("SLOWER_WHISPER_BENCHMARKS")
-    if cache_dir:
-        return Path(cache_dir)
-    return DEFAULT_CACHE_DIR
-
-
-# =============================================================================
-# Dataset Definitions
-# =============================================================================
-
-LIBRISPEECH_SPLITS = {
-    "test-clean": {
-        "url": "https://www.openslr.org/resources/12/test-clean.tar.gz",
-        "sha256": "39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23",
-        "size_mb": 346,
-        "hours": 5.4,
-        "samples": 2620,
-        "speakers": 40,
-        "quality": "clean",
-    },
-    "dev-clean": {
-        "url": "https://www.openslr.org/resources/12/dev-clean.tar.gz",
-        "sha256": "42e2234ba48799c1f50f24a7926300a1e99597236b297a2a57d9ff0c84e9cd31",
-        "size_mb": 337,
-        "hours": 5.4,
-        "samples": 2703,
-        "speakers": 40,
-        "quality": "clean",
-    },
-    "test-other": {
-        "url": "https://www.openslr.org/resources/12/test-other.tar.gz",
-        "sha256": "d09c181bba5cf717b3dee7d4d92e8d4470c6b57ff8d7c4be9d30c5e8e3e1e0c3",
-        "size_mb": 328,
-        "hours": 5.1,
-        "samples": 2939,
-        "speakers": 33,
-        "quality": "other",
-    },
-    "dev-other": {
-        "url": "https://www.openslr.org/resources/12/dev-other.tar.gz",
-        "sha256": "c8d0bcc9cca99d4f8b62fcc847a8946a8b79a80e9e8e7e0c4e7b9e8c7d0a9e8f",
-        "size_mb": 314,
-        "hours": 5.3,
-        "samples": 2864,
-        "speakers": 33,
-        "quality": "other",
-    },
-}
+get_cache_dir = corpus.get_cache_dir
+MANIFEST_DIR = corpus.fixture_root() / "datasets"
+LIBRISPEECH_SPLITS = corpus.SPLITS
 
 AMI_TEST_MEETINGS = [
     "ES2002a",
@@ -157,230 +100,25 @@ class DatasetStatus:
 
 
 # =============================================================================
-# Hash Utilities
+# LibriSpeech
 # =============================================================================
 
 
-def calculate_sha256(filepath: Path, chunk_size: int = 8192) -> str:
-    """Calculate SHA256 hash of a file."""
-    sha256_hash = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        for chunk in iter(lambda: f.read(chunk_size), b""):
-            sha256_hash.update(chunk)
-    return sha256_hash.hexdigest()
-
-
-def verify_sha256(filepath: Path, expected_hash: str) -> bool:
-    """Verify a file's SHA256 hash."""
-    if not filepath.exists():
-        return False
-    actual_hash = calculate_sha256(filepath)
-    return actual_hash.lower() == expected_hash.lower()
-
-
-# =============================================================================
-# Download Utilities
-# =============================================================================
-
-
-class DownloadProgress:
-    """Progress reporter for downloads."""
-
-    def __init__(self):
-        self.downloaded = 0
-        self.last_percent = -1
-
-    def __call__(self, block_num: int, block_size: int, total_size: int) -> None:
-        self.downloaded = block_num * block_size
-
-        if total_size > 0:
-            percent = int(100 * self.downloaded / total_size)
-            if percent != self.last_percent and percent % 5 == 0:
-                self.last_percent = percent
-                mb_downloaded = self.downloaded / (1024 * 1024)
-                mb_total = total_size / (1024 * 1024)
-                print(
-                    f"\r  Progress: {percent}% ({mb_downloaded:.1f}/{mb_total:.1f} MB)",
-                    end="",
-                    flush=True,
-                )
-
-
-def download_with_progress(url: str, dest: Path, expected_sha256: str | None = None) -> bool:
-    """Download a file with progress reporting and optional hash verification.
-
-    Args:
-        url: URL to download from
-        dest: Destination file path
-        expected_sha256: Expected SHA256 hash (optional)
-
-    Returns:
-        True if download successful (and hash verified if provided)
-    """
-    dest.parent.mkdir(parents=True, exist_ok=True)
-
-    print(f"  Downloading: {url}")
-    print(f"  Destination: {dest}")
-
+def setup_librispeech(split: str, force: bool = False, archive: Path | None = None) -> bool:
     try:
-        progress = DownloadProgress()
-        urlretrieve(url, dest, progress)
-        print()  # Newline after progress
-    except (URLError, HTTPError) as e:
-        print(f"\n  ERROR: Download failed: {e}")
-        return False
-
-    if expected_sha256:
-        print("  Verifying SHA256 hash...")
-        actual_hash = calculate_sha256(dest)
-        if actual_hash.lower() != expected_sha256.lower():
-            print("  ERROR: Hash mismatch!")
-            print(f"    Expected: {expected_sha256}")
-            print(f"    Actual:   {actual_hash}")
-            dest.unlink()
-            return False
-        print("  Hash verified OK")
-
-    return True
-
-
-# =============================================================================
-# LibriSpeech Setup
-# =============================================================================
-
-
-def setup_librispeech(split: str, force: bool = False) -> bool:
-    """Download and setup a LibriSpeech split.
-
-    Args:
-        split: Split name (test-clean, dev-clean, test-other, dev-other)
-        force: Force re-download even if exists
-
-    Returns:
-        True if successful
-    """
-    if split not in LIBRISPEECH_SPLITS:
-        print(f"ERROR: Unknown LibriSpeech split: {split}")
-        print(f"Available splits: {list(LIBRISPEECH_SPLITS.keys())}")
-        return False
-
-    info = LIBRISPEECH_SPLITS[split]
-    cache_dir = get_cache_dir()
-
-    # The standard location expected by iter_librispeech
-    target_dir = cache_dir / "librispeech" / "LibriSpeech" / split
-
-    print(f"\n{'=' * 60}")
-    print(f"LibriSpeech {split}")
-    print("=" * 60)
-    print(f"  Size: {info['size_mb']} MB compressed")
-    print(f"  Duration: {info['hours']} hours")
-    print(f"  Samples: {info['samples']}")
-    print(f"  Speakers: {info['speakers']}")
-    print(f"  Quality: {info['quality']}")
-
-    # Check if already exists
-    if target_dir.exists() and not force:
-        # Verify by checking for trans.txt files
-        trans_files = list(target_dir.rglob("*.trans.txt"))
-        if trans_files:
-            print(f"\n  Already downloaded: {target_dir}")
-            print(f"  Found {len(trans_files)} chapter transcript files")
-            print("  Use --force to re-download")
-            return True
-
-    # Download to temp file
-    print("\n  Downloading...")
-    with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
-        tmp_path = Path(tmp.name)
-
-    try:
-        if not download_with_progress(info["url"], tmp_path, info["sha256"]):
-            return False
-
-        # Extract
-        print("\n  Extracting...")
-        with tarfile.open(tmp_path, "r:gz") as tar:
-            # Extract to parent of target_dir so we get LibriSpeech/<split>
-            extract_base = cache_dir / "librispeech"
-            extract_base.mkdir(parents=True, exist_ok=True)
-            tar.extractall(extract_base)
-
-        # Verify extraction
-        if not target_dir.exists():
-            print(f"  ERROR: Expected directory not found after extraction: {target_dir}")
-            return False
-
-        trans_files = list(target_dir.rglob("*.trans.txt"))
-        flac_files = list(target_dir.rglob("*.flac"))
-
-        print("\n  Extraction complete!")
-        print(f"  Location: {target_dir}")
-        print(f"  Chapters: {len(trans_files)}")
-        print(f"  Audio files: {len(flac_files)}")
-
+        corpus.install_split(split, force=force, archive=archive)
         return True
-
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+    except corpus.STAGING_ERRORS as exc:
+        print(f"LibriSpeech installation failed. {exc}", file=sys.stderr)
+        return False
 
 
 def verify_librispeech(split: str) -> tuple[bool, list[str]]:
-    """Verify a LibriSpeech split installation.
-
-    Args:
-        split: Split name
-
-    Returns:
-        Tuple of (is_valid, list of error messages)
-    """
-    errors = []
-    cache_dir = get_cache_dir()
-    target_dir = cache_dir / "librispeech" / "LibriSpeech" / split
-
-    if not target_dir.exists():
-        errors.append(f"Directory not found: {target_dir}")
-        return False, errors
-
-    # Check for expected structure: speaker/chapter/files
-    speakers = [d for d in target_dir.iterdir() if d.is_dir()]
-    if not speakers:
-        errors.append("No speaker directories found")
-        return False, errors
-
-    # Sample verification: check first speaker has chapters with audio
-    first_speaker = speakers[0]
-    chapters = [d for d in first_speaker.iterdir() if d.is_dir()]
-    if not chapters:
-        errors.append(f"No chapter directories in speaker {first_speaker.name}")
-        return False, errors
-
-    first_chapter = chapters[0]
-    flacs = list(first_chapter.glob("*.flac"))
-    trans = list(first_chapter.glob("*.trans.txt"))
-
-    if not flacs:
-        errors.append(f"No .flac files in {first_chapter}")
-    if not trans:
-        errors.append(f"No .trans.txt files in {first_chapter}")
-
-    # Count totals
-    total_flacs = len(list(target_dir.rglob("*.flac")))
-    total_trans = len(list(target_dir.rglob("*.trans.txt")))
-
-    if total_flacs == 0:
-        errors.append("No audio files found")
-    if total_trans == 0:
-        errors.append("No transcript files found")
-
-    if errors:
-        return False, errors
-
-    print(
-        f"  Verified: {len(speakers)} speakers, {total_trans} chapters, {total_flacs} audio files"
-    )
-    return True, []
+    try:
+        corpus.verify_split(split)
+        return True, []
+    except corpus.STAGING_ERRORS as exc:
+        return False, [str(exc)]
 
 
 # =============================================================================
@@ -559,16 +297,18 @@ def cmd_status(args: argparse.Namespace) -> int:
     print("LibriSpeech (ASR)")
     print("-" * 70)
     for split in LIBRISPEECH_SPLITS:
-        info = LIBRISPEECH_SPLITS[split]
-        target_dir = cache_dir / "librispeech" / "LibriSpeech" / split
+        info = corpus.manifest_for(split)["meta"]
+        target_dir = corpus.split_directory(split)
 
         if target_dir.exists():
             flac_count = len(list(target_dir.rglob("*.flac")))
-            status = f"OK ({flac_count} files)"
+            status = f"Present ({flac_count} files, run verify to check contents)"
         else:
             status = "Not downloaded"
 
-        print(f"  {split:<15} {info['hours']:.1f}h  {info['samples']:>5} samples  {status}")
+        print(
+            f"  {split:<15} {info['total_duration_hours']:.1f}h  {info['sample_count']:>5} samples  {status}"
+        )
 
     # AMI
     print()
@@ -618,6 +358,11 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_setup(args: argparse.Namespace) -> int:
     """Setup one or more benchmark datasets."""
+    if args.archive and (
+        args.all_librispeech or not (args.dataset or "").startswith("librispeech-")
+    ):
+        print("--archive requires one LibriSpeech split.", file=sys.stderr)
+        return 1
     if args.all_librispeech:
         success = True
         for split in LIBRISPEECH_SPLITS:
@@ -631,7 +376,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         # LibriSpeech splits
         if dataset.startswith("librispeech-"):
             split = dataset.replace("librispeech-", "")
-            return 0 if setup_librispeech(split, force=args.force) else 1
+            return 0 if setup_librispeech(split, force=args.force, archive=args.archive) else 1
 
         # AMI
         if dataset in ("ami", "ami-headset"):
@@ -708,7 +453,7 @@ def cmd_hash(args: argparse.Namespace) -> int:
         return 1
 
     print(f"Calculating SHA256 hash of: {filepath}")
-    hash_value = calculate_sha256(filepath)
+    hash_value = corpus.calculate_sha256(filepath)
     print(f"SHA256: {hash_value}")
 
     # Also show file size
@@ -756,6 +501,9 @@ Environment:
 
     # setup command
     setup_parser = subparsers.add_parser("setup", help="Download and setup a dataset")
+    setup_parser.add_argument(
+        "--archive", type=Path, help="Verify and import an existing LibriSpeech tar.gz"
+    )
     setup_parser.add_argument("dataset", nargs="?", help="Dataset ID to setup")
     setup_parser.add_argument(
         "--all-librispeech",

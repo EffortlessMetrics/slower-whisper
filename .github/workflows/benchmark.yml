@@ -28,12 +28,17 @@ on:
         options: [all, asr, streaming, diarization, semantic, emotion]
         default: all
       dataset:
-        description: 'Use smoke in CI. Other corpora require staged data.'
+        description: 'LibriSpeech downloads one verified split. Common Voice needs prior staging.'
         type: choice
         options: [auto, smoke, librispeech, commonvoice_en_smoke]
         default: auto
+      librispeech_split:
+        description: 'LibriSpeech split to install for a manual run'
+        type: choice
+        options: [test-clean, test-other, dev-clean, dev-other]
+        default: test-clean
       limit:
-        description: 'Optional positive sample count. Leave empty to match the full smoke reference.'
+        description: 'Positive sample count. Defaults to all smoke clips or five LibriSpeech recordings.'
         type: string
         required: false
 
@@ -82,6 +87,7 @@ jobs:
         env:
           TRACK: ${{ inputs.track }}
           DATASET: ${{ inputs.dataset }}
+          SPLIT: ${{ inputs.librispeech_split }}
           LIMIT: ${{ inputs.limit }}
           GATE: ${{ inputs.gate_mode }}
           EXPORT: ${{ inputs.save_baseline }}
@@ -90,6 +96,12 @@ jobs:
           if [[ "$GATE" == true ]]; then args+=(--gate); fi
           if [[ "$EXPORT" == true ]]; then args+=(--export); fi
           if [[ -n "$DATASET" && "$DATASET" != auto ]]; then args+=(--dataset "$DATASET"); fi
+          if [[ "$DATASET" == librispeech ]]; then
+            uv run --locked --extra dev python scripts/setup_benchmark_datasets.py setup "librispeech-$SPLIT"
+            uv run --locked --extra dev python scripts/fetch_datasets.py verify --dataset "librispeech-$SPLIT"
+            args+=(--split "$SPLIT")
+            LIMIT="${LIMIT:-5}"
+          fi
           if [[ -n "$LIMIT" ]]; then args+=(--limit "$LIMIT"); fi
           ./scripts/ci-benchmarks.sh "${args[@]}"
 

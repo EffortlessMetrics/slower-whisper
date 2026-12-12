@@ -16,8 +16,8 @@
   },
   "download": {
     "url": "https://www.openslr.org/resources/12/dev-clean.tar.gz",
-    "sha256": "42e2234ba48799c1f50f24a7926300a1e99597236b297a2a57d9ff0c84e9cd31",
-    "size_bytes": 353501200,
+    "sha256": "76f87d090650617fca0cac8f88b9416e0ebf80350acb97b343a85fa903728ab3",
+    "size_bytes": 337926286,
     "format": "tar.gz",
     "extraction_path": "LibriSpeech/dev-clean"
   },

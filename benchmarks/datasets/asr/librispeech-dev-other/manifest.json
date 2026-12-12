@@ -16,8 +16,8 @@
   },
   "download": {
     "url": "https://www.openslr.org/resources/12/dev-other.tar.gz",
-    "sha256": "c8d0bcc9cca99d4f8b62fcc847a8946a8b79a80e9e8e7e0c4e7b9e8c7d0a9e8f",
-    "size_bytes": 329252700,
+    "sha256": "12661c48e8c3fe1de2c1caa4c3e135193bfb1811584f11f569dd12645aa84365",
+    "size_bytes": 314305928,
     "format": "tar.gz",
     "extraction_path": "LibriSpeech/dev-other"
   },
