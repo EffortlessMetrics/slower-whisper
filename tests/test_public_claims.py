@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import re
 from pathlib import Path
@@ -10,7 +12,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from scripts import verify_code_examples as examples
-from transcription import transcribe_bytes
+from transcription import StreamingEnrichmentSession, transcribe_bytes
 from transcription.cli import build_parser
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +69,25 @@ def test_python_and_shell_examples_fail_on_drift_without_running_commands():
     assert list(examples.check_python(guide, 10, "from import", {}))
     issues = list(examples.check_cli(guide, 3, "slower-whisper export data.json", build_parser()))
     assert len(issues) == 1 and "--format" in issues[0].message
+
+
+@pytest.mark.parametrize("filename", ["CONFIGURATION.md", "POST_PROCESSING.md"])
+def test_streaming_examples_call_real_methods_and_flush(filename):
+    guide = (ROOT / "docs" / filename).read_text()
+    used = set()
+    for _, lang, code in examples.fenced_blocks(guide):
+        if lang != "python" or "StreamingEnrichmentSession(" not in code:
+            continue
+        for node in ast.walk(ast.parse(code)):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            target = node.func.value
+            if isinstance(target, ast.Name) and target.id == "session":
+                method = getattr(StreamingEnrichmentSession, node.func.attr)
+                kwargs = {kw.arg: kw.value for kw in node.keywords}
+                inspect.signature(method).bind(None, *node.args, **kwargs)
+                used.add(node.func.attr)
+    assert {"ingest_chunk", "end_of_stream"} <= used
 
 
 def test_documented_events_and_start_config_match_shipped_schema():

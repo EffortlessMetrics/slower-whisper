@@ -42,7 +42,7 @@ This guide covers how to configure slower-whisper for transcription (Stage 1) an
 | `enable_categorical_emotion` | bool | `false` | `--enable-categorical-emotion` | `SLOWER_WHISPER_ENRICH_ENABLE_CATEGORICAL_EMOTION` | Extract emotion categories |
 | `enable_turn_metadata` | bool | `true` | `--enable-turn-metadata` | `SLOWER_WHISPER_ENRICH_ENABLE_TURN_METADATA` | Populate turn structure |
 | `enable_speaker_stats` | bool | `true` | `--enable-speaker-stats` | `SLOWER_WHISPER_ENRICH_ENABLE_SPEAKER_STATS` | Compute speaker aggregates |
-| `enable_semantic_annotator` | bool | `false` | `--enable-semantic-annotator` | `SLOWER_WHISPER_ENRICH_ENABLE_SEMANTIC_ANNOTATOR` | Enable semantic annotation |
+| `enable_semantic_annotator` | bool | `false` | `--enable-semantics` | `SLOWER_WHISPER_ENRICH_ENABLE_SEMANTIC_ANNOTATOR` | Enable semantic annotation |
 | `device` | string | `"cpu"` | `--device` | `SLOWER_WHISPER_ENRICH_DEVICE` | Device for emotion models |
 | `pause_threshold` | float | `null` | `--pause-threshold` | `SLOWER_WHISPER_ENRICH_PAUSE_THRESHOLD` | Split turns on pauses (seconds) |
 | `dimensional_model_name` | string | `null` | N/A | `SLOWER_WHISPER_ENRICH_DIMENSIONAL_MODEL_NAME` | Override emotion model |
@@ -101,7 +101,7 @@ pipeline marks the feature as skipped and leaves its scores absent.
 5. [Configuration File Formats](#configuration-file-formats)
 6. [Common Patterns](#common-patterns)
 7. [Version-Specific Features](#version-specific-features)
-8. [Planned Features](#planned-features)
+8. [WebSocket configuration](#websocket-configuration)
 9. [Advanced Topics](#advanced-topics)
 10. [Troubleshooting](#troubleshooting)
 
@@ -116,7 +116,7 @@ Configuration in slower-whisper is layered across four sources:
 3. **Config Files** - JSON/YAML files with `TranscriptionConfig` and `EnrichmentConfig`
 4. **CLI Flags** - Command-line arguments (highest priority)
 
-The system merges these intelligently so you can use defaults, override selectively via environment, use a base file configuration, and fine-tune with CLI flags--all at the same time.
+For a given setting, explicit arguments take precedence over config files, then environment variables, then defaults.
 
 ---
 
@@ -505,7 +505,7 @@ uv run slower-whisper enrich \
   --enable-categorical-emotion \
   --enable-turn-metadata \
   --enable-speaker-stats \
-  --enable-semantic-annotator \
+  --enable-semantics \
   --device cuda \
   --pause-threshold 2.0
 ```
@@ -920,7 +920,7 @@ uv run slower-whisper enrich \
   --enable-categorical-emotion \
   --enable-turn-metadata \
   --enable-speaker-stats \
-  --enable-semantic-annotator
+  --enable-semantics
 ```
 
 ### Pattern 5: Fast Iteration Pipeline
@@ -992,120 +992,48 @@ config = TranscriptionConfig(word_timestamps=True)
 }
 ```
 
-### v1.7.0: Streaming Enrichment
+### Streaming enrichment and callbacks
 
-Streaming enrichment session for real-time processing:
+Use `enrich-basic` for a session over a normalized 16 kHz mono WAV and `enrich-prosody` for pitch. This API accepts timed text from an upstream recognizer. The WAV supplies the corresponding audio for feature extraction. For live PCM input, see [WebSocket configuration](#websocket-configuration).
 
 ```python
-from transcription.streaming_enrich import StreamingEnrichmentSession
-from transcription import EnrichmentConfig
+from transcription import StreamChunk, StreamingEnrichmentConfig, StreamingEnrichmentSession
 
-config = EnrichmentConfig(enable_prosody=True, enable_emotion=True)
 
-session = StreamingEnrichmentSession(
-    wav_path="audio.wav",
-    sample_rate=16000,
-    config=config
-)
+class Observer:
+    def on_segment_finalized(self, segment):
+        print(segment.start, segment.end, segment.text)
 
-# Process segments as they arrive
-for segment in segments:
-    enriched = session.process_segment(segment)
-    print(f"Enriched: {enriched.audio_state}")
 
-# Get session statistics
-stats = session.get_stats()
-print(f"Processed {stats['segments_processed']} segments")
+def enrich_stream(wav_path, chunks: list[StreamChunk]):
+    session = StreamingEnrichmentSession(
+        wav_path=wav_path,
+        config=StreamingEnrichmentConfig(enable_prosody=True),
+        callbacks=Observer(),
+    )
+    for chunk in chunks:
+        session.ingest_chunk(chunk)
+    session.end_of_stream()
+    return session.get_stats()["segment_count"]
 ```
 
-### v1.3.0: Semantic Annotation
+Each chunk has `start` and `end` in seconds, `text` and `speaker_id`. Use `None` when the speaker is unknown. Pass chunks in order without overlaps. Partial events may change. Only final segments reach `on_segment_finalized`. Supply the callback methods you use. `StreamCallbacks` in `transcription` describes the full interface.
 
-Enable keyword-based semantic annotation:
+See [post-processing](POST_PROCESSING.md#integration-with-streaming) for role and topic callbacks. Reading statistics leaves the session open. Always call `end_of_stream()` to handle the last partial segment and speaker turn.
+
+### Semantic annotation
+
+Use the local keyword rules for an existing transcript with `--enable-semantics`. The corresponding configuration field is `enable_semantic_annotator`.
 
 ```bash
-uv run slower-whisper enrich --enable-semantic-annotator
+uv run slower-whisper enrich --enable-semantics --no-enable-emotion --no-enable-prosody
 ```
 
-**Output structure:**
-```json
-{
-  "annotations": {
-    "semantic": {
-      "version": "1.0.0",
-      "annotator": "keyword",
-      "topics": ["pricing", "timeline"],
-      "keywords": ["cost", "budget", "deadline"]
-    }
-  }
-}
-```
+The annotator writes `keywords`, `risk_tags`, `tags` and `actions` under `annotations.semantic`. Matches can include the source segment ID. For example, a segment containing the word “price” contributes the keyword `price` and the risk tag `pricing`. These are rule matches. They do not establish a speaker's intent.
+
+The Python adapter interface is separate. Use `from transcription.semantic_adapter import create_adapter` and `create_adapter("local")` for the local rules. The CLI flag above does not configure a cloud provider.
 
 ---
-
-## Planned Features
-
-### v1.9.0: Streaming Callbacks (Planned Q1 2026)
-
-Enhanced event callback API for streaming integration:
-
-```python
-# Planned API (subject to change)
-from transcription.streaming import StreamCallbacks
-
-class MyCallbacks(StreamCallbacks):
-    def on_segment_finalized(self, segment):
-        print(f"Segment: {segment.text}")
-
-    def on_speaker_turn(self, turn):
-        print(f"Turn: {turn.speaker}")
-
-    def on_semantic_update(self, payload):
-        print(f"Topics: {payload.topics}")
-
-    def on_error(self, error):
-        print(f"Error: {error}")
-
-# Usage
-session = StreamingEnrichmentSession(
-    config=config,
-    callbacks=MyCallbacks()
-)
-```
-
-### v2.0.0: LLM Semantic Annotation (Planned Q3-Q4 2026)
-
-LLM-backed semantic annotation with local and cloud backends:
-
-```python
-# Planned configuration (subject to change)
-from dataclasses import dataclass
-from typing import Literal
-
-@dataclass
-class SemanticLLMConfig:
-    backend: Literal["local", "openai", "anthropic"] = "local"
-    model: str = "qwen2.5-7b"  # or gpt-4o-mini, claude-3-haiku
-    enable_topics: bool = True
-    enable_risks: bool = True
-    enable_actions: bool = True
-    max_tokens_per_chunk: int = 500
-    rate_limit_rpm: int = 60
-```
-
-**Planned config file format:**
-```json
-{
-  "semantic_llm": {
-    "backend": "local",
-    "model": "qwen2.5-7b",
-    "enable_topics": true,
-    "enable_risks": true,
-    "enable_actions": true,
-    "max_tokens_per_chunk": 500,
-    "rate_limit_rpm": 60
-  }
-}
-```
 
 ## WebSocket configuration
 

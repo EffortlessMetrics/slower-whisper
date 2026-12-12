@@ -647,12 +647,10 @@ class TestEndOfStreamFinalizeCallbacks:
             # end_of_stream should trigger finalize
             session.end_of_stream()
 
-            # Now we should have role assignments with "finalize" trigger
-            if tracking_callbacks.role_assignments:
-                payload = tracking_callbacks.role_assignments[0]
-                assert payload.trigger == "finalize", (
-                    f"Trigger should be 'finalize' at end_of_stream, got {payload.trigger}"
-                )
+            assert len(tracking_callbacks.role_assignments) == 1
+            payload = tracking_callbacks.role_assignments[0]
+            assert payload.trigger == "finalize"
+            assert set(payload.assignments) == {"spk_agent", "spk_customer"}
 
     def test_end_of_stream_triggers_topic_finalize(
         self,

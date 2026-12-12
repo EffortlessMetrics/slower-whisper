@@ -29,8 +29,9 @@ Example:
 from __future__ import annotations
 
 import logging
+from collections import deque
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from .environment_classifier import (
@@ -322,7 +323,7 @@ class PostProcessor:
         self._environment_classifier: EnvironmentClassifier | None = None
 
         # State tracking
-        self._turns: list[dict[str, Any]] = []
+        self._turns: deque[dict[str, Any]] = deque(maxlen=max(1, self.config.role_decision_turns))
         self._role_assignments: dict[str, RoleAssignment] = {}
         self._roles_decided = False
         self._start_time: float | None = None
@@ -521,7 +522,9 @@ class PostProcessor:
             return TurnProcessResult()
 
         result = TurnProcessResult()
-        self._turns.append(turn)
+        self._finalized = False
+        if self._start_time is None:
+            self._start_time = turn.get("start", 0.0)
 
         # Track last end time for finalize
         turn_end = turn.get("end", 0.0)
@@ -537,6 +540,14 @@ class PostProcessor:
 
         # Role inference (check if decision time)
         if self._role_inferrer and not self._roles_decided:
+            # Keep only the pending role evidence. Bound it even when an
+            # inferrer repeatedly fails and a later turn triggers a retry.
+            self._turns.append(
+                {
+                    "speaker_id": turn.get("speaker_id") or turn.get("speaker"),
+                    "text": turn.get("text", ""),
+                }
+            )
             self._check_role_decision(turn)
 
         return result
@@ -547,38 +558,31 @@ class PostProcessor:
         Args:
             turn: Latest turn added.
         """
-        if self._roles_decided:
+        if len(self._turns) >= self.config.role_decision_turns:
+            self._decide_roles("turn_count", turn.get("end", 0.0))
+        else:
+            end = turn.get("end", 0.0)
+            if end - (self._start_time or 0.0) >= self.config.role_decision_seconds:
+                self._decide_roles("elapsed_time", end)
+
+    def _decide_roles(self, trigger: str, timestamp: float) -> None:
+        if self._roles_decided or not self._role_inferrer or not self._turns:
+            return
+        try:
+            self._role_assignments = self._role_inferrer.infer_roles(list(self._turns))
+        except Exception as exc:
+            logger.warning("Role inference failed: %s", exc)
             return
 
-        turn_count = len(self._turns)
-        elapsed_sec = turn.get("end", 0.0) - (self._start_time or 0.0)
-
-        triggered_by_turns = turn_count >= self.config.role_decision_turns
-        triggered_by_time = elapsed_sec >= self.config.role_decision_seconds
-        should_decide = triggered_by_turns or triggered_by_time
-
-        if should_decide and self._role_inferrer:
-            try:
-                self._role_assignments = self._role_inferrer.infer_roles(self._turns)
-                self._roles_decided = True
-
-                # Emit callback with typed payload
-                if self._on_role_assigned and self._role_assignments:
-                    # Determine trigger reason
-                    trigger = "turn_count" if triggered_by_turns else "elapsed_time"
-                    timestamp = turn.get("end", 0.0)
-
-                    # Convert RoleAssignment objects to dicts
-                    assignments_dict = {k: v.to_dict() for k, v in self._role_assignments.items()}
-
-                    payload = RoleAssignedPayload(
-                        assignments=assignments_dict,
-                        timestamp=timestamp,
-                        trigger=trigger,
-                    )
-                    self._invoke_callback_safely(self._on_role_assigned, payload)
-            except Exception as e:
-                logger.warning("Role inference failed: %s", e)
+        self._roles_decided = True
+        self._turns.clear()
+        if self._on_role_assigned and self._role_assignments:
+            payload = RoleAssignedPayload(
+                assignments={k: v.to_dict() for k, v in self._role_assignments.items()},
+                timestamp=timestamp,
+                trigger=trigger,
+            )
+            self._invoke_callback_safely(self._on_role_assigned, payload)
 
     def _handle_topic_boundary(self, payload: TopicBoundaryPayload) -> None:
         """Handle topic boundary detection.
@@ -607,22 +611,24 @@ class PostProcessor:
         Returns:
             Dictionary mapping speaker_id to RoleAssignment.
         """
-        # Force role decision if not yet made but we have turns
-        if not self._roles_decided and self._role_inferrer and self._turns:
-            self._role_assignments = self._role_inferrer.infer_roles(self._turns)
-            self._roles_decided = True
+        return {
+            speaker: replace(role, evidence=list(role.evidence))
+            for speaker, role in self._role_assignments.items()
+        }
 
-        return self._role_assignments
+    @property
+    def role_count(self) -> int:
+        """Count decisions without constructing assignment snapshots."""
+        return len(self._role_assignments)
+
+    @property
+    def topic_count(self) -> int:
+        """Count topics without building snapshots or closing a partial topic."""
+        return self._topic_segmenter.topic_count if self._topic_segmenter else 0
 
     def get_topics(self) -> list[TopicChunk]:
-        """Get finalized topic chunks.
-
-        Returns:
-            List of TopicChunk objects.
-        """
-        if self._topic_segmenter:
-            return self._topic_segmenter.finalize()
-        return []
+        """Read independent topic snapshots without emitting boundaries."""
+        return self._topic_segmenter.snapshot() if self._topic_segmenter else []
 
     def finalize(self) -> None:
         """Finalize post-processing and close any open state.
@@ -656,32 +662,17 @@ class PostProcessor:
                     boundary_turn_id=closed_topic.turn_ids[-1] if closed_topic.turn_ids else "",
                     boundary_time=self._last_end_time,
                     similarity_score=0.0,  # Not a similarity-based boundary
-                    keywords_previous=closed_topic.keywords,
+                    keywords_previous=list(closed_topic.keywords),
                     keywords_new=[],
                 )
                 self._invoke_callback_safely(self._on_topic_boundary, payload)
 
-        # Final role inference if not done yet
-        if self._role_inferrer is not None and not self._roles_decided and self._turns:
-            try:
-                self._role_assignments = self._role_inferrer.infer_roles(self._turns)
-                self._roles_decided = True
-
-                # Emit callback with "finalize" trigger
-                if self._on_role_assigned and self._role_assignments:
-                    assignments_dict = {k: v.to_dict() for k, v in self._role_assignments.items()}
-                    role_payload = RoleAssignedPayload(
-                        assignments=assignments_dict,
-                        timestamp=self._last_end_time,
-                        trigger="finalize",
-                    )
-                    self._invoke_callback_safely(self._on_role_assigned, role_payload)
-            except Exception as e:
-                logger.warning("Final role inference failed: %s", e)
+        self._decide_roles("finalize", self._last_end_time)
+        self._turns.clear()
 
     def reset(self) -> None:
         """Reset processor state for new session."""
-        self._turns = []
+        self._turns.clear()
         self._role_assignments = {}
         self._roles_decided = False
         self._start_time = None
