@@ -34,8 +34,12 @@ def test_repository_resolution_and_updater():
     assert check(ROOT) > 0
     config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())
     updates = {(item["package-ecosystem"], item["directory"]): item for item in config["updates"]}
-    for ecosystem in ("pip", "github-actions"):
+    assert ("pip", "/") not in updates
+    for ecosystem in ("uv", "github-actions"):
         assert updates[(ecosystem, "/")]["cooldown"]["default-days"] == 14
+    assert set(updates[("uv", "/")]["exclude-paths"]) == {
+        path.name for path in ROOT.glob("requirements*.txt")
+    }
 
 
 def test_local_uv_config_cannot_shadow_the_project(tmp_path):

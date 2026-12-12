@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 COOLDOWN = timedelta(days=14)
-LOCK_HELP = "Regenerate the lock with the pinned Nix resolver. See docs/DEV_ENV_NIX.md."
+LOCK_HELP = (
+    "For an updater proposal, run ./scripts/regenerate-requirements.sh --refresh-lock. "
+    "See docs/DEV_ENV_NIX.md for targeted resolution."
+)
 
 
 def _timestamp(value: Any, field: str) -> datetime:

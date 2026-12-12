@@ -17,9 +17,14 @@ updates:
       prefix: "ci"
       include: "scope"
 
-  # Python dependencies (pip)
-  - package-ecosystem: "pip"
+  # Resolve the project and its lock together. The four pip files are exports.
+  - package-ecosystem: "uv"
     directory: "/"
+    exclude-paths:
+      - "requirements.txt"
+      - "requirements-base.txt"
+      - "requirements-dev.txt"
+      - "requirements-enrich.txt"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -49,7 +54,10 @@ updates:
           - "librosa"
           - "soundfile"
           - "numpy"
-          - "parselmouth*"
+          - "praat-parselmouth"
+          - "numba"
+          - "llvmlite"
+          - "scipy"
         update-types:
           - "minor"
           - "patch"

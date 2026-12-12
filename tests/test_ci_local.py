@@ -33,6 +33,8 @@ with Path(os.environ["GATE_TRACE"]).open("a") as output:
                              "real": os.environ.get("SLOWER_WHISPER_TEST_REAL")}) + "\\n")
 if os.environ.get("FAIL_UNIT") and sys.argv[1:3] == ["run", "pytest"]:
     sys.exit(17)
+if os.environ.get("FAIL_EXPORTS") and "scripts.sync_requirements" in sys.argv:
+    sys.exit(18)
 """
     )
     for name in ("uv", "nix", "nix-clean"):
@@ -65,13 +67,29 @@ if os.environ.get("FAIL_UNIT") and sys.argv[1:3] == ["run", "pytest"]:
     return run
 
 
+def test_local_gate_stops_before_installing_when_exports_drift(gate_runner, monkeypatch):
+    monkeypatch.setenv("FAIL_EXPORTS", "1")
+    result, calls = gate_runner("fast")
+    assert result.returncode == 18
+    assert len(calls) == 1
+    assert calls[0]["args"][-2:] == ["scripts.sync_requirements", "--check"]
+
+
 @pytest.mark.parametrize("mode", ["fast", "full"])
 def test_gate_keeps_unit_and_real_smoke_phases_separate(gate_runner, mode: str):
     result, calls = gate_runner(mode)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert [row["args"] for row in calls[:4]] == [
-        ["lock", "--check"],
-        ["run", "--no-project", "--python", "3.12", "python", "scripts/check_uv_lock.py"],
+    assert [row["args"] for row in calls[:3]] == [
+        [
+            "run",
+            "--no-project",
+            "--python",
+            "3.12",
+            "python",
+            "-m",
+            "scripts.sync_requirements",
+            "--check",
+        ],
         ["sync", "--frozen", "--inexact", "--extra", "dev"],
         ["sync", "--locked", "--check", "--inexact", "--extra", "dev"],
     ]

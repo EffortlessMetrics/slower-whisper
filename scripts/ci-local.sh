@@ -129,8 +129,7 @@ ensure_native_wheel_runtime() {
 echo -e "${BLUE}▶ Checking Python dependencies...${NC}"
 # Verify the lock before installing. Keep unrelated extras in a contributor's
 # existing environment, while checking that the dev profile is up to date.
-uv lock --check
-uv run --no-project --python 3.12 python scripts/check_uv_lock.py
+uv run --no-project --python 3.12 python -m scripts.sync_requirements --check
 uv sync --frozen --inexact --extra dev
 uv sync --locked --check --inexact --extra dev
 echo ""

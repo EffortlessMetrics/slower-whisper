@@ -25,7 +25,7 @@ Typical usage:
 |--------|---------|
 | `test_entry_points.py` | Programmatic validation of installed entry points |
 | `test_entry_points.sh` | Shell wrapper for entry-point checks |
-| `regenerate-requirements.sh` | Regenerate pinned requirements files |
+| `regenerate-requirements.sh` | [Check or regenerate pip exports](../docs/DEV_ENV_NIX.md#review-a-dependency-proposal) and refresh a provisional uv cutoff on request |
 
 ## Benchmark/Dataset Tooling
 
