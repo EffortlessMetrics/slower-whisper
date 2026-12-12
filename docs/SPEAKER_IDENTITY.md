@@ -35,7 +35,9 @@ slower-whisper speakers apply meeting.json --audio meeting.wav --backend speechb
 
 Choose a clean passage you have checked for a single voice. Enrollment requires at least three seconds, including two seconds of activity in 20 ms windows at an RMS of 0.005 or higher. It rejects nonfinite audio and clips where more than one percent of samples reach 0.999 in absolute value. These are input checks. Noise may pass them and quiet speech may fail.
 
-Pass `--transcript introduction.json` to screen the enrollment interval against diarization for the same recording and time origin. Missing labels, multiple speakers, explicit overlap or conflicting word labels in the selected segments prevent enrollment. Unlabelled background voices can still escape detection. For matching a diarized transcript, the tool takes the longest eligible segment of at least one second per local speaker. It skips intersecting segments and ambiguous assignments.
+Pass `--transcript introduction.json` to screen the enrollment interval against diarization for the same recording and time origin. One speaker's segments must cover the active audio. Unlabelled silence is allowed. The screen checks gaps for activity, including short gaps and the end of the clip. It rejects missing or conflicting labels, intersecting segments and overlap flags. Unlabelled background voices within a labelled segment can still escape detection.
+
+For matching a diarized transcript, the tool takes the longest eligible segment of at least one second per local speaker. It skips intersecting segments and ambiguous assignments. In Python, apply suggestions to the original transcript object before changing its timing, segment order or speaker assignments. Generate a new mapping for a different recording or an edited transcript.
 
 ### Interpret the result
 
@@ -94,7 +96,7 @@ with SpeakerRegistry("voices.db") as registry:
 
 The extractor tags each array with its backend, model, digest of loaded parameters, dimension, preprocessing version and normalization contract. Comparison and averaging require matching spaces. Equal weighting sums the normalized samples and records the direction and length of that sum. `strategy="replace"` resets the sample count to one. The absence of old vectors prevents individual sample removal. Delete or replace the profile when withdrawing a sample.
 
-For a custom model, provide the same `space=EmbeddingSpace(...)` on every call. Raw NumPy conversion can discard the extractor's tag. Unlabelled arrays use an isolated, unverified caller space with a warning. They cannot match a recognized backend. Within that caller space the application is responsible for ensuring a single model and preprocessing. Direct array input bypasses audio screening.
+Extracted vectors are read-only. Pass them directly to the registry. Derived arrays, including slices and arithmetic results, lose the extractor's model tag. For a custom model, provide the same `space=EmbeddingSpace(...)` on every call. Unlabelled arrays use an isolated, unverified caller space with a warning. They cannot match a recognized backend. Within that caller space the application is responsible for ensuring a single model and preprocessing. Direct array input bypasses audio screening.
 
 `get_speaker(id).embedding` is now `None`. Only an explicit `registry.read_template(id, purpose="verification")` or `purpose="migration"` returns one sensitive in-memory template. The call warns and records the purpose in the audit history. Do not log or serialize that array.
 

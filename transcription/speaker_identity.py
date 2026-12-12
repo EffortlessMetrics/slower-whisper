@@ -148,6 +148,23 @@ class MappedTranscript:
     unmapped_speakers: list[str]
     failed_speakers: list[str] = field(default_factory=list)
     evidence: dict[str, MatchEvidence] = field(default_factory=dict)
+    _source: tuple[Any, ...] = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._source = _recording_layout(self.transcript)
+
+    def validate_for(self, transcript: Transcript) -> None:
+        """Reject cross-recording and stale mappings before any in-place edits."""
+        if transcript is not self.transcript or self._source != _recording_layout(transcript):
+            raise ValueError("Identity mapping does not correspond to this transcript")
+
+
+def _recording_layout(transcript: Transcript) -> tuple[Any, ...]:
+    from .speaker_id import get_speaker_id
+
+    return transcript.file_name, tuple(
+        (seg.id, seg.start, seg.end, get_speaker_id(seg.speaker)) for seg in transcript.segments
+    )
 
 
 # =============================================================================
@@ -632,43 +649,39 @@ def apply_identity_mapping(
     """
     from .speaker_id import get_speaker_id
 
-    names = {
-        m.original_speaker_id: m.mapped_speaker_name
-        for m in mapping.mappings
-        if m.original_speaker_id and m.mapped_speaker_id
-    }
-    if update_segments:
-        matches = {}
-        for m in mapping.mappings:
-            if not m.mapped_speaker_id or not m.original_speaker_id:
-                continue
-            if (
-                not 0 <= m.segment_index < len(transcript.segments)
-                or get_speaker_id(transcript.segments[m.segment_index].speaker)
-                != m.original_speaker_id
-                or mapping.speaker_id_map.get(m.original_speaker_id) != m.mapped_speaker_id
-            ):
-                raise ValueError("Identity mapping does not correspond to this transcript")
-            if m.original_speaker_id in matches:
-                continue
-            entry: dict[str, Any] = {
-                "registry_id": m.mapped_speaker_id,
-                "name": m.mapped_speaker_name,
-            }
-            if m.original_speaker_id in mapping.evidence:
-                entry["evidence"] = asdict(mapping.evidence[m.original_speaker_id])
-            matches[m.original_speaker_id] = entry
-        if matches:
-            transcript.annotations = {**(transcript.annotations or {}), "speaker_identity": matches}
-    if update_speakers and transcript.speakers and mapping.speaker_id_map:
+    mapping.validate_for(transcript)
+    matches: dict[str, dict[str, Any]] = {}
+    for m in mapping.mappings:
+        if not m.mapped_speaker_id or not m.original_speaker_id:
+            continue
+        if (
+            not 0 <= m.segment_index < len(transcript.segments)
+            or get_speaker_id(transcript.segments[m.segment_index].speaker) != m.original_speaker_id
+            or mapping.speaker_id_map.get(m.original_speaker_id) != m.mapped_speaker_id
+        ):
+            raise ValueError("Identity mapping does not correspond to this transcript")
+        if m.original_speaker_id in matches:
+            continue
+        entry: dict[str, Any] = {
+            "registry_id": m.mapped_speaker_id,
+            "name": m.mapped_speaker_name,
+        }
+        if m.original_speaker_id in mapping.evidence:
+            entry["evidence"] = asdict(mapping.evidence[m.original_speaker_id])
+        matches[m.original_speaker_id] = entry
+    if matches.keys() != mapping.speaker_id_map.keys():
+        raise ValueError("Identity mapping does not correspond to this transcript")
+    if update_segments and matches:
+        transcript.annotations = {**(transcript.annotations or {}), "speaker_identity": matches}
+    if update_speakers and transcript.speakers and matches:
         for speaker in transcript.speakers:
             local_id = get_speaker_id(speaker)
             speaker.pop("registry_id", None)
             speaker.pop("registry_name", None)
-            if local_id and local_id in mapping.speaker_id_map:
-                speaker["registry_id"] = mapping.speaker_id_map[local_id]
-                if names.get(local_id):
-                    speaker["registry_name"] = names[local_id]
+            if local_id and local_id in matches:
+                speaker["registry_id"] = matches[local_id]["registry_id"]
+                if matches[local_id]["name"]:
+                    speaker["registry_name"] = matches[local_id]["name"]
     return transcript
 
 

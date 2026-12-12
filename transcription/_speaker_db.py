@@ -33,6 +33,17 @@ _SCHEMA = (
     """INSERT OR REPLACE INTO registry_meta (key, value) VALUES ('schema_version', '2')""",
 )
 SPEAKER_REGISTRY_SCHEMA = ";\n".join(_SCHEMA) + ";\n"
+_PROFILE_FIELDS = {
+    "id",
+    "name",
+    "embedding",
+    "embedding_dim",
+    "metadata_json",
+    "sample_count",
+    "created_at",
+    "updated_at",
+}
+_AUDIT_FIELDS = {"id", "speaker_id", "operation", "timestamp"}
 
 
 class RegistryFormatError(ValueError):
@@ -56,11 +67,18 @@ def _version(db: sqlite3.Connection, migrate: bool) -> int:
     if not tables.issuperset(required):
         raise RegistryFormatError("Use a dedicated speaker registry file")
 
+    meta = {col[1] for col in db.execute("PRAGMA table_info(registry_meta)")}
+    if not {"key", "value"}.issubset(meta):
+        raise RegistryFormatError("Unrecognized speaker registry schema")
     row = db.execute("SELECT value FROM registry_meta WHERE key='schema_version'").fetchone()
+    history = {col[1] for col in db.execute("PRAGMA table_info(speaker_history)")}
     if row and row[0] == "2":
-        if tables != required | {"speaker_profiles"} or {
-            col[1] for col in db.execute("PRAGMA table_info(speaker_history)")
-        } != {"id", "speaker_id", "operation", "timestamp"}:
+        profiles = {col[1] for col in db.execute("PRAGMA table_info(speaker_profiles)")}
+        if (
+            tables != required | {"speaker_profiles"}
+            or profiles != _PROFILE_FIELDS | {"space_json", "resultant_length"}
+            or history != _AUDIT_FIELDS
+        ):
             raise RegistryFormatError("Unrecognized speaker registry schema")
         return 2
     if not row or row[0] != "1":
@@ -72,29 +90,10 @@ def _version(db: sqlite3.Connection, migrate: bool) -> int:
         )
 
     profiles = {row[1] for row in db.execute("PRAGMA table_info(speakers)")}
-    history = {row[1] for row in db.execute("PRAGMA table_info(speaker_history)")}
     if (
         tables != required | {"speakers"}
-        or profiles
-        != {
-            "id",
-            "name",
-            "embedding",
-            "embedding_dim",
-            "metadata_json",
-            "sample_count",
-            "created_at",
-            "updated_at",
-        }
-        or history
-        != {
-            "id",
-            "speaker_id",
-            "operation",
-            "old_embedding",
-            "new_embedding",
-            "timestamp",
-        }
+        or profiles != _PROFILE_FIELDS
+        or history != _AUDIT_FIELDS | {"old_embedding", "new_embedding"}
     ):
         raise RegistryFormatError("Refusing migration of an unrecognized legacy schema")
     return 1

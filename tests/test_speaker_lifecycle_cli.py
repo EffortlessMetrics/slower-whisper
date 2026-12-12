@@ -233,3 +233,42 @@ def test_mapping_avoids_overlaps_and_rejects_stale_indices():
         with pytest.raises(ValueError, match="correspond"):
             apply_identity_mapping(clip, mapped)
         assert not clip.annotations
+
+
+def test_enrollment_requires_labels_on_active_audio_even_across_gaps():
+    rate = 8000
+    audio = np.zeros(4 * rate, dtype=np.float32)
+    audio[rate:] = 0.05
+    segment = Segment(0, 10, 11, "silence", speaker={"id": "spk_0"})
+    transcript = Transcript("meeting.wav", "en", [segment])
+    with pytest.raises(SampleError, match="cover"):
+        check_enrollment(audio, rate, 10, transcript)
+    segment.start, segment.end = 11, 12
+    transcript.segments.append(Segment(1, 12.5, 14, "second", speaker={"id": "spk_0"}))
+    with pytest.raises(SampleError, match="cover"):
+        check_enrollment(audio, rate, 10, transcript)
+    audio[2 * rate : 5 * rate // 2] = 0
+    check_enrollment(audio, rate, 10, transcript)
+    with pytest.raises(SampleError, match="cover"):
+        check_enrollment(np.append(audio, np.full(30, 0.05)), rate, 10, transcript)
+    transcript.segments[-1].start = 11.8
+    with pytest.raises(SampleError, match="overlap"):
+        check_enrollment(audio, rate, 10, transcript)
+
+
+@pytest.mark.parametrize("segments", [True, False])
+def test_cross_recording_and_retained_label_after_retiming_are_rejected(segments):
+    clip = transcript_from_dict(document())
+    other = transcript_from_dict(document())
+    other.file_name = "other.wav"
+    embedder = Mock()
+    embedder.extract_embedding.return_value = VECTOR
+    with SpeakerRegistry(":memory:") as registry:
+        registry.register_speaker("Reader", VECTOR)
+        mapping = map_diarization_to_identity(clip, registry, embedder, "synthetic.wav")
+        clip.segments[0].end -= 0.4
+        for target in (other, clip):
+            with pytest.raises(ValueError, match="correspond"):
+                apply_identity_mapping(target, mapping, update_segments=segments)
+            assert "speaker_identity" not in target.annotations
+            assert all("registry_id" not in row for row in target.speakers)

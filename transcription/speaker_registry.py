@@ -230,9 +230,14 @@ class SpeakerRegistry:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("The number of matches must be positive")
         query, space = prepare(embedding, space)
+        query = query.astype(np.float64)
+        query_energy = float(query @ query)
 
         def score(row: sqlite3.Row) -> float:
-            return min(1.0, max(-1.0, float(np.dot(query, _read_vector(row)))))
+            # Persisted float32 directions are only approximately unit length.
+            stored = _read_vector(row).astype(np.float64)
+            scale = math.sqrt(query_energy * float(stored @ stored))
+            return min(1.0, max(-1.0, float(query @ stored) / scale))
 
         with self._storage.scan(
             f"""SELECT {_PUBLIC}, embedding FROM speaker_profiles

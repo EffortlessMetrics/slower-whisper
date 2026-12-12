@@ -418,10 +418,15 @@ jobs:
 
       - name: Verify both experimental speaker models on CPU when identity changes
         env:
+          PUSH_BASE: ${{ github.event.before }}
           OMP_NUM_THREADS: "2"
           MKL_NUM_THREADS: "2"
         run: |
-          if git diff --quiet HEAD^ HEAD -- 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py scripts/check_speaker_models.sh; then
+          # PR checkouts use the merge's first parent. A push can contain several commits.
+          base="$PUSH_BASE"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then base=HEAD^; fi
+          if [[ -n "$base" ]] && git cat-file -e "$base^{commit}" 2>/dev/null &&
+             git diff --quiet "$base" HEAD -- 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py scripts/check_speaker_models.sh; then
             exit 0
           fi
           bash scripts/check_speaker_models.sh

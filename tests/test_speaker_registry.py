@@ -303,3 +303,42 @@ def test_equal_weight_centroid_and_concurrent_updates(tmp_path):
                 two.match_speaker(sample(), threshold)
         with pytest.raises(ValueError):
             one.rank_speakers(sample(), limit=0)
+
+
+def test_incomplete_profiles_rejected_before_migration_or_listing(tmp_path):
+    path = tmp_path / "missing.db"
+    with SpeakerRegistry(path) as registry:
+        registry.register_speaker("Reader", sample())
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("ALTER TABLE speaker_profiles RENAME COLUMN space_json TO other")
+    before = path.read_bytes()
+    for migrate in (False, True):
+        with pytest.raises(RegistryFormatError, match="schema"):
+            SpeakerRegistry(path, purge_history_vectors=migrate)
+        assert path.read_bytes() == before
+
+
+def test_transformed_coordinates_cannot_inherit_embedding_origin():
+    source = sample()
+    with SpeakerRegistry(":memory:") as registry:
+        key = registry.register_speaker("Reader", source)
+        for transformed in (source[::-1], source[np.arange(128)[::-1]], -source, source + 1):
+            assert getattr(transformed, "space", None) is None
+            assert not registry.rank_speakers(transformed)
+            with pytest.raises(ValueError, match="across"):
+                registry.update_speaker(key, transformed)
+        with pytest.raises(ValueError):
+            source[:] = source[::-1]
+        assert registry.match_speaker(source).speaker.id == key
+
+
+@pytest.mark.parametrize("scale", [1e-300, 1.0, 1e300])
+def test_finite_scale_and_exact_cosine_boundary(scale):
+    space = replace(SPACE, dimension=2)
+    values = np.array([scale, scale])
+    with SpeakerRegistry(":memory:") as registry:
+        key = registry.register_speaker("Reader", values, space=space)
+        assert registry.match_speaker(values, space=space, threshold=1).speaker.id == key
+        assert registry.match_speaker(np.ones(2), space=space, threshold=1).similarity == 1
+        assert registry.match_speaker(np.array([1, 1.0001]), space=space, threshold=1) is None
+        assert registry.rank_speakers(-values, space=space)[0].similarity == -1

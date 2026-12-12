@@ -70,19 +70,25 @@ def model_space(backend: str, model: Any, dimension: int) -> EmbeddingSpace:
 
 
 class SpeakerVector(np.ndarray):
-    """Keep an extracted vector's origin while preserving the ndarray API."""
+    """An immutable extracted template. NumPy views and computations lose provenance."""
 
-    space: EmbeddingSpace | None
+    _space: EmbeddingSpace | None
 
     def __new__(cls, values: np.ndarray, space: EmbeddingSpace) -> SpeakerVector:
-        vector = np.asarray(values).view(cls)
-        if vector.shape != (space.dimension,):
+        array = np.asarray(values)
+        if array.shape != (space.dimension,) or array.dtype.kind not in "fiu":
             raise ValueError("Embedding shape disagrees with the model")
-        vector.space = space
+        # Own the coordinates on a read-only buffer, independent of the caller's array.
+        vector = np.frombuffer(array.tobytes(), dtype=array.dtype).view(cls)
+        vector._space = space
         return vector
 
     def __array_finalize__(self, source: Any) -> None:
-        self.space = getattr(source, "space", None)
+        self._space = None
+
+    @property
+    def space(self) -> EmbeddingSpace | None:
+        return self._space
 
     def __repr__(self) -> str:
         return "<speaker template withheld>"
@@ -96,10 +102,11 @@ def unit_vector(embedding: np.ndarray) -> np.ndarray:
     if values.ndim != 1 or values.size == 0 or values.dtype.kind not in "fiu":
         raise ValueError("Embedding must be a non-empty 1D numeric vector")
     values = values.astype(np.float64)
-    norm = float(np.linalg.norm(values))
-    if not np.isfinite(norm) or norm <= 0:
+    scale = float(np.max(np.abs(values)))
+    if not np.isfinite(scale) or scale <= 0:
         raise ValueError("Embedding must be finite and have a positive norm")
-    return (values / norm).astype("<f4")
+    values /= scale
+    return (values / np.linalg.norm(values)).astype("<f4")
 
 
 def prepare(
