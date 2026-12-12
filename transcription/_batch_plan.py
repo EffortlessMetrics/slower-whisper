@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .config import EnrichmentConfig, Paths, TranscriptionConfig
-from .exceptions import TranscriptionError
+from .exceptions import EnrichmentError, TranscriptionError
 from .models import Transcript
 from .transcription_helpers import _turns_have_metadata
 
@@ -58,6 +58,41 @@ def audio_requested(config: EnrichmentConfig) -> bool:
     return config.enable_prosody or config.enable_emotion or config.enable_categorical_emotion
 
 
+def _total_audio_failure(transcript: Transcript) -> str | None:
+    """Return one diagnostic only when every segment explicitly failed.
+
+    A partial measurement is useful. Older states without extraction status
+    also retain their existing resume behavior.
+    """
+    reason = None
+    for segment in transcript.segments:
+        status = (segment.audio_state or {}).get("extraction_status")
+        if not isinstance(status, dict):
+            return None
+        heads = (
+            status.get("prosody"),
+            status.get("emotion_dimensional"),
+            status.get("emotion_categorical"),
+        )
+        if "success" in heads:
+            return None
+        errors = status.get("errors")
+        if errors:
+            reason = reason or str(errors[0] if isinstance(errors, list) else errors)
+        elif "failed" in heads:
+            reason = reason or "All requested audio features failed"
+        else:
+            return None
+    return reason
+
+
+def check_audio_result(transcript: Transcript) -> None:
+    """Reject a failed audio pass before a file writer replaces its input."""
+    reason = _total_audio_failure(transcript)
+    if reason is not None:
+        raise EnrichmentError(f"No audio measurements succeeded. Original JSON unchanged. {reason}")
+
+
 def enrichment_action(
     transcript: Transcript,
     config: EnrichmentConfig,
@@ -69,6 +104,7 @@ def enrichment_action(
         refresh
         or not transcript.segments
         or any(segment.audio_state is None for segment in transcript.segments)
+        or _total_audio_failure(transcript) is not None
     ):
         return "enrich"
     if (

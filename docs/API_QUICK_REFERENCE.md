@@ -157,6 +157,15 @@ file when a new audio pass is required.
 
 `enrich_directory(root, config)` returns successful and reused transcripts. It logs each failed input and raises `EnrichmentError` if none succeeded. Inspect the individual extraction statuses for unavailable features. Neither list is a complete per-file failure report.
 
+A file-backed audio pass that fails on every segment leaves the previous JSON
+in place. Repair the recording and rerun the batch. Older JSON with only failed
+extractions is retried on resume. A partial result with at least one successful
+measurement stays available. To remeasure that result, set `skip_existing=False`.
+
+`enrich_transcript` operates on an in-memory transcript and can return neutral
+audio states with failure diagnostics. Check `audio_state["extraction_status"]`
+on the returned segments before saving it over a prior result.
+
 For per-file transcription outcomes, use `run_pipeline`. Its `PipelineBatchResult.total_time_seconds` sums successful ASR calls. It excludes normalization, engine creation, reuse, diarization and file writes. A reuse-only batch reports zero and does not load an ASR model. `transcript_paths` lists the successful JSON outputs. Measure elapsed time around the call for end-to-end timing. The example explicitly enables reuse of loadable transcripts. A failed file has status `error` and an `error_message`.
 
 ```python
