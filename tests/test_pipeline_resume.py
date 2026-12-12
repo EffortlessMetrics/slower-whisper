@@ -94,31 +94,95 @@ def test_resume_after_keyboard_interrupt_during_json_write(
     cfg, engine = resume_project
     add_normalized_audio(cfg.paths, "interrupted")
     json_path = cfg.paths.json_dir / "interrupted.json"
-    write_text = Path.write_text
 
-    def interrupt_write(path: Path, data: str, *, encoding: str | None = None) -> int:
-        if path == json_path:
-            write_text(path, data[: len(data) // 2], encoding="utf-8")
-            raise KeyboardInterrupt
-        return write_text(path, data, encoding=encoding)
+    def interrupt_write(_data, stream, **kwargs):
+        stream.write('{"segments": [')
+        raise KeyboardInterrupt
 
     with monkeypatch.context() as during_write:
-        during_write.setattr(Path, "write_text", interrupt_write)
+        during_write.setattr(json, "dump", interrupt_write)
         with pytest.raises(KeyboardInterrupt):
             pipeline.run_pipeline(cfg)
 
-    interrupted_bytes = json_path.read_bytes()
-    assert interrupted_bytes
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(interrupted_bytes)
+    assert not json_path.exists()
+    assert list(cfg.paths.json_dir.iterdir()) == []
     engine.close.assert_called_once_with()
-
     result = pipeline.run_pipeline(cfg)
-
-    assert (result.failed, result.skipped, result.processed) == (1, 0, 0)
-    assert json_path.read_bytes() == interrupted_bytes
-    engine.transcribe_file.assert_called_once_with(cfg.paths.norm_dir / "interrupted.wav")
+    assert (result.failed, result.skipped, result.processed) == (0, 0, 1)
+    assert json.loads(json_path.read_text())["segments"] == []
+    assert engine.transcribe_file.call_count == 2
     assert engine.close.call_count == 2
+
+
+@pytest.mark.parametrize("writer", ["write_json", "write_srt", "write_txt"])
+def test_existing_transcript_survives_failed_replacement(tmp_path, monkeypatch, writer):
+    path = tmp_path / "existing"
+    path.write_text("last complete result")
+
+    def fail_replace(source, destination):
+        assert Path(source).parent == tmp_path
+        assert Path(source).stat().st_size > 0
+        raise OSError("write error")
+
+    monkeypatch.setattr(writers.os, "replace", fail_replace)
+    from transcription.models import Segment
+
+    transcript = Transcript("input.wav", "en", [Segment(0, 0, 1, "content")])
+    with pytest.raises(OSError, match="write error"):
+        getattr(writers, writer)(transcript, path)
+    assert path.read_text() == "last complete result"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_failed_subtitle_write_does_not_commit_json_or_abort_batch(resume_project, monkeypatch):
+    cfg, engine = resume_project
+    for name in ("a", "b"):
+        add_normalized_audio(cfg.paths, name)
+    original = writers.write_srt
+
+    def write_srt(transcript, path):
+        if path.stem == "a":
+            raise OSError("no space")
+        original(transcript, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writers, "write_srt", write_srt)
+        first = pipeline.run_pipeline(cfg)
+    assert [r.status for r in first.file_results] == ["error", "success"]
+    assert not (cfg.paths.json_dir / "a.json").exists()
+    second = pipeline.run_pipeline(cfg)
+    assert [r.status for r in second.file_results] == ["success", "skipped"]
+    assert engine.transcribe_file.call_count == 3
+
+
+def test_resume_reuses_one_snapshot_and_builds_chunks_after_diarization(
+    resume_project, monkeypatch
+):
+    cfg, engine = resume_project
+    add_normalized_audio(cfg.paths, "a")
+    path = cfg.paths.json_dir / "a.json"
+    writers.write_json(Transcript("a.wav", "en", []), path)
+    load = MagicMock(wraps=writers.load_transcript_from_json)
+    monkeypatch.setattr(writers, "load_transcript_from_json", load)
+    events = []
+
+    def diarize(transcript, **kwargs):
+        events.append("diarize")
+        return transcript
+
+    def chunk(transcript, config):
+        events.append("chunk")
+        return transcript
+
+    monkeypatch.setattr("transcription.diarization_orchestrator._maybe_run_diarization", diarize)
+    monkeypatch.setattr("transcription.transcription_helpers._maybe_build_chunks", chunk)
+    result = pipeline.run_pipeline(
+        cfg, TranscriptionConfig(enable_diarization=True, enable_chunking=True)
+    )
+    assert result.diarized_only == 1
+    assert events == ["diarize", "chunk"]
+    load.assert_called_once_with(path)
+    engine.transcribe_file.assert_not_called()
 
 
 def test_cli_resume_returns_failure_for_interrupted_json(

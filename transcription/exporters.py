@@ -12,6 +12,7 @@ from typing import Any
 from .models import Transcript
 from .speaker_id import get_speaker_label_or_id
 from .turn_helpers import turn_to_dict
+from .writers import format_subtitle_time
 
 logger = logging.getLogger(__name__)
 
@@ -80,11 +81,7 @@ def export_csv(transcript: Transcript, output_path: Path, unit: str = "segments"
 
 def _format_ts(seconds: float) -> str:
     """Format seconds as HH:MM:SS.mmm for WebVTT."""
-    total_ms = int(round(seconds * 1000))
-    hours, rem_ms = divmod(total_ms, 3_600_000)
-    minutes, rem_ms = divmod(rem_ms, 60_000)
-    secs, ms = divmod(rem_ms, 1000)
-    return f"{hours:02}:{minutes:02}:{secs:02}.{ms:03}"
+    return format_subtitle_time(seconds, separator=".")
 
 
 def export_vtt(transcript: Transcript, output_path: Path, unit: str = "segments") -> None:
