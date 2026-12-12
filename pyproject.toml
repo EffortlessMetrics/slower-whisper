@@ -132,7 +132,7 @@ integrations = [
 # Documentation (Sphinx 9.1+ requires Python 3.12+)
 docs = [
     "Sphinx==9.1.0; python_version >= '3.12'",
-    "myst-parser==5.0.0; python_version >= '3.12'",
+    "myst-parser==5.2.0; python_version >= '3.12'",
     "sphinx-rtd-theme==3.1.0; python_version >= '3.12'",
     "sphinx-autodoc-typehints==3.6.2; python_version >= '3.12'",
     "docutils==0.22.4; python_version >= '3.12'",
