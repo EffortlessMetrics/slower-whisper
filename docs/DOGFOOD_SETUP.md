@@ -65,8 +65,8 @@ WAV and the second copies it into the current project.
 
 ```bash
 export SLOWER_WHISPER_SAMPLES="$PWD/data"
-slower-whisper samples download mini_diarization
-slower-whisper samples copy mini_diarization --root .
+uv run slower-whisper samples download mini_diarization
+uv run slower-whisper samples copy mini_diarization --root .
 ```
 
 ```bash

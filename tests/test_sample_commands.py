@@ -141,3 +141,28 @@ def test_failed_copy_preserves_existing_file(tmp_path, monkeypatch, capsys):
     assert "copy failed" in capsys.readouterr().err
     assert destination.read_bytes() == b"old"
     assert list(destination.parent.iterdir()) == [destination]
+
+
+def test_unknown_action_from_a_programmatic_caller_is_reported(capsys):
+    from argparse import Namespace
+
+    from transcription.cli_commands.samples import handle_samples_command
+
+    assert handle_samples_command(Namespace(samples_action="unknown")) == 1
+    assert "Unknown samples action" in capsys.readouterr().err
+
+
+def test_dogfood_reports_no_speech_for_synthetic_reuse(tmp_path, monkeypatch, capsys):
+    from transcription import dogfood, writers
+    from transcription.models import Transcript
+
+    monkeypatch.setenv("SLOWER_WHISPER_CACHE_ROOT", str(tmp_path / "cache"))
+    target = tmp_path / "whisper_json" / "synthetic_2speaker.json"
+    target.parent.mkdir()
+    writers.write_json(Transcript("synthetic_2speaker.wav", "en", []), target)
+    before = target.read_bytes()
+    args = ["--sample", "synthetic", "--root", str(tmp_path), "--skip-transcribe", "--skip-llm"]
+    assert dogfood.main(args) == 0
+    output = capsys.readouterr().out
+    assert "no speech" in output and "Segments: 0" in output
+    assert target.read_bytes() == before
