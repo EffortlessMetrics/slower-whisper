@@ -100,7 +100,7 @@ except PackageNotFoundError:
 # and reused across venvs and runs
 from .cache import configure_global_cache_env
 
-configure_global_cache_env()
+configure_global_cache_env(create_dirs=False)
 
 # Public API exports
 # ruff: noqa: E402 - imports below cache configuration intentionally

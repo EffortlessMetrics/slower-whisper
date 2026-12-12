@@ -28,9 +28,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT = Path.home() / ".cache" / "slower-whisper"
 
-# Guard to prevent duplicate environment variable configuration
-_CACHE_ENV_CONFIGURED = False
-
 
 @dataclass
 class CachePaths:
@@ -66,7 +63,8 @@ class CachePaths:
         Returns:
             CachePaths with resolved paths
         """
-        env = env or os.environ
+        if env is None:
+            env = os.environ
         root = Path(env.get("SLOWER_WHISPER_CACHE_ROOT", DEFAULT_ROOT)).expanduser()
 
         # Respect HF_HOME / TORCH_HOME if user set them explicitly
@@ -113,43 +111,21 @@ class CachePaths:
         return self
 
 
-def configure_global_cache_env(env: MutableMapping[str, str] | None = None) -> CachePaths:
-    """Configure global cache environment variables for all model downloads.
+def configure_global_cache_env(
+    env: MutableMapping[str, str] | None = None, *, create_dirs: bool = True
+) -> CachePaths:
+    """Set missing model cache defaults without overwriting caller settings.
 
-    This function:
-    1. Resolves cache paths from environment
-    2. Creates cache directories if missing
-    3. Sets HF_HOME, TORCH_HOME, HF_HUB_CACHE if not already set
-
-    Call this once at startup (e.g., in transcription/__init__.py or CLI main)
-    to ensure all model downloads respect slower-whisper's cache layout.
-
-    Subsequent calls are safe (idempotent) but skip environment variable setting.
-
-    Args:
-        env: Environment dict (defaults to os.environ)
-
-    Returns:
-        Configured CachePaths
-
-    Example:
-        >>> from transcription.cache import configure_global_cache_env
-        >>> paths = configure_global_cache_env()
-        >>> # Now all HF / torch model loads will use these paths
+    Package imports use ``create_dirs=False`` so inspecting metadata, help, or
+    existing transcripts works with a read-only home. Explicit callers retain
+    the directory-creation contract. Each mapping is configured independently.
     """
-    global _CACHE_ENV_CONFIGURED
-
     if env is None:
         env = os.environ
-
-    paths = CachePaths.from_env(env).ensure_dirs()
-
-    # Only configure environment once to avoid overwrites
-    if not _CACHE_ENV_CONFIGURED:
-        # Only set if not already set, so users can override
-        env.setdefault("HF_HOME", str(paths.hf_home))
-        env.setdefault("TORCH_HOME", str(paths.torch_home))
-        env.setdefault("HF_HUB_CACHE", str(paths.hf_home / "hub"))
-        _CACHE_ENV_CONFIGURED = True
-
+    paths = CachePaths.from_env(env)
+    if create_dirs:
+        paths.ensure_dirs()
+    env.setdefault("HF_HOME", str(paths.hf_home))
+    env.setdefault("TORCH_HOME", str(paths.torch_home))
+    env.setdefault("HF_HUB_CACHE", str(paths.hf_home / "hub"))
     return paths
