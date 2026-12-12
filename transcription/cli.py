@@ -22,6 +22,7 @@ from . import api as api_module
 from .benchmark_cli import build_benchmark_parser, handle_benchmark_command
 from .cli_commands.cache import CACHE_NAMES, handle_cache_command
 from .cli_commands.shared import (
+    confirm_action,
     default_export_path,
     format_size,
     get_cache_size,
@@ -798,22 +799,20 @@ def _handle_samples_command(args: argparse.Namespace) -> int:
                     args.dataset, project_dir, overwrite=overwrite
                 )
             except SampleExistsError as e:
-                # If interactive, prompt for confirmation
-                if not sys.stdin.isatty():
-                    print(
-                        f"Error: {len(e.existing_files)} files exist. Use --force to overwrite.",
-                        file=sys.stderr,
-                    )
-                    return 1
+                conflicts = e.existing_files
 
-                print(Colors.red("The following files will be overwritten:"))
-                for f in e.existing_files:
-                    print(f"  {f}")
+                def question() -> str:
+                    print(Colors.red("The following files will be overwritten:"))
+                    for file in conflicts:
+                        print(f"  {file}")
+                    return Colors.red("Overwrite? This cannot be undone.")
 
-                confirm = input(f"{Colors.red('Overwrite?')} [y/N] ")
-                if confirm.lower() not in ("y", "yes"):
-                    print("Aborted.")
-                    return 0
+                status = confirm_action(
+                    question,
+                    unattended=f"Error: {len(conflicts)} files exist. Use --force to overwrite.",
+                )
+                if status is not None:
+                    return status
 
                 # Retry with overwrite=True
                 copied_files = copy_sample_to_project(args.dataset, project_dir, overwrite=True)

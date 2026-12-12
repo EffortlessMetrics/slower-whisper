@@ -17,6 +17,7 @@ from ..speaker_identity import (
     map_diarization_to_identity,
 )
 from ..speaker_registry import tied_leaders, validate_threshold
+from .shared import confirm_action
 
 
 def build_speakers_parser(subparsers: Any) -> None:
@@ -277,14 +278,12 @@ def _handle_delete(registry: SpeakerRegistry, args: Any) -> int:
 
     # Confirm deletion
     if not args.force:
-        if not sys.stdin.isatty():
-            print("Error: Delete requires --force in non-interactive mode.", file=sys.stderr)
-            return 1
-
-        confirm = input(f"Delete speaker '{speaker.name}' ({speaker.id})? [y/N] ")
-        if confirm.lower() not in ("y", "yes"):
-            print("Aborted.")
-            return 0
+        status = confirm_action(
+            f"Delete speaker '{speaker.name}' ({speaker.id})? This cannot be undone.",
+            unattended="Error: Delete requires --force in non-interactive mode.",
+        )
+        if status is not None:
+            return status
 
     # Delete speaker
     if not registry.delete_speaker(args.speaker_id):
