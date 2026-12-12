@@ -50,6 +50,19 @@ slower-whisper --help
 
 ---
 
+## Preview a batch
+
+```bash
+slower-whisper transcribe --root ./project --dry-run
+slower-whisper enrich --root ./project --dry-run
+```
+
+Use `--dry-run` with the same configuration and flags as the planned run. It reads directory entries, transcript JSON and audio metadata without loading a model, resolving a device or creating outputs. An empty project reports zero planned files. A duplicate raw stem, missing audio for an enrichment input, or unreadable JSON selected for reuse makes the preview exit with code 1.
+
+Each row names the work for that input. For example, `[normalize + transcribe]` means the source needs conversion before ASR. `[diarize]` and `[chunk]` reuse the transcript. `[metadata]` means the existing audio features can be reused while requested annotations are updated. `[skip]` files and failures are excluded from the total.
+
+Duration is recording length, counted once per planned file. WAV headers work without FFmpeg. For compressed media, a local `ffprobe` query reads the duration when available. Unknown lengths are counted separately. The preview cannot guarantee that conversion or inference will succeed or predict their running time.
+
 ## Command: `slower-whisper transcribe`
 
 Transcribe audio under a project root (creates/uses `raw_audio/`, `input_audio/`, `whisper_json/`, `transcripts/`).
@@ -63,6 +76,7 @@ slower-whisper transcribe --help
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--root PATH` | `.` | Project root containing `raw_audio/` and output folders |
+| `--dry-run` | Off | List planned work, skips, failures and estimated audio duration without writing outputs |
 | `--config FILE` | `None` | Transcription config JSON (merged with env + CLI) |
 | `--model NAME` | `large-v3` | Whisper model |
 | `--device {auto,cuda,cpu}` | `auto` | Device for ASR (Whisper) inference |
@@ -108,7 +122,7 @@ slower-whisper transcribe --device cpu --compute-type int8
 # Diarization with hints
 slower-whisper transcribe --enable-diarization --min-speakers 2 --max-speakers 4
 
-# Config layering: file → env → CLI
+# Override the configuration file language for this run
 slower-whisper transcribe --config config/transcribe.json --language en
 ```
 
@@ -127,8 +141,9 @@ slower-whisper enrich --help
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--root PATH` | `.` | Project root |
+| `--dry-run` | Off | List planned work, skips, failures and estimated audio duration without writing outputs |
 | `--config FILE` | `None` | Enrichment config JSON (merged with env + CLI) |
-| `--skip-existing / --no-skip-existing` | `True` | Skip segments that already have `audio_state` |
+| `--skip-existing / --no-skip-existing` | `True` | Reuse complete audio features and fill missing requested annotations |
 | `--enable-prosody / --no-enable-prosody` | `True` | Extract prosody features |
 | `--enable-emotion / --no-enable-emotion` | `True` | Extract dimensional emotion |
 | `--enable-categorical-emotion / --no-enable-categorical-emotion` | `False` | Extract categorical emotions (slower) |

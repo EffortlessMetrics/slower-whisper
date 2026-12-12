@@ -9,8 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The v2 candidate on `main` is still under qualification. Earlier entries record development milestones and previous release plans. Use the [installed profile matrix](docs/INSTALLED_PRODUCT.md) for current support.
 
+### Added
+
+- `slower-whisper transcribe --dry-run` and `slower-whisper enrich --dry-run` preview per-file work and total audio duration without writing project files.
+
 ### Changed
 
+- CLI and Python enrichment use the same decision for skipping a file or adding missing speaker and semantic metadata to existing audio features.
 - Batch conversion failures preserve the previous WAV, report a failed file and leave stale results out of `transcribe_directory`. Resume-only runs avoid loading Whisper. Single-file requests process only the supplied recording.
 - The [release workflow](docs/releases/RELEASE.md) uses a single accepted wheel and sdist per run. Manual runs default to a dry rehearsal. Final tags require matching metadata, public install checks and verified image identities.
 - Deployment images install a verified wheel. The API has one worker. Batch jobs finish after transcription. Use the [Docker](docs/DOCKER.md) and [Kubernetes](k8s/README.md) guides to migrate existing deployments.

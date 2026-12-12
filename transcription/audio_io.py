@@ -422,6 +422,25 @@ def _convert_wav(src: Path, dst: Path) -> None:
         partial.unlink(missing_ok=True)
 
 
+def check_conversion_paths(src: Path, dst: Path, raw_base: Path, norm_base: Path) -> None:
+    """Validate the proposed conversion without creating any directories."""
+    _validate_path_safety(src)
+    _validate_path_safety(dst)
+    _check_within_resolved_base(src, raw_base)
+    _check_within_resolved_base(dst, norm_base)
+
+
+def needs_normalization(src: Path, dst: Path) -> bool:
+    """Use the same source freshness decision for a preview and a real conversion."""
+    try:
+        return dst.stat().st_mtime < src.stat().st_mtime
+    except FileNotFoundError:
+        return True
+    except OSError as error:
+        logger.warning("Could not compare timestamps for %s: %s", src.name, error)
+        return True
+
+
 def _normalize_one_file(
     src: Path, dst: Path, raw_dir_resolved: Path, norm_dir_resolved: Path
 ) -> _NormalizeResult:
@@ -431,37 +450,17 @@ def _normalize_one_file(
     Returns a result indicating success, skip, or error status.
     Sets abort=True for FFmpegNotFoundError to signal run termination.
     """
-    # Check if already up-to-date
-    if dst.exists():
-        try:
-            src_mtime = src.stat().st_mtime
-            dst_mtime = dst.stat().st_mtime
-            if dst_mtime >= src_mtime:
-                logger.info(
-                    "Skipping already normalized file (up to date)",
-                    extra={"file": src.name, "output": dst.name},
-                )
-                return _NormalizeResult(src=src, success=True, skipped=True)
-            logger.info(
-                "Re-normalizing file (source is newer)",
-                extra={"file": src.name, "output": dst.name},
-            )
-        except OSError as stat_err:
-            logger.warning(
-                "Could not compare timestamps for %s: %s; re-normalizing",
-                src.name,
-                stat_err,
-                extra={"file": src.name},
-            )
+    if not needs_normalization(src, dst):
+        logger.info(
+            "Skipping already normalized file (up to date)",
+            extra={"file": src.name, "output": dst.name},
+        )
+        return _NormalizeResult(src=src, success=True, skipped=True)
 
     logger.info("Normalizing audio file", extra={"file": src.name, "output": dst.name})
 
     try:
-        _validate_path_safety(src)
-        _validate_path_safety(dst)
-        _ = _check_within_resolved_base(src, raw_dir_resolved)
-        _ = _check_within_resolved_base(dst, norm_dir_resolved)
-
+        check_conversion_paths(src, dst, raw_dir_resolved, norm_dir_resolved)
         _convert_wav(src, dst)
         return _NormalizeResult(src=src, success=True)
     except FFmpegNotFoundError as exc:

@@ -30,7 +30,7 @@ slower-whisper export whisper_json/meeting.json --format vtt --output meeting.vt
 
 The CLI normalizes audio in `input_audio/` and writes structured output to `whisper_json/`. Check `transcripts/` for the readable text and subtitles. The final command creates a separate WebVTT file. A silent recording can produce a valid empty transcript.
 
-The next batch run skips loadable JSON files by default. If a previous file cannot be read, the CLI reports the failure and preserves the file. Keep a copy of any edits before rerunning with `--no-skip-existing-json`. See the [CLI reference](CLI_REFERENCE.md) for export formats, retry behavior and optional processing.
+To inspect the next batch without writing files, add `--dry-run` to `slower-whisper transcribe` or `slower-whisper enrich`. The next transcription run skips loadable JSON files by default. If a previous file cannot be read, the CLI reports the failure and preserves the file. Keep a copy of any edits before rerunning with `--no-skip-existing-json`. See the [CLI reference](CLI_REFERENCE.md) for export formats, retry behavior and optional processing.
 
 ## Read the saved transcript
 

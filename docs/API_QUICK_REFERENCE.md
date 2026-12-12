@@ -349,7 +349,7 @@ EnrichmentConfig(
 
 | Field | Type | Default | Description | CLI Flag | Env Var |
 |-------|------|---------|-------------|----------|---------|
-| `skip_existing` | `bool` | `True` | Skip segments with existing audio_state | `--skip-existing` | `SLOWER_WHISPER_ENRICH_SKIP_EXISTING` |
+| `skip_existing` | `bool` | `True` | Reuse complete audio features and fill missing requested annotations | `--skip-existing` | `SLOWER_WHISPER_ENRICH_SKIP_EXISTING` |
 | `enable_prosody` | `bool` | `True` | Extract pitch, energy, speech rate, pauses | `--enable-prosody` | `SLOWER_WHISPER_ENRICH_ENABLE_PROSODY` |
 | `enable_emotion` | `bool` | `True` | Extract dimensional emotion (valence/arousal/dominance) | `--enable-emotion` | `SLOWER_WHISPER_ENRICH_ENABLE_EMOTION` |
 | `enable_categorical_emotion` | `bool` | `False` | Extract categorical emotions (angry, happy, etc.) - slower | `--enable-categorical-emotion` | `SLOWER_WHISPER_ENRICH_ENABLE_CATEGORICAL_EMOTION` |

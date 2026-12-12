@@ -446,6 +446,18 @@ class EnrichmentConfig:
 
         return config
 
+    @property
+    def post_processing_enabled(self) -> bool:
+        """Whether to apply extended post-processors, including on an audio-ready transcript."""
+        return (
+            self.enable_safety_layer
+            or self.enable_role_inference
+            or self.enable_topic_segmentation
+            or self.turn_taking_policy != "balanced"
+            or self.enable_environment_classifier
+            or self.enable_prosody_v2
+        )
+
     def to_post_process_config(self) -> PostProcessConfig | None:
         """Create PostProcessConfig from enrichment settings.
 
@@ -461,21 +473,10 @@ class EnrichmentConfig:
             PostProcessConfig if any post-processing features are enabled,
             None otherwise.
         """
-        from .post_process import PostProcessConfig
-
-        # Check if any features enabled
-        # Non-default turn_taking_policy means turn-taking is enabled
-        any_enabled = (
-            self.enable_safety_layer
-            or self.enable_role_inference
-            or self.enable_topic_segmentation
-            or self.turn_taking_policy != "balanced"
-            or self.enable_environment_classifier
-            or self.enable_prosody_v2
-        )
-
-        if not any_enabled:
+        if not self.post_processing_enabled:
             return None
+
+        from .post_process import PostProcessConfig
 
         return PostProcessConfig(
             enabled=True,
