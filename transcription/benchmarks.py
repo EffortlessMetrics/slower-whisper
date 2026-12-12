@@ -556,6 +556,7 @@ def _iter_commonvoice_from_selection(
             hashes = manifest.get("sample_source", {}).get("audio_sha256")
             if hashes is not None and audio_path.is_file():
                 from .benchmark.manifests import verified_file
+
                 verified_file(audio_path, hashes.get(clip_id))
             duration_s = None
             if duration_str := row.get("duration_s", "").strip():
