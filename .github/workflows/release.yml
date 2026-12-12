@@ -209,6 +209,7 @@ jobs:
 
   github-release:
     name: Verify the GitHub Release assets against the accepted checksums
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [candidate, publish-images]
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -244,8 +244,21 @@ def test_publishing_requires_the_reusable_gates_and_has_no_build_steps():
     # PyYAML's YAML 1.1 loader decodes the workflow key 'on' as true.
     release = workflow("release")
     assert release[True]["workflow_dispatch"]["inputs"]["publish_testpypi"]["default"] is False
-    assert "workflow_call" in workflow("ci")[True]
+    source = workflow("ci")
+    assert "workflow_call" in source[True]
+    (coverage,) = (
+        step
+        for step in source["jobs"]["test"]["steps"]
+        if step.get("uses", "").startswith("codecov/")
+    )
+    assert "inputs.artifact-name == ''" in coverage["if"]
     jobs = release["jobs"]
+    assert (
+        jobs["publish-to-testpypi"]["if"]
+        == "github.event_name == 'push' || inputs.publish_testpypi"
+    )
+    for job in ("publish-to-pypi", "publish-images", "github-release"):
+        assert "github.event_name == 'push'" in jobs[job]["if"]
     assert set(jobs["publish-to-testpypi"]["needs"]) == {"candidate", "source"}
     assert "release-rehearsal" in jobs["publish-to-pypi"]["needs"]
     assert "publish-to-testpypi" in jobs["release-rehearsal"]["needs"]
