@@ -920,6 +920,21 @@ class SQLiteConversationStore:
                 sql_parts.append("AND t.ingested_at < ?")
                 params.append(query.date_range.before)
 
+        # Validate order_by to prevent SQL injection
+        allowed_order_by = {
+            "start_time",
+            "end_time",
+            "segment_index",
+            "speaker_id",
+            "speaker_confidence",
+            "rank",
+            "file_name",
+            "language",
+        }
+
+        if query.order_by not in allowed_order_by:
+            raise QueryError(f"Invalid order_by column: {query.order_by}")
+
         # Order by
         if has_text_search:
             order_col = "rank"
