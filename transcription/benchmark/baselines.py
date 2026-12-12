@@ -227,6 +227,7 @@ class BaselineComparison:
 def _higher_is_better(name: str) -> bool:
     return name in {
         "throughput",
+        "segments_per_second",
         "accuracy",
         "speaker_count_accuracy",
         "enriched_win_rate",

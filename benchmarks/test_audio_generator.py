@@ -5,8 +5,13 @@ This module generates synthetic audio files with speech-like characteristics
 for benchmarking the audio enrichment pipeline without requiring real audio files.
 """
 
+from __future__ import annotations
+
 import logging
+import math
+from collections.abc import Iterator
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 import soundfile as sf
@@ -29,7 +34,7 @@ def generate_sine_wave(
     Returns:
         Audio samples as numpy array
     """
-    t = np.linspace(0, duration, int(sample_rate * duration), endpoint=False)
+    t = np.linspace(0, duration, frame_count(duration, sample_rate), endpoint=False)
     return amplitude * np.sin(2 * np.pi * frequency * t)
 
 
@@ -40,6 +45,8 @@ def generate_speech_like_signal(
     pitch_variation: float = 50.0,
     syllables_per_second: float = 5.0,
     add_pauses: bool = True,
+    *,
+    rng: np.random.Generator | None = None,
 ) -> np.ndarray:
     """
     Generate synthetic audio with speech-like characteristics.
@@ -61,8 +68,9 @@ def generate_speech_like_signal(
     Returns:
         Audio samples as numpy array (mono, float32)
     """
-    num_samples = int(duration * sample_rate)
-    audio = np.zeros(num_samples, dtype=np.float32)
+    num_samples = frame_count(duration, sample_rate)
+    if rng is None:
+        rng = np.random.default_rng(0)
 
     # Time array
     t = np.linspace(0, duration, num_samples, endpoint=False)
@@ -100,7 +108,7 @@ def generate_speech_like_signal(
     # Add pauses if requested
     if add_pauses:
         # Add a pause every 3-5 seconds
-        pause_interval = np.random.uniform(3.0, 5.0)
+        pause_interval = rng.uniform(3.0, 5.0)
         pause_duration = 0.3  # 300ms pauses
 
         current_time = pause_interval
@@ -127,7 +135,7 @@ def generate_speech_like_signal(
             current_time += pause_interval + pause_duration
 
     # Add some noise for realism (very low level)
-    noise = np.random.normal(0, 0.01, num_samples)
+    noise = rng.normal(0, 0.01, num_samples)
     audio += noise
 
     # Normalize to prevent clipping
@@ -135,65 +143,49 @@ def generate_speech_like_signal(
     if max_val > 0:
         audio = audio / max_val * 0.8  # Leave some headroom
 
-    return audio.astype(np.float32)
+    return np.asarray(audio, dtype=np.float32)
+
+
+def frame_count(duration: float, sample_rate: int = 16000) -> int:
+    """Round once at the PCM boundary. Never schedule an empty segment."""
+    if not math.isfinite(duration) or sample_rate <= 0 or duration * sample_rate < 1:
+        raise ValueError("Duration must span at least one audio frame")
+    return round(duration * sample_rate)
+
+
+def _variations(
+    frames: int, sample_rate: int, count: int, rng: np.random.Generator
+) -> Iterator[np.ndarray]:
+    """Apply fades inside each block without subtracting time from the recording."""
+    if count < 1 or count > frames:
+        raise ValueError("Invalid variation count")
+    for index in range(count):
+        size = frames * (index + 1) // count - frames * index // count
+        block = generate_speech_like_signal(
+            size / sample_rate,
+            sample_rate,
+            base_pitch=rng.uniform(100, 200),
+            pitch_variation=rng.uniform(20, 60),
+            syllables_per_second=rng.uniform(3.5, 6.5),
+            rng=rng,
+        )
+        fade = min(round(0.05 * sample_rate), size // 2)
+        if fade:
+            ramp = np.linspace(0, 1, fade)
+            if index:
+                block[:fade] *= ramp
+            if index + 1 < count:
+                block[-fade:] *= ramp[::-1]
+        yield block
 
 
 def generate_varying_audio(
-    duration: float, sample_rate: int = 16000, num_variations: int = 5
+    duration: float, sample_rate: int = 16000, num_variations: int = 5, *, seed: int = 0
 ) -> np.ndarray:
-    """
-    Generate audio with varying characteristics over time.
-
-    This creates segments with different pitch, energy, and rate characteristics
-    to test the feature extraction robustness.
-
-    Args:
-        duration: Duration in seconds
-        sample_rate: Sample rate in Hz
-        num_variations: Number of different variation segments
-
-    Returns:
-        Audio samples as numpy array
-    """
-    segment_duration = duration / num_variations
-    audio_segments = []
-
-    for _ in range(num_variations):
-        # Vary parameters for each segment
-        base_pitch = np.random.uniform(100, 200)
-        pitch_variation = np.random.uniform(20, 60)
-        syllables_per_sec = np.random.uniform(3.5, 6.5)
-
-        segment = generate_speech_like_signal(
-            duration=segment_duration,
-            sample_rate=sample_rate,
-            base_pitch=base_pitch,
-            pitch_variation=pitch_variation,
-            syllables_per_second=syllables_per_sec,
-            add_pauses=True,
-        )
-
-        audio_segments.append(segment)
-
-    # Concatenate segments with cross-fades
-    fade_samples = int(0.1 * sample_rate)  # 100ms cross-fade
-
-    result = audio_segments[0]
-    for segment in audio_segments[1:]:
-        # Cross-fade
-        fade_out = np.linspace(1, 0, fade_samples)
-        fade_in = np.linspace(0, 1, fade_samples)
-
-        result[-fade_samples:] *= fade_out
-        segment[:fade_samples] *= fade_in
-
-        # Overlap and add
-        result[-fade_samples:] += segment[:fade_samples]
-
-        # Concatenate rest
-        result = np.concatenate([result, segment[fade_samples:]])
-
-    return result.astype(np.float32)
+    frames = frame_count(duration, sample_rate)
+    return np.concatenate(
+        list(_variations(frames, sample_rate, num_variations, np.random.default_rng(seed)))
+    )
 
 
 def generate_test_audio_file(
@@ -201,55 +193,35 @@ def generate_test_audio_file(
     duration_seconds: float,
     sample_rate: int = 16000,
     add_speech_characteristics: bool = True,
+    *,
+    seed: int = 0,
 ) -> Path:
-    """
-    Generate a test audio file for benchmarking.
-
-    Args:
-        output_path: Path where to save the audio file
-        duration_seconds: Duration of the audio file
-        sample_rate: Sample rate in Hz (default: 16000)
-        add_speech_characteristics: If True, generate speech-like audio;
-                                   if False, generate simple tone
-
-    Returns:
-        Path to the generated file
-    """
+    """Stream seeded PCM to an adjacent temporary file, including the final frames."""
+    frames = frame_count(duration_seconds, sample_rate)
+    rng = np.random.default_rng(seed)
     output_path = Path(output_path)
     output_path.parent.mkdir(exist_ok=True, parents=True)
-
-    logger.info(f"Generating test audio: {duration_seconds}s at {sample_rate}Hz")
-
-    if add_speech_characteristics:
-        # Generate speech-like audio with variations
-        if duration_seconds > 30:
-            # Use varying characteristics for longer audio
-            num_variations = max(5, int(duration_seconds / 60))
-            audio = generate_varying_audio(
-                duration=duration_seconds, sample_rate=sample_rate, num_variations=num_variations
-            )
-        else:
-            # Simple speech-like audio for short durations
-            audio = generate_speech_like_signal(
-                duration=duration_seconds,
-                sample_rate=sample_rate,
-                base_pitch=150.0,
-                pitch_variation=50.0,
-                syllables_per_second=5.0,
-                add_pauses=True,
-            )
-    else:
-        # Simple sine wave for basic testing
-        audio = generate_sine_wave(
-            frequency=440.0, duration=duration_seconds, sample_rate=sample_rate, amplitude=0.5
-        )
-
-    # Save to file
-    sf.write(output_path, audio, sample_rate, subtype="PCM_16")
-
-    file_size_mb = output_path.stat().st_size / 1024 / 1024
-    logger.info(f"Generated: {output_path} ({file_size_mb:.2f} MB)")
-
+    with NamedTemporaryFile(dir=output_path.parent, suffix=".wav", delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        with sf.SoundFile(temporary, "w", sample_rate, 1, subtype="PCM_16") as writer:
+            if not add_speech_characteristics:
+                for start in range(0, frames, sample_rate):
+                    size = min(sample_rate, frames - start)
+                    writer.write(generate_sine_wave(440, size / sample_rate, sample_rate))
+            elif duration_seconds <= 30:
+                writer.write(
+                    generate_speech_like_signal(frames / sample_rate, sample_rate, rng=rng)
+                )
+            else:
+                count = max(5, math.ceil(duration_seconds / 15))
+                for block in _variations(frames, sample_rate, count, rng):
+                    writer.write(block)
+            if writer.tell() != frames:
+                raise ValueError("Generated audio length differs from requested duration")
+        temporary.replace(output_path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return output_path
 
 
