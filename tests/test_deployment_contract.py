@@ -109,6 +109,71 @@ def test_docker_jobs_consume_the_build_job_and_cover_every_variant():
     assert set(workflow["jobs"]["docker-build-success"]["needs"]) == {"build", "manifests"}
 
 
+def test_only_new_revisions_of_the_same_pr_can_cancel_qualification():
+    workflow = read_yaml(".github/workflows/artifact-installed-public-surface.yml")
+    policy = workflow["concurrency"]
+    assert "${{ github.workflow }}" in policy["group"]
+    assert "${{ github.ref }}" in policy["group"]
+    assert policy["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+
+
+def test_layer_compression_is_opt_in_on_disposable_builds():
+    workflow = read_yaml(".github/workflows/docker-build.yml")
+    steps = workflow["jobs"]["build"]["steps"]
+    (build,) = (step for step in steps if "accept_containers.py" in step.get("run", ""))
+    assert build["env"]["TEMPORARY"] == (
+        "${{ github.event_name == 'pull_request' || "
+        "(github.event_name == 'push' && github.ref == 'refs/heads/main') }}"
+    )
+    assert 'if [[ "$TEMPORARY" == "true" ]]' in build["run"]
+    assert "options+=(--fast-layers)" in build["run"]
+    assert '"${options[@]}"' in build["run"]
+
+
+@pytest.mark.parametrize("variant", deploy.IMAGES)
+@pytest.mark.parametrize("fast", [False, True])
+def test_temporary_export_keeps_the_same_build_and_label_checks(
+    tmp_path, monkeypatch, variant, fast
+):
+    commands = []
+    tag = f"slower-whisper:{variant}"
+    inputs = {"WHEEL_SHA256": "a" * 64, "VERSION": "1.2.3"}
+    labels = {"org.effortlessmetrics.wheel.sha256": inputs["WHEEL_SHA256"]}
+
+    def build(command, **kwargs):
+        assert kwargs["check"]
+        commands.append(command)
+
+    def inspect(*args):
+        assert args == ("docker", "image", "inspect", tag)
+        return json.dumps([{"Id": "loaded", "Config": {"Labels": labels}}])
+
+    monkeypatch.setattr(subprocess, "run", build)
+    monkeypatch.setattr(deploy, "output", inspect)
+    options = {"fast_layers": True} if fast else {}
+    assert deploy.build(tmp_path, variant, inputs, tag, **options) == "loaded"
+    [command] = commands
+    assert command[:2] == ["docker", "build"]
+    assert command[-1] == str(tmp_path)
+    assert "--push" not in command
+    target, mode, device = deploy.IMAGES[variant]
+    assert command[command.index("--target") + 1] == target
+    assert command[command.index("-t") + 1] == tag
+    assert f"INSTALL_MODE={mode}" in command
+    if target != "api":
+        assert f"DEVICE={device}" in command
+    for key, value in inputs.items():
+        assert f"{key}={value}" in command
+    if fast:
+        output = command[command.index("--output") + 1]
+        assert output == "type=image,compression=zstd,compression-level=1,oci-mediatypes=true"
+    else:
+        assert "--output" not in command
+    labels.clear()
+    with pytest.raises(ValueError, match="wrong wheel label"):
+        deploy.build(tmp_path, variant, inputs, tag, **options)
+
+
 def test_stage_only_one_wheel_constraints_and_installer(tmp_path, monkeypatch):
     dist = tmp_path / "dist"
     dist.mkdir()

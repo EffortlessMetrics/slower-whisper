@@ -12,6 +12,18 @@ uv run --no-project --python 3.12 python scripts/accept_containers.py \
   --image cpu-base --image api
 ```
 
+An updated pull request can cancel an older qualification of that same PR.
+Pushes to `main`, manual runs and release tags let running checks finish.
+
+Pull request checks and pushes to `main` pass `--fast-layers`. This requests
+zstd level 1 for new image layers in the hosted runner's local Docker
+containerd store. Use that flag to reproduce the temporary build on a compatible
+host. Local builds, manual release rehearsals and release tags use the Docker
+default unless you explicitly select the flag locally. The image receipt
+records the requested compression. Every mode checks the same package identity,
+loads the image by ID and runs the offline probes. Only a release tag transfers
+the tested images to the publishing jobs.
+
 A local smoke test builds fresh inputs with a separate build identity. Its hashes can differ from those of CI. Never substitute those files into a publication run.
 
 | Image suffix | Target | Profile | Acceptance |

@@ -140,7 +140,9 @@ def stage_model(work: Path) -> Path:
     return cache_path
 
 
-def build(context: Path, variant: str, args: dict[str, str], tag: str) -> str:
+def build(
+    context: Path, variant: str, args: dict[str, str], tag: str, *, fast_layers: bool = False
+) -> str:
     target, mode, device = IMAGES[variant]
     values = dict(args, INSTALL_MODE=mode)
     if target != "api":
@@ -155,6 +157,12 @@ def build(context: Path, variant: str, args: dict[str, str], tag: str) -> str:
         "-t",
         tag,
     ]
+    if fast_layers:
+        # Disposable hosted builds use Docker's local containerd image store.
+        # Only the encoding of newly exported layers changes.
+        command.extend(
+            ["--output", "type=image,compression=zstd,compression-level=1,oci-mediatypes=true"]
+        )
     for key, value in values.items():
         command.extend(["--build-arg", f"{key}={value}"])
     subprocess.run([*command, str(context)], cwd=ROOT, check=True, timeout=1800)
@@ -256,6 +264,11 @@ def main() -> None:
     parser.add_argument("--dist", type=Path, default=ROOT / "dist")
     parser.add_argument("--image", choices=tuple(IMAGES), action="append")
     parser.add_argument("--output", type=Path, default=ROOT / "qualification/images")
+    parser.add_argument(
+        "--fast-layers",
+        action="store_true",
+        help="Use zstd for temporary images with the Docker containerd image store",
+    )
     args = parser.parse_args()
     if bool(args.commit) != bool(args.sha256):
         parser.error("--commit and --sha256 must be supplied together")
@@ -270,7 +283,7 @@ def main() -> None:
         model = None
         for variant in args.image or ["cpu-base", "api"]:
             tag = f"slower-whisper:{variant}"
-            image = build(context, variant, inputs, tag)
+            image = build(context, variant, inputs, tag, fast_layers=args.fast_layers)
             use_model = not variant.startswith("gpu")
             if model is None and use_model:
                 model = stage_model(work)
@@ -279,6 +292,7 @@ def main() -> None:
             receipt = dict(
                 result,
                 image_id=image,
+                requested_layer_compression="zstd-1" if args.fast_layers else "default",
                 variant=variant,
                 commit=commit,
                 manifest_sha256=sha,
