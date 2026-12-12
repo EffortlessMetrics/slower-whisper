@@ -9,13 +9,22 @@ import re
 import tarfile
 import tempfile
 import uuid
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
 
 SPLITS = ("test-clean", "test-other", "dev-clean", "dev-other")
 INDEX = ".slower-whisper-index.json"
-STAGING_ERRORS = (OSError, EOFError, ValueError, KeyError, TypeError, tarfile.TarError)
+STAGING_ERRORS = (
+    OSError,
+    EOFError,
+    HTTPException,
+    ValueError,
+    KeyError,
+    TypeError,
+    tarfile.TarError,
+)
 
 
 def get_cache_dir() -> Path:

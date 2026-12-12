@@ -194,3 +194,41 @@ def test_split_alias_and_explicit_selection_share_manifest(split, track, capsys,
     assert result.receipt.manifest_digest == corpus.calculate_sha256(manifest)
     assert get_benchmark_runner(track, "librispeech").split == "test-clean"
     assert get_benchmark_runner(track, "librispeech", "dev").split == "dev-clean"
+
+
+@pytest.mark.parametrize(
+    "problem", ["missing", "duplicate", "no_text", "wrong_chapter", "unpaired"]
+)
+def test_runtime_never_shrinks_a_broken_librispeech_selection(split, problem):
+    from transcription.cli import main
+
+    corpus.install_split(SPLIT, archive=split)
+    root = corpus.split_directory(SPLIT) / "44" / "111"
+    ref = root / "44-111.trans.txt"
+    audio = root / "44-111-0001.flac"
+    if problem == "missing":
+        audio.unlink()
+    elif problem == "unpaired":
+        (root / "extra.flac").write_bytes(audio.read_bytes())
+    elif problem == "no_text":
+        ref.write_text(ref.read_text().replace(" SECOND", ""))
+    elif problem == "wrong_chapter":
+        ref.write_text(ref.read_text().replace("44-111-0001", "44-222-0001"))
+    else:
+        ref.write_text(ref.read_text() * 2)
+
+    with pytest.raises(ValueError):
+        list(iter_librispeech(split=SPLIT))
+    assert main(["benchmark", "--track", "asr", "--dataset", DATASET, "--dry-run"]) == 1
+
+
+def test_interrupted_download_produces_normal_staging_error(split, monkeypatch):
+    from http.client import IncompleteRead
+
+    def interrupt(*args, **kwargs):
+        raise IncompleteRead(b"", 100)
+
+    monkeypatch.setattr(corpus, "urlopen", interrupt)
+    with pytest.raises(corpus.STAGING_ERRORS):
+        corpus.install_split(SPLIT)
+    assert not corpus.split_directory(SPLIT).exists()

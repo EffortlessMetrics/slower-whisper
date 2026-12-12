@@ -23,6 +23,7 @@ import csv
 import json
 import logging
 import os
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -313,6 +314,29 @@ def _parse_iemocap_emotions(eval_file: Path, clip_id: str) -> list[str] | None:
     return None
 
 
+def _librispeech_chapter(directory: Path) -> dict[str, str]:
+    """Validate the selected chapter before yielding any of its recordings."""
+    prefix = f"{directory.parent.name}-{directory.name}"
+    references = directory / f"{prefix}.trans.txt"
+    if not references.is_file():
+        raise ValueError(f"Missing LibriSpeech references for {prefix}")
+    utterances: dict[str, str] = {}
+    for number, row in enumerate(references.read_text(encoding="utf-8").splitlines(), 1):
+        fields = row.split(maxsplit=1)
+        if (
+            len(fields) != 2
+            or not re.fullmatch(rf"{re.escape(prefix)}-[0-9]+", fields[0])
+            or fields[0] in utterances
+        ):
+            raise ValueError(f"Invalid or duplicate reference at {references.name} line {number}")
+        utterances[fields[0]] = fields[1].strip()
+    if not utterances or utterances.keys() != {
+        path.stem for path in directory.glob("*.flac") if path.is_file()
+    }:
+        raise ValueError(f"Unpaired LibriSpeech audio or references for {prefix}")
+    return utterances
+
+
 def iter_librispeech(
     split: str = "dev-clean",
     limit: int | None = None,
@@ -401,61 +425,32 @@ def iter_librispeech(
             f"See docstring of iter_librispeech() for complete setup instructions."
         )
 
+    if limit is not None and limit < 0:
+        raise ValueError("Sample limit cannot be negative")
+    if limit == 0:
+        return
     count = 0
-
-    # Walk the LibriSpeech directory structure: speaker_id/chapter_id/*.trans.txt
-    for speaker_dir in sorted(root.iterdir()):
-        if not speaker_dir.is_dir():
+    for speaker in sorted(root.iterdir()):
+        if not speaker.is_dir() or not speaker.name.isdigit():
             continue
-
-        speaker_id = speaker_dir.name
-
-        for chapter_dir in sorted(speaker_dir.iterdir()):
-            if not chapter_dir.is_dir():
+        for chapter in sorted(speaker.iterdir()):
+            if not chapter.is_dir() or not chapter.name.isdigit():
                 continue
-
-            chapter_id = chapter_dir.name
-
-            # Find the transcript file for this chapter
-            trans_file = chapter_dir / f"{speaker_id}-{chapter_id}.trans.txt"
-            if not trans_file.exists():
-                continue
-
-            # Parse transcript file
-            # Format: <utterance_id> <transcript text...>
-            with open(trans_file, encoding="utf-8") as f:
-                for line in f:
-                    if limit and count >= limit:
-                        return
-
-                    line = line.strip()
-                    if not line:
-                        continue
-
-                    # Split on first whitespace: utterance_id and rest
-                    parts = line.split(maxsplit=1)
-                    if len(parts) != 2:
-                        continue
-
-                    utterance_id, transcript = parts
-
-                    # Find corresponding .flac audio file
-                    audio_path = chapter_dir / f"{utterance_id}.flac"
-                    if not audio_path.exists():
-                        continue
-
-                    yield EvalSample(
-                        dataset="librispeech",
-                        id=utterance_id,
-                        audio_path=audio_path,
-                        reference_transcript=transcript,
-                        metadata={
-                            "split": split,
-                            "speaker_id": speaker_id,
-                            "chapter_id": chapter_id,
-                        },
-                    )
-                    count += 1
+            for utterance, text in _librispeech_chapter(chapter).items():
+                yield EvalSample(
+                    dataset="librispeech",
+                    id=utterance,
+                    audio_path=chapter / f"{utterance}.flac",
+                    reference_transcript=text,
+                    metadata={
+                        "split": split,
+                        "speaker_id": speaker.name,
+                        "chapter_id": chapter.name,
+                    },
+                )
+                count += 1
+                if count == limit:
+                    return
 
 
 def iter_commonvoice(
