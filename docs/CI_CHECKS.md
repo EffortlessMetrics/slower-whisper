@@ -193,7 +193,7 @@ The ASR reference uses `base` on CPU with `float32`. Both error rates must be pr
 ./scripts/ci-benchmarks.sh --track asr --export --output benchmark-results/review
 ```
 
-The script runs the locked development environment. First use downloads the public model. The default `all` selection measures ASR and streaming. Use `--track semantic` on staged AMI data to run local tag evaluation. External corpora require separate staging. A custom `--limit` or `BENCHMARK_LIMIT` changes the configuration and cannot match the full smoke reference. Local execution errors return a nonzero status. In report mode a measured regression alone does not.
+The script runs the locked development environment. First use downloads the public model. The default `all` selection measures ASR and streaming. A manual Benchmark run with `dataset=librispeech` installs and verifies the indicated [split](LIBRISPEECH_SETUP.md) and measures five samples unless you supply a limit. Use `--track semantic` on staged AMI data to run local tag evaluation. Restricted corpora require separate staging. A custom `--limit` or `BENCHMARK_LIMIT` changes the configuration and cannot match the full smoke reference. Local execution errors return a nonzero status. In report mode a measured regression alone does not.
 
 ### Inspect the evidence
 

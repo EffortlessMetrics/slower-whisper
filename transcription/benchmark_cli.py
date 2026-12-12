@@ -1086,6 +1086,43 @@ class EmotionBenchmarkRunner(BenchmarkRunner):
 # =============================================================================
 
 
+def _select_dataset(track: str, dataset: str | None, split: str) -> tuple[str, str]:
+    """Resolve defaults and split-specific manifest IDs consistently for all CLI actions."""
+    if track not in BENCHMARK_TRACKS:
+        raise ValueError(
+            f"Unknown track '{track}'. Available tracks: {', '.join(BENCHMARK_TRACKS)}"
+        )
+    config = BENCHMARK_TRACKS[track]
+    dataset = dataset or config.default_dataset
+    if not dataset:
+        raise ValueError(f"No default dataset for {track}")
+    if dataset.startswith("librispeech-"):
+        selected = dataset.removeprefix("librispeech-")
+        if split not in ("test", selected):
+            raise ValueError(f"Conflicting selection '{dataset}' and split '{split}'")
+        dataset, split = "librispeech", selected
+    if dataset not in config.supported_datasets:
+        raise ValueError(
+            f"Dataset '{dataset}' not supported for track '{track}'. "
+            f"Supported datasets: {', '.join(config.supported_datasets)}"
+        )
+    if dataset == "librispeech":
+        split = {"test": "test-clean", "dev": "dev-clean"}.get(split, split)
+        if split not in {
+            "test-clean",
+            "test-other",
+            "dev-clean",
+            "dev-other",
+            "train-clean-100",
+            "train-clean-360",
+            "train-other-500",
+        }:
+            raise ValueError(f"Unknown LibriSpeech split '{split}'")
+    if dataset in {"smoke", "smoke_tones"}:
+        split = "smoke"
+    return dataset, split
+
+
 def get_benchmark_runner(
     track: str,
     dataset: str,
@@ -1104,9 +1141,7 @@ def get_benchmark_runner(
     Returns:
         Configured benchmark runner instance
     """
-    if track not in BENCHMARK_TRACKS:
-        raise ValueError(f"Unknown track: {track}. Available: {list(BENCHMARK_TRACKS.keys())}")
-
+    dataset, split = _select_dataset(track, dataset, split)
     if track == "asr":
         return ASRBenchmarkRunner(track=track, dataset=dataset, split=split)
     elif track == "diarization":
@@ -1163,7 +1198,9 @@ def handle_benchmark_list() -> int:
     return 0
 
 
-def _perform_dry_run_validation(track: str, dataset: str) -> int:
+def _perform_dry_run_validation(
+    track: str, dataset: str, split: str = "test", limit: int | None = None
+) -> int:
     """Perform dry-run validation for a benchmark dataset.
 
     Validates manifest and configuration without running actual benchmarks.
@@ -1215,32 +1252,13 @@ def _perform_dry_run_validation(track: str, dataset: str) -> int:
         manifest_dir = fixtures / "datasets" / "diarization" / "smoke_tones"
         manifest_path = manifest_dir / "manifest.json"
     elif dataset == "librispeech":
-        # LibriSpeech doesn't use a manifest file in the same way
-        benchmarks_root = get_benchmarks_root()
-        librispeech_path = benchmarks_root / "librispeech" / "LibriSpeech"
-        if librispeech_path.exists():
-            print(f"{CHECK} Manifest found: {librispeech_path} (directory-based)")
-            print(f"{CHECK} Schema version: N/A (file-based dataset)")
-            # Count test-clean samples
-            test_clean = librispeech_path / "test-clean"
-            if test_clean.exists():
-                flac_files = list(test_clean.rglob("*.flac"))
-                print(f"{CHECK} Samples defined: {len(flac_files)}")
-                print(f"{CHECK} Audio files staged: {len(flac_files)}/{len(flac_files)}")
-            else:
-                print(f"{WARN} Samples defined: unknown (test-clean not found)")
-                print(f"{WARN} Audio files staged: 0/unknown")
-            print()
-            print(
-                f"To stage audio: Download LibriSpeech test-clean to {benchmarks_root}/librispeech/"
-            )
+        from .benchmark.inputs import preview_librispeech
+
+        try:
+            preview_librispeech(split, limit)
             return 0
-        else:
-            print(f"{WARN} Manifest found: No (expected directory at {librispeech_path})")
-            print()
-            print(
-                f"To stage audio: Download LibriSpeech test-clean to {benchmarks_root}/librispeech/"
-            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"Invalid LibriSpeech selection ({exc})", file=sys.stderr)
             return 1
     elif dataset == "ami":
         benchmarks_root = get_benchmarks_root()
@@ -1472,32 +1490,15 @@ def handle_benchmark_run(
     Returns:
         Exit code (0 = success, 1 = error/regression in gate mode)
     """
-    # Validate track
-    if track not in BENCHMARK_TRACKS:
-        print(f"Error: Unknown track '{track}'.", file=sys.stderr)
-        print(f"Available tracks: {', '.join(BENCHMARK_TRACKS.keys())}", file=sys.stderr)
-        return 1
-
-    track_config = BENCHMARK_TRACKS[track]
-
-    # Use default dataset if not specified
-    if dataset is None:
-        dataset = track_config.default_dataset
-        if dataset is None:
-            print(
-                f"Error: No dataset specified and no default for track '{track}'.", file=sys.stderr
-            )
-            return 1
-
-    # Validate dataset for track
-    if dataset not in track_config.supported_datasets:
-        print(f"Error: Dataset '{dataset}' not supported for track '{track}'.", file=sys.stderr)
-        print(f"Supported datasets: {', '.join(track_config.supported_datasets)}", file=sys.stderr)
+    try:
+        dataset, split = _select_dataset(track, dataset, split)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     # Handle dry-run mode - validate manifest and exit early
     if dry_run:
-        return _perform_dry_run_validation(track, dataset)
+        return _perform_dry_run_validation(track, dataset, split, limit)
 
     # Check dataset availability
     availability_key = dataset
@@ -1678,27 +1679,10 @@ def handle_baseline_save(
     Returns:
         Exit code (0 = success, 1 = error)
     """
-    # Validate track
-    if track not in BENCHMARK_TRACKS:
-        print(f"Error: Unknown track '{track}'.", file=sys.stderr)
-        print(f"Available tracks: {', '.join(BENCHMARK_TRACKS.keys())}", file=sys.stderr)
-        return 1
-
-    track_config = BENCHMARK_TRACKS[track]
-
-    # Use default dataset if not specified
-    if dataset is None:
-        dataset = track_config.default_dataset
-        if dataset is None:
-            print(
-                f"Error: No dataset specified and no default for track '{track}'.", file=sys.stderr
-            )
-            return 1
-
-    # Validate dataset for track
-    if dataset not in track_config.supported_datasets:
-        print(f"Error: Dataset '{dataset}' not supported for track '{track}'.", file=sys.stderr)
-        print(f"Supported datasets: {', '.join(track_config.supported_datasets)}", file=sys.stderr)
+    try:
+        dataset, split = _select_dataset(track, dataset, split)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     print(f"Running benchmark to create baseline: {track}")
@@ -1793,27 +1777,10 @@ def handle_baseline_compare(
     Returns:
         Exit code (0 = success/no regression, 1 = error/regression in gate mode)
     """
-    # Validate track
-    if track not in BENCHMARK_TRACKS:
-        print(f"Error: Unknown track '{track}'.", file=sys.stderr)
-        print(f"Available tracks: {', '.join(BENCHMARK_TRACKS.keys())}", file=sys.stderr)
-        return 1
-
-    track_config = BENCHMARK_TRACKS[track]
-
-    # Use default dataset if not specified
-    if dataset is None:
-        dataset = track_config.default_dataset
-        if dataset is None:
-            print(
-                f"Error: No dataset specified and no default for track '{track}'.", file=sys.stderr
-            )
-            return 1
-
-    # Validate dataset for track
-    if dataset not in track_config.supported_datasets:
-        print(f"Error: Dataset '{dataset}' not supported for track '{track}'.", file=sys.stderr)
-        print(f"Supported datasets: {', '.join(track_config.supported_datasets)}", file=sys.stderr)
+    try:
+        dataset, split = _select_dataset(track, dataset, split)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     # Load baseline
@@ -2015,7 +1982,7 @@ def build_benchmark_parser(
         "--split",
         "-s",
         default="test",
-        help="Dataset split to use (default: test).",
+        help="Split name. LibriSpeech defaults to test-clean.",
     )
 
     p_run.add_argument(
@@ -2121,7 +2088,7 @@ def build_benchmark_parser(
         "--split",
         "-s",
         default="test",
-        help="Dataset split to use (default: test).",
+        help="Split name. LibriSpeech defaults to test-clean.",
     )
 
     p_save.add_argument(
@@ -2200,7 +2167,7 @@ def build_benchmark_parser(
         "--split",
         "-s",
         default="test",
-        help="Dataset split to use (default: test).",
+        help="Split name. LibriSpeech defaults to test-clean.",
     )
 
     p_compare.add_argument(

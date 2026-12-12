@@ -97,7 +97,11 @@ class BenchmarkRunner:
             raise ValueError("Sample limit cannot be negative")
         samples = [] if limit == 0 else self.get_samples(limit=limit)
         dataset_digest, manifest_digest = identify_inputs(
-            self.track, self.dataset, samples, semantic_dirs=self._reference_dirs()
+            self.track,
+            self.dataset,
+            samples,
+            split=self.split,
+            semantic_dirs=self._reference_dirs(),
         )
         sample_results = []
         errors = []
