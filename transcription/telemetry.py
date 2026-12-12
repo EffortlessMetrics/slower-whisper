@@ -34,6 +34,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from ._prometheus import PrometheusMetrics as PrometheusMetrics
+
 logger = logging.getLogger(__name__)
 
 
@@ -901,123 +903,6 @@ def format_doctor_report(report: DoctorReport, use_color: bool = True) -> str:
 # =============================================================================
 # Prometheus Metrics Endpoint (for service mode)
 # =============================================================================
-
-
-@dataclass
-class PrometheusMetrics:
-    """Prometheus-compatible metrics for service mode.
-
-    Tracks request counts, latency histograms, and error counts
-    in a format suitable for /metrics endpoint.
-    """
-
-    # Request counters by endpoint and status
-    request_count: dict[str, int] = field(default_factory=dict)
-
-    # Latency sums and counts for calculating averages
-    latency_sum_ms: dict[str, float] = field(default_factory=dict)
-    latency_count: dict[str, int] = field(default_factory=dict)
-
-    # Latency histogram buckets (in ms)
-    latency_buckets: tuple[float, ...] = (50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000)
-    latency_histogram: dict[str, dict[float, int]] = field(default_factory=dict)
-
-    # Active sessions counter
-    active_sessions: int = 0
-
-    # Error counter by type
-    error_count: dict[str, int] = field(default_factory=dict)
-
-    def record_request(self, endpoint: str, status_code: int, latency_ms: float) -> None:
-        """Record a request with its latency.
-
-        Args:
-            endpoint: API endpoint name
-            status_code: HTTP status code
-            latency_ms: Request latency in milliseconds
-        """
-        key = f"{endpoint}_{status_code}"
-
-        # Increment counter
-        self.request_count[key] = self.request_count.get(key, 0) + 1
-
-        # Record latency for average
-        self.latency_sum_ms[endpoint] = self.latency_sum_ms.get(endpoint, 0) + latency_ms
-        self.latency_count[endpoint] = self.latency_count.get(endpoint, 0) + 1
-
-        # Update histogram
-        if endpoint not in self.latency_histogram:
-            self.latency_histogram[endpoint] = dict.fromkeys(self.latency_buckets, 0)
-
-        for bucket in self.latency_buckets:
-            if latency_ms <= bucket:
-                self.latency_histogram[endpoint][bucket] += 1
-
-    def record_error(self, error_type: str) -> None:
-        """Record an error by type.
-
-        Args:
-            error_type: Error type identifier
-        """
-        self.error_count[error_type] = self.error_count.get(error_type, 0) + 1
-
-    def session_started(self) -> None:
-        """Increment active session count."""
-        self.active_sessions += 1
-
-    def session_ended(self) -> None:
-        """Decrement active session count."""
-        self.active_sessions = max(0, self.active_sessions - 1)
-
-    def to_prometheus_format(self) -> str:
-        """Export metrics in Prometheus text format.
-
-        Returns:
-            Prometheus-compatible text format metrics
-        """
-        lines = []
-
-        # Request count
-        lines.append("# HELP slower_whisper_requests_total Total number of requests")
-        lines.append("# TYPE slower_whisper_requests_total counter")
-        for key, count in self.request_count.items():
-            endpoint, status = key.rsplit("_", 1)
-            lines.append(
-                f'slower_whisper_requests_total{{endpoint="{endpoint}",status="{status}"}} {count}'
-            )
-
-        # Latency histogram
-        lines.append("# HELP slower_whisper_request_latency_ms Request latency in milliseconds")
-        lines.append("# TYPE slower_whisper_request_latency_ms histogram")
-        for endpoint, buckets in self.latency_histogram.items():
-            cumulative = 0
-            for bucket, count in sorted(buckets.items()):
-                cumulative += count
-                lines.append(
-                    f'slower_whisper_request_latency_ms_bucket{{endpoint="{endpoint}",le="{bucket}"}} {cumulative}'
-                )
-            lines.append(
-                f'slower_whisper_request_latency_ms_bucket{{endpoint="{endpoint}",le="+Inf"}} {cumulative}'
-            )
-            lines.append(
-                f'slower_whisper_request_latency_ms_sum{{endpoint="{endpoint}"}} {self.latency_sum_ms.get(endpoint, 0)}'
-            )
-            lines.append(
-                f'slower_whisper_request_latency_ms_count{{endpoint="{endpoint}"}} {self.latency_count.get(endpoint, 0)}'
-            )
-
-        # Active sessions
-        lines.append("# HELP slower_whisper_active_sessions Number of active streaming sessions")
-        lines.append("# TYPE slower_whisper_active_sessions gauge")
-        lines.append(f"slower_whisper_active_sessions {self.active_sessions}")
-
-        # Error count
-        lines.append("# HELP slower_whisper_errors_total Total number of errors")
-        lines.append("# TYPE slower_whisper_errors_total counter")
-        for error_type, count in self.error_count.items():
-            lines.append(f'slower_whisper_errors_total{{type="{error_type}"}} {count}')
-
-        return "\n".join(lines)
 
 
 # Global metrics instance for service mode

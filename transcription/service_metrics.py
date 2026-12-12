@@ -1,7 +1,10 @@
 """Metrics endpoint for the API service."""
 
-from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import PlainTextResponse
+
+from .service_stream_sessions import registry_for
+from .telemetry import get_metrics
 
 router = APIRouter()
 
@@ -9,29 +12,12 @@ router = APIRouter()
 @router.get(
     "/metrics",
     summary="Prometheus metrics",
-    description="Export metrics in Prometheus text format for monitoring and alerting.",
+    description="HTTP request totals and latency, HTTP errors and attached WebSocket sessions.",
     tags=["System"],
-    response_class=JSONResponse,
+    response_class=PlainTextResponse,
 )
-async def prometheus_metrics() -> JSONResponse:
-    """
-    Export metrics in Prometheus text format.
-
-    This endpoint provides operational metrics compatible with Prometheus scraping:
-    - Request counts by endpoint and status code
-    - Request latency histograms
-    - Active streaming session count
-    - Error counts by type
-
-    Returns:
-        Plain text response in Prometheus exposition format
-    """
-    from .telemetry import get_metrics
-
-    metrics = get_metrics()
-    prometheus_text = metrics.to_prometheus_format()
-
-    return JSONResponse(
-        content={"metrics": prometheus_text},
-        headers={"Content-Type": "text/plain; charset=utf-8"},
-    )
+async def prometheus_metrics(request: Request) -> PlainTextResponse:
+    """Expose one snapshot in Prometheus text format."""
+    attached = registry_for(request).attached_count
+    metrics = get_metrics().to_prometheus_format(active_sessions=attached)
+    return PlainTextResponse(metrics, media_type="text/plain; version=0.0.4; charset=utf-8")

@@ -144,6 +144,30 @@ def create_app(*, runtime_factory: RuntimeFactory | None = None) -> FastAPI:
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
+        openapi_tags=[
+            {
+                "name": "Transcription",
+                "description": (
+                    "Upload a complete recording for batch recognition. The deprecated SSE "
+                    "endpoint sends completed results only."
+                ),
+            },
+            {
+                "name": "Enrichment",
+                "description": "Analyze a transcript alongside its corresponding audio recording.",
+            },
+            {
+                "name": "Streaming",
+                "description": (
+                    "Inspect the live PCM protocol and manage process-local sessions. "
+                    "Audio travels on WebSocket `/stream`."
+                ),
+            },
+            {
+                "name": "System",
+                "description": "Check process liveness, model readiness and Prometheus metrics.",
+            },
+        ],
         lifespan=lifespan,
     )
     application.state.runtime_factory = factory

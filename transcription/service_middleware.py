@@ -11,6 +11,18 @@ from fastapi import Request
 logger = logging.getLogger(__name__)
 
 
+def _record_response(request: Request, status_code: int, duration_ms: float) -> None:
+    from .telemetry import get_metrics
+
+    # Keep a single series for a route regardless of session ID or request path.
+    endpoint = getattr(request.scope.get("route"), "path", None) or "unmatched"
+    if endpoint != "/metrics":
+        metrics = get_metrics()
+        metrics.record_request(endpoint, status_code, duration_ms)
+        if status_code >= 400:
+            metrics.record_error(f"http_{status_code}")
+
+
 async def log_requests(request: Request, call_next):
     """
     Log all requests with timing and request ID.
@@ -23,8 +35,6 @@ async def log_requests(request: Request, call_next):
     - Attaches request_id to request.state for use in exception handlers
     - Records metrics for Prometheus endpoint
     """
-    from .telemetry import get_metrics
-
     request_id = str(uuid.uuid4())
     request.state.request_id = request_id
 
@@ -42,9 +52,15 @@ async def log_requests(request: Request, call_next):
         },
     )
 
-    start_time = time.time()
-    response = await call_next(request)
-    duration_ms = (time.time() - start_time) * 1000
+    start_time = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        # The outer server error handler produces the 500 response after
+        # call_next unwinds. Preserve the original exception for that handler.
+        _record_response(request, 500, (time.perf_counter() - start_time) * 1000)
+        raise
+    duration_ms = (time.perf_counter() - start_time) * 1000
 
     # Log response
     logger.info(
@@ -61,11 +77,7 @@ async def log_requests(request: Request, call_next):
         },
     )
 
-    # Record metrics for Prometheus
-    # Skip metrics endpoint to avoid recursive counting
-    if request.url.path != "/metrics":
-        metrics = get_metrics()
-        metrics.record_request(request.url.path, response.status_code, duration_ms)
+    _record_response(request, response.status_code, duration_ms)
 
     # Add request_id to response headers
     response.headers["X-Request-ID"] = request_id

@@ -35,11 +35,33 @@ Each process loads one speech recognition runtime at startup. Batch transcriptio
 | `GET /health/live` | Process liveness. Performs no model inference. |
 | `GET /health/ready` | 200 when the runtime, packaged resources and FFmpeg checks pass. 503 otherwise. Inspect `checks.runtime` for the configured and selected profiles and load attempts. |
 | `GET /health` | Deprecated process check. Use the two probes above for deployment decisions. |
-| `GET /metrics` | Service metrics. Restrict access to your monitoring system. |
+| `GET /metrics` | Prometheus text format 0.0.4. Restrict access to your monitoring system. |
 
 Container and service supervisors should allow for the first model load before enforcing startup deadlines. Verify the selected model and device, especially when a fallback was needed. Missing models and inference failures are reported as errors. Silence can produce HTTP 200 with an empty `segments` array.
 
 Set `SLOWER_WHISPER_SERVICE_MAX_CONCURRENCY` to a positive integer to bound simultaneous inference in the shared runtime. It defaults to 1. Measure throughput and peak memory on representative audio before increasing it. This setting does not limit the number of HTTP requests, enrichment jobs or legacy SSE jobs.
+
+### Monitoring
+
+Point the scraper at `/metrics` on each service process. Read the response as
+UTF-8 text. Earlier development builds wrapped this text in a JSON object
+despite declaring a plain-text response. Remove any JSON unwrapping from
+clients built against those versions.
+
+- `slower_whisper_requests_total` counts HTTP responses by route template and
+  status. Unrouted requests share `unmatched`. Scrapes exclude themselves.
+- `slower_whisper_request_latency_ms` measures elapsed time to response headers,
+  including the wait for inference on batch requests. Finite buckets are
+  cumulative. The `+Inf` bucket includes every observation, including those
+  beyond 60 seconds. This histogram does not measure delivery of a streamed body.
+- `slower_whisper_errors_total` includes returned HTTP errors such as
+  `type="http_404"`. Errors emitted inside an already started stream have their
+  own protocol events.
+- `slower_whisper_active_sessions` counts attached WebSocket sessions.
+  A reservation or a disconnected session waiting for a reconnect contributes zero.
+
+Counters start over when the process restarts. The service's OpenAPI description
+groups the HTTP operations under Transcription, Enrichment, Streaming and System.
 
 ## Transcribe audio
 
