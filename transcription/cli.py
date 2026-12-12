@@ -16,6 +16,7 @@ import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 from . import __version__
 from . import api as api_module
@@ -728,28 +729,35 @@ def _handle_transcribe_command(args: argparse.Namespace) -> int:
     # Configure progress logging based on --progress flag
     _setup_progress_logging(args.progress)
 
-    # Resolve device with auto-detection and print preflight banner
-    # CLI flag is the only "explicit" signal we can trust for device
-    requested_device: DeviceChoice = (
-        args.device if args.device in ("auto", "cuda", "cpu") else "auto"
-    )
+    # Only an absent device selection defaults to CLI auto-detection.
+    requested_device: DeviceChoice = "auto"
+    if "device" in cfg._source_fields and cfg.device in ("cpu", "cuda"):
+        requested_device = cast(DeviceChoice, cfg.device)
     resolved = resolve_device(requested_device, allow_fallback=True)
 
-    # Override config with resolved values
+    precision = cfg.compute_type if "compute_type" in cfg._source_fields else None
+    if (
+        resolved.device == "cpu"
+        and precision in ("float16", "int8_float16")
+        and args.compute_type is None
+    ):
+        # Do not carry CUDA precision from a file or the environment onto
+        # CPU. An explicit CLI precision remains the user's first attempt.
+        print(f"[Device] Replacing configured {precision} with int8 on CPU", file=sys.stderr)
+        precision = None
+    if precision is not None:
+        resolved.compute_type = precision
     cfg.device = resolved.device
-    # CRITICAL: Only keep user's explicit --compute-type; otherwise sync with resolved device
-    # This prevents CPU fallback from retaining incompatible GPU compute types (e.g., float16)
-    if args.compute_type is None:
-        cfg.compute_type = resolved.compute_type
+    cfg.compute_type = resolved.compute_type
 
     # Print preflight banner to stderr (keeps stdout clean for structured output)
     banner = format_preflight_banner(resolved, cfg.model)
     print(f"\n{banner}\n", file=sys.stderr)
 
-    # Check for experimental diarization flag (v1.1 experimental)
+    # Warn before loading the optional diarization model
     if cfg.enable_diarization:
         print(
-            "[INFO] Speaker diarization is EXPERIMENTAL in v1.1.\n"
+            "[INFO] Speaker diarization is EXPERIMENTAL and uses a gated model.\n"
             "Requires: uv sync --extra diarization\n"
             "Requires: HF_TOKEN environment variable (huggingface.co/settings/tokens)\n"
             "See docs/SPEAKER_DIARIZATION.md for details.\n",
@@ -770,6 +778,7 @@ def _handle_transcribe_command(args: argparse.Namespace) -> int:
         beam_size=cfg.beam_size,
         language=cfg.language,
         task=cfg.task,
+        word_timestamps=cfg.word_timestamps,
     )
     app_cfg = AppConfig(
         paths=paths,

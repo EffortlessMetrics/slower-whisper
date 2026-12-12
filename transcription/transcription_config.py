@@ -20,12 +20,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from .config_merge import _merge_configs
 from .config_validation import (
     WhisperTask,
     auto_derive_compute_type,
@@ -82,7 +82,7 @@ class TranscriptionConfig:
 
     # Internal field to track which config values were explicitly set
     # Used by CLI merge logic to implement correct precedence
-    _source_fields: set[str] = field(default_factory=set, init=False, repr=False)
+    _source_fields: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         """Validate model name and auto-detect compute_type based on device if using default."""
@@ -93,6 +93,18 @@ class TranscriptionConfig:
         validated_compute_type = auto_derive_compute_type(self.device, self.compute_type)
         object.__setattr__(self, "compute_type", validated_compute_type)
 
+        for name, value in (
+            ("chunk_target_duration_s", self.chunk_target_duration_s),
+            ("chunk_max_duration_s", self.chunk_max_duration_s),
+            ("chunk_pause_split_threshold_s", self.chunk_pause_split_threshold_s),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a number")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ConfigurationError(f"{name} must be finite")
+        tokens = self.chunk_target_tokens
+        if isinstance(tokens, bool) or not isinstance(tokens, int):
+            raise TypeError("chunk_target_tokens must be an integer")
         if self.chunk_target_duration_s <= 0 or self.chunk_max_duration_s <= 0:
             raise ConfigurationError("Chunk durations must be positive")
         if self.chunk_max_duration_s < self.chunk_target_duration_s:
@@ -135,6 +147,10 @@ class TranscriptionConfig:
                 "beam_size": 5
             }
         """
+        return cls._from_options(cls._file_options(path))
+
+    @staticmethod
+    def _file_options(path: str | Path) -> dict[str, Any]:
         path = Path(path)
 
         if not path.exists():
@@ -183,6 +199,7 @@ class TranscriptionConfig:
         # Validate boolean fields
         bool_fields = [
             "skip_existing_json",
+            "enable_chunking",
             "enable_diarization",
             "word_timestamps",
         ]
@@ -211,7 +228,7 @@ class TranscriptionConfig:
             normalized_compute_type = validate_compute_type(compute_type_value)
         except ConfigurationError as e:
             raise ValueError(str(e)) from e
-        if normalized_compute_type is not None:
+        if "compute_type" in data:
             data["compute_type"] = normalized_compute_type
 
         # Validate diarization fields (type and range)
@@ -225,38 +242,7 @@ class TranscriptionConfig:
             # Surface config file errors as ValueError for consistency with other validations
             raise ValueError(str(e)) from e
 
-        # Filter out unknown fields
-        valid_fields = {
-            "model",
-            "device",
-            "compute_type",
-            "language",
-            "task",
-            "skip_existing_json",
-            "vad_min_silence_ms",
-            "beam_size",
-            "word_timestamps",
-            "enable_chunking",
-            "chunk_target_duration_s",
-            "chunk_max_duration_s",
-            "chunk_target_tokens",
-            "chunk_pause_split_threshold_s",
-            "enable_diarization",
-            "diarization_device",
-            "min_speakers",
-            "max_speakers",
-            "overlap_threshold",
-        }
-        filtered_data = {k: v for k, v in data.items() if k in valid_fields}
-
-        try:
-            config = cls(**filtered_data)
-            # Track which fields were explicitly set from file
-            # This is used by _merge_configs to implement correct precedence
-            config._source_fields = set(filtered_data.keys())
-            return config
-        except TypeError as e:
-            raise ValueError(f"Invalid configuration data: {e}") from e
+        return data
 
     @classmethod
     def from_env(cls, prefix: str = "SLOWER_WHISPER_") -> TranscriptionConfig:
@@ -303,6 +289,10 @@ class TranscriptionConfig:
             export SLOWER_WHISPER_MAX_SPEAKERS=4
             export SLOWER_WHISPER_OVERLAP_THRESHOLD=0.3
         """
+        return cls._from_options(cls._env_options(prefix))
+
+    @staticmethod
+    def _env_options(prefix: str) -> dict[str, Any]:
         config_dict: dict[str, Any] = {}
 
         # String fields
@@ -512,10 +502,17 @@ class TranscriptionConfig:
                     f"Invalid {prefix}CHUNK_PAUSE_SPLIT_THRESHOLD_S: {pause_thresh}. Must be a float."
                 ) from e
 
-        config = cls(**config_dict)
-        # Track which fields were explicitly set from environment
-        # This is used by _merge_configs to implement correct precedence
-        config._source_fields = set(config_dict.keys())
+        return config_dict
+
+    @classmethod
+    def _from_options(cls, options: dict[str, Any]) -> TranscriptionConfig:
+        """Apply defaults once, retaining only explicitly selected settings."""
+        selected = {f.name: options[f.name] for f in fields(cls) if f.init and f.name in options}
+        try:
+            config = cls(**selected)
+        except TypeError as exc:
+            raise ValueError(f"Invalid configuration data: {exc}") from exc
+        config._source_fields = set(selected)
         return config
 
     @classmethod
@@ -591,89 +588,18 @@ class TranscriptionConfig:
                 device="cuda"  # Overrides env and file
             )
         """
-        # Step 1: Start with defaults
-        config = cls()
-
-        # Step 2: Override with environment variables
-        env_config = cls.from_env(prefix=env_prefix)
-        env_compute_type_explicit = "compute_type" in getattr(env_config, "_source_fields", set())
-        config = _merge_configs(config, env_config)
-
-        # Step 3: Override with config file if provided
-        file_compute_type_explicit = False
+        # Merge supplied values before deriving defaults. An intermediate
+        # config for e.g. a CUDA-only environment must not contribute an
+        # implicit float16 to a subsequent CPU override.
+        options = cls._env_options(env_prefix)
         if config_file is not None:
-            file_config = cls.from_file(config_file)
-            file_compute_type_explicit = "compute_type" in getattr(
-                file_config,
-                "_source_fields",
-                set(),
-            )
-            if file_config._source_fields:
-                config = _merge_configs(config, file_config)
-
-        # Step 4: Override with explicit keyword arguments (only if not None)
-        # Filter out None values to distinguish between "not set" and "set to None"
-        filtered_overrides = {k: v for k, v in overrides.items() if v is not None}
-
-        if filtered_overrides:
-            override_compute_type_explicit = "compute_type" in filtered_overrides
-
-            # Create a new config with overrides applied
-            override_config = cls(
-                model=filtered_overrides.get("model", config.model),
-                device=filtered_overrides.get("device", config.device),
-                compute_type=filtered_overrides.get("compute_type", config.compute_type),
-                language=filtered_overrides.get("language", config.language),
-                task=filtered_overrides.get("task", config.task),
-                vad_min_silence_ms=filtered_overrides.get(
-                    "vad_min_silence_ms", config.vad_min_silence_ms
-                ),
-                beam_size=filtered_overrides.get("beam_size", config.beam_size),
-                skip_existing_json=filtered_overrides.get(
-                    "skip_existing_json", config.skip_existing_json
-                ),
-                word_timestamps=filtered_overrides.get("word_timestamps", config.word_timestamps),
-                enable_chunking=filtered_overrides.get("enable_chunking", config.enable_chunking),
-                chunk_target_duration_s=filtered_overrides.get(
-                    "chunk_target_duration_s", config.chunk_target_duration_s
-                ),
-                chunk_max_duration_s=filtered_overrides.get(
-                    "chunk_max_duration_s", config.chunk_max_duration_s
-                ),
-                chunk_target_tokens=filtered_overrides.get(
-                    "chunk_target_tokens", config.chunk_target_tokens
-                ),
-                chunk_pause_split_threshold_s=filtered_overrides.get(
-                    "chunk_pause_split_threshold_s", config.chunk_pause_split_threshold_s
-                ),
-                enable_diarization=filtered_overrides.get(
-                    "enable_diarization", config.enable_diarization
-                ),
-                diarization_device=filtered_overrides.get(
-                    "diarization_device", config.diarization_device
-                ),
-                min_speakers=filtered_overrides.get("min_speakers", config.min_speakers),
-                max_speakers=filtered_overrides.get("max_speakers", config.max_speakers),
-                overlap_threshold=filtered_overrides.get(
-                    "overlap_threshold", config.overlap_threshold
-                ),
-            )
-            config = override_config
-        else:
-            override_compute_type_explicit = False
-
-        # If compute_type wasn't explicitly provided by any source,
-        # re-derive the default based on the final device selection.
-        compute_type_explicit = (
-            override_compute_type_explicit
-            or env_compute_type_explicit
-            or file_compute_type_explicit
-        )
-        if not compute_type_explicit:
-            # Use object.__setattr__ because of slots=True
-            object.__setattr__(
-                config, "compute_type", "int8" if config.device == "cpu" else "float16"
-            )
+            options.update(cls._file_options(config_file))
+        options.update((key, value) for key, value in overrides.items() if value is not None)
+        config = cls._from_options(options)
+        # An explicit "auto" resets a lower-priority precision request. The
+        # CLI must choose the effective precision after hardware detection.
+        if validate_compute_type(options.get("compute_type")) is None:
+            config._source_fields.discard("compute_type")
 
         # Validate final configuration
         validate_diarization_settings(
