@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import wave
 from pathlib import Path
 
@@ -89,6 +90,8 @@ def test_real_cpu_utterances_survive_disconnect():
         return [(e["segment_id"], e["payload"]) for e in events if e["type"] == "FINALIZED"]
 
     expected = finals(control)
-    assert expected and any(payload["text"].strip() for _, payload in expected)
+    # The generated meeting mentions Alice twice and discusses a sprint recap.
+    words = set(re.findall(r"[a-z]+", " ".join(payload["text"] for _, payload in expected).lower()))
+    assert words.intersection({"alice", "sprint", "recap", "deployment", "blockers", "tomorrow"})
     assert len({segment for segment, _ in expected}) == len(expected)
     assert finals(interrupted) == expected

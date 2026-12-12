@@ -110,7 +110,7 @@ The [packaged JSON schema](../transcription/schemas/stream_event.schema.json) al
 
 Supply `Authorization: Bearer <current attach_token>` for list, status and delete. Missing, stale, wrong and expired credentials receive the same 404 on an individual resource. A malformed reservation returns 422. A full reservation pool returns 503. A reservation uses no ASR worker until attached.
 
-The URL contains only `session_id`. Send the private token in the first WebSocket message. After successful attachment the new token supersedes the previous one for both REST and WebSocket access. Never put tokens in URLs, logs, transcript exports or telemetry. For remote use, put the service behind TLS, access control and rate limits. The session token controls an existing session. Creation still needs deployment-level access control.
+The URL contains only `session_id`. Send the private token in the first WebSocket message. After successful attachment only the new token works for REST. The narrowly scoped retry below covers a lost WebSocket acknowledgement. Never put tokens in URLs, logs, transcript exports or telemetry. For remote use, put the service behind TLS, access control and rate limits. The session token controls an existing session. Creation still needs deployment-level access control.
 
 ## Resume protocol
 
@@ -120,9 +120,13 @@ The URL contains only `session_id`. Send the private token in the first WebSocke
 
 Pass 0 for an unused reservation. After a disconnect, send the last event **accepted by your application**. The service rejects simultaneous attachments. Once the previous writer releases its claim, the new socket receives eligible history after the cursor in event order, outstanding first deliveries, then a fresh `SESSION_STARTED`. Store the rotated token and resume sending at a higher sequence than `last_audio_sequence`. A reserved URL also accepts `START_SESSION` with the token and no config. Prefer `RESUME_SESSION` for both attachment cases.
 
+On an active resume the service rotates the token. If the acknowledgement is lost, the token supplied for that attachment still works for a **detached WebSocket retry** until the service receives another client frame. A retry never displaces an attached writer. Send a `PING` after saving the rotated token to retire the previous credential immediately. An initial `START_SESSION` without a reservation has no prior token. For recovery during initial connection, reserve over REST first.
+
+If the server already processed `END_SESSION` but a final socket write failed, resume only delivers the remaining history and final events. Read through `SESSION_ENDED`. There is no new `SESSION_STARTED` and no further audio is accepted. The service retires the stream after a successful terminal write. It cannot detect loss between that write and the application reading it.
+
 A valid cursor does not replay expired partial revisions. The latest delivered partial for a live utterance is eligible until superseded or finalized. Finalized records and durable errors have a separate retention budget. Private acknowledgements and heartbeats stay out of replay. `RESUME_GAP` means the cursor is ahead of delivery or required durable history is unavailable. Stop and reconcile against the original recording. Retrying with a fabricated newer cursor can silently omit finalized speech.
 
-The registry belongs to one ASGI application. Use one worker or pin all REST and WebSocket requests to the same process. Default limits are 32 active attachments, 32 detached sessions including reservations, a two-minute disconnect grace period and an hour from creation. Restarts, a full detached pool, explicit end, administrative close, expired state, or loss of the rotated token can prevent recovery. There is no persistent session store.
+The registry belongs to one ASGI application. Use one worker or pin all REST and WebSocket requests to the same process. Default limits are 32 active attachments, 32 detached sessions including reservations, a two-minute disconnect grace period and an hour from creation. Restarts, a full detached pool, successful terminal delivery, administrative close, expiration or loss of all valid credentials can prevent recovery. There is no persistent session store.
 
 ## Backpressure handling
 
@@ -130,7 +134,7 @@ A single writer coalesces pending partials for a segment and pauses input under 
 
 ## Python client
 
-Install `slower-whisper[api]` or use the repository environment above. The client uses one reader. Control methods and callbacks observe the same accepted events as `events()`. The token is available through `client.attach_token` and removed from public event payloads.
+Install `slower-whisper[api]` or use the repository environment above. The client uses one reader. By default, control methods and callbacks observe the same accepted events as `events()`. The token is available through `client.attach_token` and removed from public event payloads.
 
 ```python
 import asyncio
@@ -161,7 +165,9 @@ asyncio.run(transcribe("speech.pcm"))
 
 For a reservation or manual handoff, connect and call `await client.resume_session(session_id, cursor, attach_token=token)` in place of `start_session()`. Replayed events are both returned and observable. Apply them to your transcript only once. A new client needs the prior token and cursor. Inspect `client.attachment_epoch`, `client.last_event_id` and `client.stats.to_dict()` for receipt data.
 
-On an unexpected disconnect the live client tries the same session up to `reconnect_attempts` times (default 3), with exponential delays starting at `reconnect_delay` (default 1 second) and capped at 30 seconds. An acknowledgement or pong releases confirmed PCM. At 256 pending chunks or 2 MiB the client requests confirmation before accepting more. After reconnect only unconfirmed sequences above the server cursor are resent. Explicit close clears that private buffer. `ReconnectError` surfaces after already accepted events have drained. A stalled consumer receives `ProtocolError` on overflow of the 512-event default queue. Use a single continuous iterator even when callbacks are enabled for long recordings.
+On an unexpected disconnect the live client tries the same session up to `reconnect_attempts` times (default 3), with exponential delays starting at `reconnect_delay` (default 1 second) and capped at 30 seconds. An acknowledgement or pong releases confirmed PCM. At 256 pending chunks or 2 MiB the client requests confirmation before accepting more. After reconnect only unconfirmed sequences above the server cursor are resent. Explicit close clears that private buffer. `ReconnectError` surfaces after already accepted events have drained. A stalled consumer receives `ProtocolError` on overflow of the 512-event default queue. Use one continuous iterator in this mode, even if callbacks are enabled.
+
+For callbacks alone, use `StreamingConfig(callback_only=True)`. This disables `events()` and the replay and final revision lists. Register `on_finalized` to receive every final segment, including replay. In this mode `end_session()` returns only the terminal event and `resume_session()` returns an empty list unless it receives a terminal event. Callbacks run synchronously on the reader. Keep them brief. A callback exception produces one local `callback_error` notification to `on_error`. It does not interrupt delivery or expose the exception text.
 
 ## JavaScript client
 

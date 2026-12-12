@@ -252,6 +252,7 @@ async def _attach(
     transport: OutboundEventController,
     cursor: int,
     started: EventEnvelope | None,
+    previous_token: str | None,
 ) -> bool:
     """Replay delivered state, finish pending first deliveries, then rotate credentials."""
     replay, gap = record.ledger.events_since(cursor)
@@ -265,6 +266,10 @@ async def _attach(
         await transport.drain()
         await transport.publish_many(record.outstanding())
         await transport.drain()
+        if session.state is SessionState.ENDED:
+            # Only previously produced output may be delivered. No new ASR,
+            # attachment acknowledgement or audio after SESSION_ENDED.
+            return True
         started = session._create_envelope(
             ServerMessageType.SESSION_STARTED, {"session_id": record.id}
         )
@@ -287,7 +292,7 @@ async def _attach(
     # must never enter the ledger or become visible to another attachment.
     await _send(transport, started, replay_eligible=False)
     await transport.drain()
-    record.rotate_token(token)
+    record.rotate_token(token, previous=previous_token)
     logger.info(
         "Stream ready stream=%s epoch=%d cursor=%d delivered=%d durable=%d transient=%d detached_sec=%.3f",
         record.id,
@@ -349,6 +354,7 @@ async def websocket_stream(websocket: WebSocket) -> None:
                     if transport.end_requested.is_set():
                         message = {"type": "END_SESSION"}
                     if record is not None:
+                        record.confirm_attachment()
                         record.last_activity = time.time()
             except WebSocketDisconnect:
                 raise
@@ -431,6 +437,7 @@ async def websocket_stream(websocket: WebSocket) -> None:
                 target = payload.get("session_id", query_id)
                 cursor = payload.get("last_event_id", 0)
                 existing: ManagedStream | None = None
+                supplied: str | None = None
                 if (
                     "session_id" in payload
                     or "attach_token" in payload
@@ -440,7 +447,7 @@ async def websocket_stream(websocket: WebSocket) -> None:
                 ):
                     supplied = payload.get("attach_token")
                     if isinstance(target, str) and isinstance(supplied, str):
-                        existing = registry.authorized(target, supplied)
+                        existing = registry.authorized(target, supplied, for_attachment=True)
                     if (
                         existing is None
                         or existing.transport is not None
@@ -489,6 +496,14 @@ async def websocket_stream(websocket: WebSocket) -> None:
                     await websocket.close(code=1008)
                     return
                 admitted_stream_id = candidate.stream_id
+                if existing is not None and (
+                    not supplied
+                    or registry.authorized(candidate.stream_id, supplied, for_attachment=True)
+                    is not existing
+                ):
+                    await _reject_attachment(transport, connection_controls)
+                    await websocket.close(code=1008)
+                    return
                 session = candidate
                 record = existing
                 if record is None:
@@ -516,8 +531,12 @@ async def websocket_stream(websocket: WebSocket) -> None:
                     await _send_terminal(transport, _terminal_event(session, error))
                     await websocket.close(code=1003)
                     return
-                if not await _attach(record, transport, cursor, started):
+                if not await _attach(record, transport, cursor, started, supplied):
                     await websocket.close(code=1008)
+                    return
+                if session.state is SessionState.ENDED:
+                    await transport.close(drain=False)
+                    await websocket.close(code=1000)
                     return
                 continue
 
@@ -597,6 +616,7 @@ async def websocket_stream(websocket: WebSocket) -> None:
                     )
                     await websocket.close(code=1011)
                     return
+                record.stage(events)
                 await transport.publish_many(events)
                 await transport.drain()
                 await transport.close(drain=False)

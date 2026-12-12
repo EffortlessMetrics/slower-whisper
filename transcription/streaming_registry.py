@@ -59,6 +59,7 @@ class ManagedStream:
     close_reason: str | None = None
     closed: asyncio.Event = field(default_factory=asyncio.Event)
     disconnected_seconds: float = 0.0
+    _retry_hash: bytes | None = field(default=None, repr=False)
     _unconfirmed: list[EventEnvelope] = field(default_factory=list, repr=False)
 
     def __post_init__(self) -> None:
@@ -86,8 +87,22 @@ class ManagedStream:
             and now - self.last_detached >= self.limits.disconnect_ttl_sec
         )
 
-    def rotate_token(self, token: str) -> None:
+    def rotate_token(self, token: str, *, previous: str | None) -> None:
+        # A successful write does not imply the peer read SESSION_STARTED.
+        # Keep one credential for a detached retry only, never for REST access.
+        self._retry_hash = _digest(previous) if previous is not None else None
         self.token_hash = _digest(token)
+
+    def confirm_attachment(self) -> None:
+        """The peer sent a frame after the acknowledgement. Retire its previous key."""
+        self._retry_hash = None
+
+    def can_retry(self, candidate: bytes) -> bool:
+        return (
+            self.transport is None
+            and self._retry_hash is not None
+            and hmac.compare_digest(candidate, self._retry_hash)
+        )
 
     def outstanding(self) -> list[EventEnvelope]:
         """Exclude anything acknowledged by the writer from the first-delivery backlog."""
@@ -172,18 +187,19 @@ class StreamingSessionRegistry:
         self._records[record.id] = record
         return record, token
 
-    def authorized(self, session_id: str, token: str) -> ManagedStream | None:
+    def authorized(
+        self, session_id: str, token: str, *, for_attachment: bool = False
+    ) -> ManagedStream | None:
         entry = self._records.get(session_id)
-        expected = entry.token_hash if entry else bytes(32)
-        if (
-            len(token) != 43
-            or not token.isascii()
-            or not hmac.compare_digest(_digest(token), expected)
-        ):
+        if len(token) != 43 or not token.isascii():
             return None
+        candidate = _digest(token)
+        current = hmac.compare_digest(candidate, entry.token_hash if entry else bytes(32))
         if not entry or entry.close_reason or entry.expired(self._clock()):
             return None
-        return entry
+        if current or (for_attachment and entry.can_retry(candidate)):
+            return entry
+        return None
 
     def visible(self, token: str) -> list[ManagedStream]:
         return (
@@ -217,7 +233,10 @@ class StreamingSessionRegistry:
         if (
             disconnected
             and not entry.close_reason
-            and entry.session.state is SessionState.ACTIVE
+            and (
+                entry.session.state is SessionState.ACTIVE
+                or (entry.session.state is SessionState.ENDED and bool(entry.outstanding()))
+            )
             and self.detached_count < entry.limits.max_disconnected_sessions
         ):
             entry.transport = None

@@ -9,7 +9,8 @@ slower-whisper streaming WebSocket API. It handles:
 - Reconnection with resume (best-effort)
 - Audio chunking and sequencing
 
-Run events() alongside the audio producer. Explicitly call end_session() to
+Run events() alongside the audio producer, or configure callback_only=True.
+Explicitly call end_session() to
 finalize. Closing a socket without END_SESSION permits authenticated handoff
 during the server's disconnect grace period. See docs/STREAMING_ARCHITECTURE.md.
 """
@@ -56,6 +57,7 @@ class StreamingConfig:
         max_pending_events: Maximum number of accepted events awaiting iteration.
         max_pending_audio_bytes: Maximum bytes of unconfirmed PCM held for reconnect.
         max_pending_chunks: Maximum unconfirmed audio messages before a heartbeat.
+        callback_only: Disable the iterator queue for callback-only applications.
     """
 
     url: str = "ws://localhost:8000/stream"
@@ -72,8 +74,11 @@ class StreamingConfig:
     max_pending_events: int = 512
     max_pending_audio_bytes: int = 2 * 1024 * 1024
     max_pending_chunks: int = 256
+    callback_only: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.callback_only) is not bool:
+            raise ValueError("callback_only must be a boolean")
         for name in (
             "max_pending_events",
             "max_pending_audio_bytes",
@@ -345,7 +350,8 @@ class StreamingClient:
         def on_finalized(event):
             print(f"Segment: {event.payload['segment']['text']}")
 
-        client = StreamingClient(on_finalized=on_finalized)
+        config = StreamingConfig(callback_only=True)
+        client = StreamingClient(config, on_finalized=on_finalized)
         async with client:
             await client.start_session(max_gap_sec=1.0)
             await client.send_audio(audio_bytes)
@@ -396,6 +402,8 @@ class StreamingClient:
 
         # Connection state
         self._state = ClientState.DISCONNECTED
+        self._generation = 0
+        self._close_lock = asyncio.Lock()
         self._websocket: Any = None  # websockets.WebSocketClientProtocol
         self._stream_id: str | None = None
 
@@ -405,7 +413,9 @@ class StreamingClient:
         # Event ID tracking for resume support
         self._last_event_id: int = 0
 
-        self._dispatch = ClientDispatcher(self.config.max_pending_events)
+        self._dispatch = ClientDispatcher(
+            self.config.max_pending_events, callback_only=self.config.callback_only
+        )
         self._audio = PendingAudio(
             self.config.max_pending_audio_bytes, self.config.max_pending_chunks
         )
@@ -479,21 +489,36 @@ class StreamingClient:
             raise ConnectionError("Failed to connect to the streaming service") from exc
 
     async def connect(self) -> None:
-        """Open one connection and start the only socket reader."""
-        if self._state not in (ClientState.DISCONNECTED, ClientState.CLOSED):
+        """Claim the opener before yielding, including while a previous reader drains."""
+        if self._close_lock.locked() or self._state not in (
+            ClientState.DISCONNECTED,
+            ClientState.CLOSED,
+        ):
             raise RuntimeError(f"Cannot connect in state {self._state}")
-        if self._receive_task is not None:
-            # A prior reader must finish closing its socket before a new one opens.
-            await self._receive_task
-            self._receive_task = None
-        if self._dispatch.finished:
-            self._dispatch = ClientDispatcher(self.config.max_pending_events)
         self._state = ClientState.CONNECTING
+        generation = self._generation
         try:
-            self._websocket = await self._open()
+            if self._receive_task is not None:
+                await asyncio.shield(self._receive_task)
+                if generation != self._generation:
+                    raise ConnectionError("Client closed while waiting for previous reader")
+                self._receive_task = None
+            if self._dispatch.finished:
+                self._dispatch = ClientDispatcher(
+                    self.config.max_pending_events, callback_only=self.config.callback_only
+                )
+            self._ready.clear()
+            socket = await self._open()
+            if generation != self._generation:
+                # This socket belongs to an obsolete opener. A newer connection
+                # may already be active, so never install or close its socket.
+                await socket.close()
+                raise ConnectionError("Client closed while opening a connection")
         except (Exception, asyncio.CancelledError):
-            self._state = ClientState.DISCONNECTED
+            if generation == self._generation:
+                self._state = ClientState.DISCONNECTED
             raise
+        self._websocket = socket
         self._state = ClientState.CONNECTED
         self._ready.set()
         self._receive_task = asyncio.create_task(self._receive_loop(), name="streaming-reader")
@@ -533,8 +558,9 @@ class StreamingClient:
     ) -> list[StreamEvent]:
         """Claim a REST reservation or resume after the last accepted event.
 
-        The returned replay is also available to events() and callbacks. The
-        credential is rotated on success and is available via attach_token.
+        By default the replay is also available to events() and callbacks.
+        In callback-only mode only a terminal SESSION_ENDED is returned.
+        Read the rotated credential via attach_token after an active resume.
         """
         if self._state != ClientState.CONNECTED or self._session_operation:
             raise RuntimeError(f"Cannot resume session in state {self._state}")
@@ -547,7 +573,10 @@ class StreamingClient:
         if type(last_event_id) is not int or last_event_id < 0:
             raise ValueError("last_event_id must be a nonnegative integer")
         if not same:
-            self._epoch = self._sequence_counter = 0
+            self._epoch = 0
+        if not same or token != self._attach_token:
+            # A handoff may include work done by a different client.
+            self._sequence_counter = 0
             self._audio = PendingAudio(
                 self.config.max_pending_audio_bytes, self.config.max_pending_chunks
             )
@@ -619,11 +648,20 @@ class StreamingClient:
             raise RuntimeError(f"Cannot {operation} in state {self._state}")
 
     async def end_session(self) -> list[StreamEvent]:
-        """Drain final revisions and SESSION_ENDED without consuming public events."""
+        """Drain final revisions and SESSION_ENDED without consuming public events.
+
+        Callback-only clients receive final revisions solely through callbacks.
+        The returned list then contains just SESSION_ENDED.
+        """
         async with self._audio_lock:
             await self._require_session("end session")
+            try:
+                await self._stop_ping()
+                await self._require_session("end session")
+            except asyncio.CancelledError:
+                self._start_ping()
+                raise
             self._state = ClientState.SESSION_ENDING
-            await self._stop_ping()
             final: list[StreamEvent] = []
             self._final = final
             try:
@@ -660,15 +698,38 @@ class StreamingClient:
         key = (expected, stamp)
         dispatch = self._dispatch
         response = dispatch.register(key)
+        sent = False
         try:
             async with asyncio.timeout(timeout):
                 await self._ready.wait()
                 async with self._write_lock:
                     if not response.done():
-                        await self._write(message)
+                        previous = self._websocket
+                        try:
+                            await self._write(message)
+                        except ConnectionError:
+                            if expected != "SESSION_ENDED":
+                                raise
+                            if previous is self._websocket:
+                                await self._close_socket()
+                        else:
+                            sent = True
                 return await response
-        except TimeoutError as exc:
-            raise SessionError(f"Timeout waiting for {expected}") from exc
+        except (TimeoutError, asyncio.CancelledError, ConnectionError) as exc:
+            # Session acknowledgements have no correlation ID. Never let an
+            # abandoned request satisfy another transaction on this socket.
+            # Independently stamped pings can be cancelled without closing.
+            if dispatch is self._dispatch and (
+                expected == "SESSION_STARTED"
+                or (
+                    expected == "SESSION_ENDED"
+                    and not (sent and isinstance(exc, asyncio.CancelledError))
+                )
+            ):
+                await self.close()
+            if isinstance(exc, TimeoutError):
+                raise SessionError(f"Timeout waiting for {expected}") from exc
+            raise
         finally:
             dispatch.unregister(key, response)
 
@@ -697,11 +758,18 @@ class StreamingClient:
                 try:
                     event = await self._read()
                 except ConnectionError:
-                    if not (self.has_active_session and self._stream_id and self._attach_token):
+                    if not (
+                        self._state in (ClientState.SESSION_ACTIVE, ClientState.SESSION_ENDING)
+                        and self._stream_id
+                        and self._attach_token
+                    ):
                         raise
                     await self._recover()
                 else:
                     await self._handle_event(event)
+        except asyncio.CancelledError:
+            self._dispatch.finish(ConnectionError("Streaming reader stopped"))
+            raise
         except StreamingClientError as exc:
             self._dispatch.finish(exc)
         except Exception as exc:
@@ -717,10 +785,14 @@ class StreamingClient:
     async def _recover(self) -> None:
         """Reconnect inside the existing reader. Never start a replacement session."""
         self._ready.clear()
-        self._dispatch.interrupt(ConnectionError("Control interrupted by disconnect"))
-        self._resuming = True
+        ending = self._state == ClientState.SESSION_ENDING
+        self._dispatch.interrupt(
+            ConnectionError("Control interrupted by disconnect"), keep_end=ending
+        )
         try:
             for attempt in range(self.config.reconnect_attempts):
+                self._resuming = True
+                self._ready.clear()
                 await self._close_socket()
                 delay = min(30.0, self.config.reconnect_delay * 2 ** min(attempt, 10))
                 self.stats.reconnect_count += 1
@@ -745,7 +817,12 @@ class StreamingClient:
                                 # The prior writer may still be releasing its claim.
                                 break
                             await self._handle_event(event)
-                            if self._dispatch.finished or event.type == "SESSION_STARTED":
+                            if self._dispatch.finished:
+                                return
+                            if event.type == "SESSION_STARTED":
+                                if ending:
+                                    # The server accepted us as active, so it never processed END.
+                                    await self._write({"type": "END_SESSION"})
                                 return
                 except (ConnectionError, TimeoutError):
                     continue
@@ -761,7 +838,8 @@ class StreamingClient:
             return
         if type(sequence) is not int or sequence < self._audio.confirmed:
             raise ProtocolError("Invalid confirmed audio sequence")
-        if sequence > self._sequence_counter and (self._epoch or event.type != "SESSION_STARTED"):
+        handoff = self._session_operation and self._resuming and event.type == "SESSION_STARTED"
+        if sequence > self._sequence_counter and not handoff:
             raise ProtocolError("Server confirmed unsent audio")
         self._audio.acknowledge(sequence)
         self._sequence_counter = max(self._sequence_counter, sequence)
@@ -785,10 +863,14 @@ class StreamingClient:
         for sequence, data in self._audio.remaining():
             await self._write(self._audio_message(sequence, data))
             self.stats.resent_chunks += 1
-        self._state = ClientState.SESSION_ACTIVE
+        if self._state != ClientState.SESSION_ENDING:
+            self._state = ClientState.SESSION_ACTIVE
         self._resuming = False
         self._ready.set()
-        if self.config.ping_interval > 0 and self._ping_task is None:
+        self._start_ping()
+
+    def _start_ping(self) -> None:
+        if self.has_active_session and self.config.ping_interval > 0 and self._ping_task is None:
             self._ping_task = asyncio.create_task(self._ping_loop(), name="streaming-heartbeat")
 
     @staticmethod
@@ -825,15 +907,18 @@ class StreamingClient:
         if self._resuming and not event.is_error:
             self.stats.replayed_events += 1
         try:
-            if self._replay is not None and self._resuming and event.type != "SESSION_STARTED":
-                if len(self._replay) >= self.config.max_pending_events:
-                    raise asyncio.QueueFull
-                self._replay.append(event)
-            if self._final is not None and event.type in ("FINALIZED", "SESSION_ENDED"):
-                if len(self._final) >= self.config.max_pending_events:
-                    raise asyncio.QueueFull
-                self._final.append(event)
-            self._dispatch.publish(event)
+            if not self.config.callback_only or event.type == "SESSION_ENDED":
+                if self._replay is not None and self._resuming and event.type != "SESSION_STARTED":
+                    if len(self._replay) >= self.config.max_pending_events:
+                        raise asyncio.QueueFull
+                    self._replay.append(event)
+                if self._final is not None and event.type in ("FINALIZED", "SESSION_ENDED"):
+                    if len(self._final) >= self.config.max_pending_events:
+                        raise asyncio.QueueFull
+                    self._final.append(event)
+            self._dispatch.publish(
+                event, terminal_resume=self._resuming and event.type == "SESSION_ENDED"
+            )
         except asyncio.QueueFull as exc:
             raise ProtocolError("Client event backlog exceeded max_pending_events") from exc
 
@@ -862,8 +947,26 @@ class StreamingClient:
         if callback is not None:
             try:
                 callback(event)
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 logger.warning("Streaming callback failed (%s)", type(exc).__name__)
+                if event.type != "ERROR" and self._on_error is not None:
+                    notice = StreamEvent(
+                        event_id=event.event_id,
+                        stream_id=event.stream_id,
+                        type="ERROR",
+                        ts_server=event.ts_server,
+                        payload={
+                            "code": "callback_error",
+                            "message": f"{event.type} callback failed",
+                            "recoverable": True,
+                        },
+                    )
+                    try:
+                        self._on_error(notice)
+                    except (Exception, asyncio.CancelledError) as handler_error:
+                        logger.warning(
+                            "Streaming error callback failed (%s)", type(handler_error).__name__
+                        )
 
     async def _ping_loop(self) -> None:
         while self.has_active_session:
@@ -892,19 +995,21 @@ class StreamingClient:
 
     async def close(self) -> None:
         """Release transport resources. Closing without END_SESSION permits handoff."""
-        if self._state == ClientState.CLOSED:
-            return
-        self._state = ClientState.CLOSED
-        self._dispatch.finish()
-        self._ready.set()
-        await self._stop_ping()
-        task, self._receive_task = self._receive_task, None
-        if task is not None:
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        await self._close_socket()
-        self._audio.clear()
+        async with self._close_lock:
+            if self._state == ClientState.CLOSED:
+                return
+            self._generation += 1
+            self._state = ClientState.CLOSED
+            self._dispatch.finish()
+            self._ready.set()
+            await self._stop_ping()
+            task, self._receive_task = self._receive_task, None
+            if task is not None:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await self._close_socket()
+            self._audio.clear()
 
     async def __aenter__(self) -> StreamingClient:
         await self.connect()

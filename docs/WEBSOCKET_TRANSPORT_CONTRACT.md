@@ -79,4 +79,4 @@ The WebSocket Real ASR Contract workflow exercises these cases in the source tre
 - explicit writer failure;
 - installed-wheel public route behavior from an unrelated working directory.
 
-[Reconnect tests](../tests/test_streaming_reconnect.py) cover the process-local registry, missing first deliveries, token rotation, expiry and one-reader client. See the [wire protocol](STREAMING_API.md#resume-protocol) for attachment order.
+[Reconnect tests](../tests/test_streaming_reconnect.py) cover the process-local registry, missing first deliveries, token rotation, expiry and one-reader client. [Delivery tests](../tests/test_streaming_delivery_edges.py) also cover lost acknowledgements, cancelled controls and failed terminal writes. See the [wire protocol](STREAMING_API.md#resume-protocol) for attachment order and retry limits.

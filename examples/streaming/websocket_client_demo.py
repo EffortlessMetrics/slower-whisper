@@ -12,12 +12,12 @@ audio transcription over WebSocket. It covers:
 
 **Requirements**:
     - websockets package: pip install websockets
-    - A running slower-whisper server: uv run python -m transcription.service
+    - A running slower-whisper server: uv run uvicorn transcription.service:app --workers 1
 
 **Usage**:
 
     # Start the server first (in another terminal):
-    uv run python -m transcription.service
+    uv run uvicorn transcription.service:app --workers 1
 
     # Run the demo:
     uv run python examples/streaming/websocket_client_demo.py
@@ -220,11 +220,23 @@ def load_audio_chunks(
     block = int(sample_rate * chunk_duration_sec)
     if block < 1:
         raise ValueError("A chunk must contain at least one sample")
-    with wave.open(str(audio_path), "rb") as wav:
+
+    def check_header(wav: wave.Wave_read) -> None:
         if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (sample_rate, 1, 2):
             raise ValueError(f"Expected mono {sample_rate} Hz 16-bit PCM WAV")
-        while data := wav.readframes(block):
-            yield data
+
+    # Validate before opening a connection. Reopen lazily so a failed
+    # connection cannot strand a file handle, even on older Python versions.
+    with wave.open(str(audio_path), "rb") as wav:
+        check_header(wav)
+
+    def chunks() -> Iterator[bytes]:
+        with wave.open(str(audio_path), "rb") as source:
+            check_header(source)
+            while data := source.readframes(block):
+                yield data
+
+    return chunks()
 
 
 # =============================================================================
@@ -251,30 +263,22 @@ async def run_callback_demo(
     # Start session
     await client.start_session(max_gap_sec=1.0)
 
-    async def drain_public_events() -> None:
-        async for _ in client.events():
-            pass
+    # Send audio chunks
+    for i, chunk in enumerate(audio_chunks):
+        await client.send_audio(chunk)
 
-    async with asyncio.TaskGroup() as group:
-        group.create_task(drain_public_events())
-        # Send audio chunks
-        for i, chunk in enumerate(audio_chunks):
-            await client.send_audio(chunk)
+        # Simulate real-time pacing
+        if chunk_interval_sec > 0:
+            await asyncio.sleep(chunk_interval_sec)
 
-            # Simulate real-time pacing
-            if chunk_interval_sec > 0:
-                await asyncio.sleep(chunk_interval_sec)
+        # Show progress
+        if (i + 1) % 10 == 0:
+            print(f"  Sent {i + 1} chunks...", end="\r")
 
-            # Show progress
-            if (i + 1) % 10 == 0:
-                print(f"  Sent {i + 1} chunks...", end="\r")
+    print(f"  Sent {client.stats.chunks_sent} chunks")
 
-        print(f"  Sent {client.stats.chunks_sent} chunks")
-
-        # End session and get final events
-        final_events = await client.end_session()
-
-    print(f"\nReceived {len(final_events)} final events")
+    await client.end_session()
+    print(f"\nReceived {client.stats.finalized_received} finalized segments")
 
 
 async def run_async_iter_demo(
@@ -361,6 +365,7 @@ async def run_demo(
         reconnect_attempts=3,
         reconnect_delay=1.0,
         ping_interval=0,  # Disable ping for demo
+        callback_only=use_callbacks,
     )
 
     # Create client with callbacks
@@ -408,7 +413,7 @@ async def run_demo(
     except ConnectionRefusedError:
         print(f"\nError: Could not connect to {url}")
         print("Make sure the server is running:")
-        print("  uv run python -m transcription.service")
+        print("  uv run uvicorn transcription.service:app --workers 1")
         sys.exit(1)
     except Exception as e:
         print(f"\nError: {type(e).__name__}: {e}")

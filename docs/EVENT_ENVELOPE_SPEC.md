@@ -264,7 +264,7 @@ Emitted when user speech is detected during TTS playback.
 
 ## Ordering Guarantees
 
-Event IDs increase within the stream. Partials may be coalesced. Finalized revisions share the segment ID of any prior partials and remain immutable. On explicit end the final revisions precede `SESSION_ENDED`. On reconnect the server replays missed events before a fresh `SESSION_STARTED` with a higher epoch.
+Event IDs increase within the stream. Partials may be coalesced. Finalized revisions share the segment ID of any prior partials and remain immutable. On explicit end the final revisions precede `SESSION_ENDED`. On active reconnect the server replays missed events before a fresh `SESSION_STARTED` with a higher epoch. When recovering a failed final delivery, it finishes with `SESSION_ENDED` and closes without opening a new epoch for audio.
 
 ## Backpressure Handling
 

@@ -20,7 +20,8 @@ class ClientDispatcher:
     indefinitely behind an unconsumed response to the caller's own request.
     """
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, *, callback_only: bool = False) -> None:
+        self._callback_only = callback_only
         self._capacity = capacity
         self._events: deque[StreamEvent] = deque()
         self._changed = asyncio.Event()
@@ -47,24 +48,29 @@ class ClientDispatcher:
         else:
             response.cancel()
 
-    def publish(self, event: StreamEvent) -> None:
-        if len(self._events) >= self._capacity:
-            raise asyncio.QueueFull
-        self._events.append(event)
-        self._changed.set()
+    def publish(self, event: StreamEvent, *, terminal_resume: bool = False) -> None:
+        if not self._callback_only:
+            if len(self._events) >= self._capacity:
+                raise asyncio.QueueFull
+            self._events.append(event)
+            self._changed.set()
         stamp = event.payload.get("timestamp") if event.type == "PONG" else None
         if stamp is not None and type(stamp) is not int:
             return
         response = self._pending.pop((event.type, stamp), None)
+        if response is None and terminal_resume:
+            response = self._pending.pop(("SESSION_STARTED", None), None)
         if response is not None and not response.done():
             response.set_result(event)
 
-    def interrupt(self, error: Exception) -> None:
-        """Fail outstanding controls without terminating the public stream."""
-        for response in self._pending.values():
+    def interrupt(self, error: Exception, *, keep_end: bool = False) -> None:
+        """Final delivery can survive disconnect. Other controls must be reissued."""
+        for key, response in tuple(self._pending.items()):
+            if keep_end and key == ("SESSION_ENDED", None):
+                continue
+            del self._pending[key]
             if not response.done():
                 response.set_exception(error)
-        self._pending.clear()
 
     def finish(self, error: Exception | None = None, *, reported: bool = False) -> None:
         if self.finished:
@@ -75,6 +81,8 @@ class ClientDispatcher:
         self._changed.set()
 
     async def events(self) -> AsyncIterator[StreamEvent]:
+        if self._callback_only:
+            raise RuntimeError("events() is disabled by callback_only")
         if self._iterating:
             raise RuntimeError("Only one public events() iterator may run at a time")
         self._iterating = True

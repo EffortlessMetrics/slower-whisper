@@ -236,7 +236,7 @@ Use `Authorization: Bearer <current attach_token>` for list, status and close. A
 
 ### WebSocket streaming protocol
 
-For a fresh session send `START_SESSION` directly to `/stream`. To claim a reservation or reconnect, send `RESUME_SESSION` with `session_id`, `attach_token` and `last_event_id`. Use cursor 0 on first attachment. The socket receives any missed eligible messages before `SESSION_STARTED`. Save the rotated token and wait for this acknowledgement before sending PCM. Read until `SESSION_ENDED` after an explicit `END_SESSION`. Keep credentials out of URLs and logs.
+For a fresh session send `START_SESSION` directly to `/stream`. To claim a reservation or reconnect, send `RESUME_SESSION` with `session_id`, `attach_token` and `last_event_id`. Use cursor 0 on first attachment. The socket receives any missed eligible messages before `SESSION_STARTED`. Save the rotated token and wait for this acknowledgement before sending PCM. Send `PING` with a timestamp to confirm the new attachment. After `END_SESSION`, read until `SESSION_ENDED`. Recovery of a failed final write ends there without starting another session. See [resume and retry limits](STREAMING_API.md#resume-protocol). Keep credentials out of URLs and logs.
 
 See the [streaming reference](STREAMING_API.md) for the full envelope, replay rules, capacity limits and runnable Python and JavaScript clients. For a complete file and progress events, use [`POST /transcribe/stream`](STREAMING_API.md#rest-sse-api).
 
