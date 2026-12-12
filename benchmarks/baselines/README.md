@@ -1,235 +1,35 @@
-# Benchmark Baselines
+# Maintaining benchmark baselines
 
-This directory contains baseline files for regression testing benchmark results.
+The CLI reads `<track>/<dataset>.json` in this directory by default. Use `SLOWER_WHISPER_BASELINES` for a writable experiment directory or for installed distributions. For a complete example see the [benchmark guide](../../docs/BENCHMARKS.md#baselines).
 
-## Directory Structure
+## Choose a reference
 
-```
-baselines/
-├── asr/
-│   ├── librispeech.json    # Full LibriSpeech dataset baseline
-│   └── smoke.json          # CI smoke test baseline (always available)
-├── diarization/
-│   ├── ami.json            # Full AMI Meeting Corpus baseline
-│   ├── smoke.json          # Speech smoke baseline (always available)
-│   └── smoke_tones.json    # Legacy tone smoke baseline (always available)
-├── streaming/
-│   └── librispeech.json
-├── semantic/
-│   └── ami.json
-└── emotion/
-    └── iemocap.json
-```
+1. Verify the input licence, sample selection, split and scoring method. Use a representative retained dataset for any quality claim.
+2. Run the candidate with `benchmark run --output PATH` and inspect the measurement coverage, failures and runtime. A synthetic recording can support a check on that fixture only. Simulated turns cannot support a quality baseline.
+3. Run again on the intended execution environment. Choose thresholds from observed repeatability and the metric's direction. Keep the distribution, device, data and procedure documented with the review.
+4. Promote the reviewed result. The following example reads an existing result and stores the original run in a version 2 baseline.
 
-## Smoke vs Full Baselines
+```python
+import json
+from pathlib import Path
 
-| Baseline Type | Purpose | Threshold | CI Usage |
-|--------------|---------|-----------|----------|
-| **smoke** | Quick validation, always available | High (50%) | Default for PRs |
-| **full** | Production quality gates | Low (5-15%) | Manual/scheduled |
+from transcription.benchmark_cli import (
+    BenchmarkResult,
+    create_baseline_from_result,
+    save_baseline,
+)
 
-Smoke baselines use high thresholds to avoid flaky CI failures while still catching catastrophic regressions.
-
-## File Format
-
-Each baseline file follows this schema:
-
-```json
-{
-  "schema_version": 1,
-  "track": "asr",
-  "dataset": "librispeech",
-  "created_at": "2026-01-21T00:00:00Z",
-  "metrics": {
-    "wer": {
-      "value": 4.5,
-      "unit": "%",
-      "threshold": 0.10
-    }
-  },
-  "receipt": {
-    "tool_version": "1.9.2",
-    "model": "large-v3",
-    "device": "cuda",
-    "compute_type": "float16"
-  }
-}
+result = BenchmarkResult.from_dict(json.loads(Path("results/asr.json").read_text()))
+baseline = create_baseline_from_result(result, thresholds={"wer": 0.10})
+print(save_baseline(baseline))
 ```
 
-### Fields
+`benchmark save-baseline` instead runs a fresh evaluation before it writes the reference. The location is shared across splits for each track and dataset. Use a separate directory while reviewing a replacement.
 
-| Field | Description |
-|-------|-------------|
-| `schema_version` | Baseline file schema version (currently 1) |
-| `track` | Benchmark track (asr, diarization, streaming, semantic, emotion) |
-| `dataset` | Dataset name |
-| `created_at` | ISO 8601 timestamp when baseline was created |
-| `metrics` | Dict of metric name -> {value, unit, threshold} |
-| `receipt` | Provenance info (tool version, model, device, etc.) |
+## Verify a change
 
-### Metrics
+A version 2 file embeds `source_result`, `source_sha256` and the original receipt. Loading checks the content digest, metric set, values, units, normalized configuration, input identity and receipt. Do not edit measurements to bring a comparison back within tolerance. If a dataset or methodology changes, review and retain a new reference.
 
-- `value`: The baseline metric value
-- `unit`: Unit of measurement (%, ms, x, etc.)
-- `threshold`: Maximum allowed regression as a decimal (0.10 = 10%)
+`benchmark compare` reports raw differences and explains any incompatibility. `--gate` requires comparable measurements for every baseline metric. The default relative tolerance is 10 percent. Use `--threshold wer=0.05` to try a five-percent limit. A zero baseline has no finite relative degradation allowance.
 
-## Usage
-
-### Create a New Baseline
-
-```bash
-slower-whisper benchmark save-baseline --track asr --dataset librispeech
-```
-
-With custom regression thresholds:
-
-```bash
-slower-whisper benchmark save-baseline --track asr --dataset librispeech \
-  --threshold wer=0.05 --threshold cer=0.10
-```
-
-### Compare Against Baseline
-
-Report mode (never fails):
-
-```bash
-slower-whisper benchmark compare --track asr --dataset librispeech
-```
-
-Gate mode (fails on regression):
-
-```bash
-slower-whisper benchmark compare --track asr --dataset librispeech --gate
-```
-
-Run with gate mode (runs benchmark and compares in one step):
-
-```bash
-slower-whisper benchmark run --track asr --gate
-```
-
-With custom thresholds:
-
-```bash
-slower-whisper benchmark run --track asr --gate --threshold wer=0.05 --threshold cer=0.10
-```
-
-### List All Baselines
-
-```bash
-slower-whisper benchmark baselines
-```
-
-## Regression Policy
-
-**All phases complete:**
-- Phase 1: Report-only mode (prints comparison without failing)
-- Phase 2: Gate mode on `compare` command
-- Phase 3: Gate mode on `run` command with threshold overrides
-
-### Regression Formula
-
-```
-regression = (current_value - baseline_value) / baseline_value
-```
-
-A metric **fails** if `regression > threshold`.
-
-## Updating Baselines
-
-When intentionally changing model behavior (new model version, config changes):
-
-1. Run the benchmark to verify expected improvements/changes
-2. Save a new baseline: `slower-whisper benchmark save-baseline --track <track>`
-3. Commit the updated baseline file with a message explaining the change
-
-## Notes
-
-- Baseline files are committed to the repository
-- Each track+dataset combination has one baseline file
-- Metrics with `None` values are not included in baselines
-- Missing metrics in baseline are skipped during comparison
-
-## Regression Policy Details
-
-### What's a Regression?
-
-A regression is detected when:
-
-```
-regression_ratio = (current - baseline) / baseline
-```
-
-For most metrics (WER, CER, DER, latency), **higher is worse**, so:
-- `regression_ratio > 0` means performance degraded
-- `regression_ratio > threshold` triggers a failure in gate mode
-
-### What's Noise?
-
-Expected variance that should not trigger failures:
-
-| Source | Typical Variance | Mitigation |
-|--------|------------------|------------|
-| Hardware | 1-5% | Run on consistent CI hardware |
-| Model loading | <1% | Use warm cache |
-| Floating point | <0.1% | Usually negligible |
-| Batch size | 1-3% | Fix batch size in config |
-| Random seeds | 0-2% | Fix seeds when possible |
-
-### Threshold Guidelines
-
-| Track | Metric | Smoke Threshold | Production Threshold |
-|-------|--------|-----------------|---------------------|
-| ASR | WER | 50% | 10% |
-| ASR | CER | 50% | 15% |
-| Diarization | DER | 50% | 15% |
-| Diarization | JER | 50% | 20% |
-| Streaming | latency_p50 | 100% | 25% |
-| Streaming | RTF | 100% | 20% |
-| Semantic | topic_f1 | 50% | 15% |
-
-**Rationale:**
-- Smoke thresholds are high to avoid CI flakiness on limited samples
-- Production thresholds are tighter to catch real regressions
-- Different metrics have different sensitivity to changes
-
-### When to Update Baselines
-
-1. **Model upgrade**: New Whisper version improves accuracy
-2. **Config change**: Changed default beam size, etc.
-3. **Bug fix**: Fixed bug that was artificially improving metrics
-4. **Dataset change**: Updated reference annotations
-5. **Calibration**: After significant code refactoring
-
-Always document the reason for baseline updates in commit messages.
-
-## Manifest Integration
-
-Dataset manifests can include `expected_baseline` fields that define the
-expected performance for that dataset:
-
-```json
-{
-  "expected_baseline": {
-    "wer": {
-      "value": 5.0,
-      "tolerance": 5.0,
-      "unit": "%",
-      "notes": "TTS audio is clean; WER should be low."
-    }
-  }
-}
-```
-
-This provides self-documenting datasets where expected performance is
-defined alongside the data itself.
-
-## CI Integration
-
-The benchmark CI workflow (`.github/workflows/benchmark.yml`) uses baselines as follows:
-
-1. **PR runs**: Report-only mode, smoke datasets, no failures
-2. **Manual dispatch**: Optional gate mode with full datasets
-3. **Scheduled runs**: Full evaluation against production baselines
-
-See [docs/BENCHMARKS.md](../../docs/BENCHMARKS.md) for CI configuration details.
+Version 1 files below this directory predate retained result receipts. Treat their numbers as historical, unverified values. They can be inspected and used for context. Gate mode requires a new, validated version 2 baseline.
