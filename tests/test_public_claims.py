@@ -12,7 +12,13 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from scripts import verify_code_examples as examples
-from transcription import StreamingEnrichmentSession, transcribe_bytes
+from transcription import (
+    EnrichmentConfig,
+    StreamingEnrichmentSession,
+    TranscriptionConfig,
+    transcribe_bytes,
+)
+from transcription._config_file import read_config_file
 from transcription.cli import build_parser
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +75,27 @@ def test_python_and_shell_examples_fail_on_drift_without_running_commands():
     assert list(examples.check_python(guide, 10, "from import", {}))
     issues = list(examples.check_cli(guide, 3, "slower-whisper export data.json", build_parser()))
     assert len(issues) == 1 and "--format" in issues[0].message
+
+
+@pytest.mark.parametrize("language", ["json", "yaml"])
+def test_configuration_examples_load_every_documented_option(tmp_path, language):
+    if language == "yaml":
+        pytest.importorskip("yaml")
+    guide = (ROOT / "docs" / "CONFIGURATION.md").read_text()
+    seen = set()
+    for line, lang, code in examples.fenced_blocks(guide):
+        if lang != language:
+            continue
+        path = tmp_path / f"example-{line}.{lang}"
+        path.write_text(code, encoding="utf-8")
+        data = read_config_file(path)
+        if "segments" in data:
+            continue  # Transcript output in the word-timestamp example.
+        kind = EnrichmentConfig if "enable_prosody" in data else TranscriptionConfig
+        config = kind.from_file(path)
+        assert config._source_fields == set(data), f"Unrecognized option on line {line}"
+        seen.add(kind)
+    assert seen == {TranscriptionConfig, EnrichmentConfig}
 
 
 @pytest.mark.parametrize("filename", ["CONFIGURATION.md", "POST_PROCESSING.md"])

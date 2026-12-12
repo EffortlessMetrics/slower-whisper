@@ -2,10 +2,10 @@
 
 This module contains the TranscriptionConfig dataclass, which is the public API
 for Stage 1 (ASR) settings. The configuration can be created programmatically or
-loaded from JSON files and environment variables.
+loaded from JSON or YAML files and environment variables.
 
 The module provides three loader methods:
-- from_file(): Load configuration from a JSON file
+- from_file(): Load configuration from a JSON or YAML file
 - from_env(): Load configuration from environment variables
 - from_sources(): Load configuration from multiple sources with proper precedence
 
@@ -18,7 +18,6 @@ Precedence order (highest to lowest):
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import os
@@ -26,6 +25,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from ._config_file import read_config_file
 from .config_validation import (
     WhisperTask,
     auto_derive_compute_type,
@@ -117,13 +117,13 @@ class TranscriptionConfig:
     @classmethod
     def from_file(cls, path: str | Path) -> TranscriptionConfig:
         """
-        Load configuration from a JSON file.
+        Load configuration from a JSON or YAML file.
 
-        Only fields present in the JSON file are set. Missing fields remain
+        Only fields present in the file are set. Missing fields remain
         at their default values, which allows proper config layering in the CLI.
 
         Args:
-            path: Path to JSON configuration file.
+            path: Path to a JSON file or a .yaml/.yml file.
 
         Returns:
             TranscriptionConfig instance with loaded settings. The returned
@@ -132,7 +132,7 @@ class TranscriptionConfig:
 
         Raises:
             FileNotFoundError: If the configuration file doesn't exist.
-            ValueError: If the JSON is invalid or contains invalid field values.
+            ValueError: If the file is invalid or contains invalid field values.
             json.JSONDecodeError: If the file contains malformed JSON.
 
         Example JSON file:
@@ -151,25 +151,11 @@ class TranscriptionConfig:
 
     @staticmethod
     def _file_options(path: str | Path) -> dict[str, Any]:
-        path = Path(path)
+        data = read_config_file(path)
 
-        if not path.exists():
-            raise FileNotFoundError(f"Configuration file not found: {path}")
-
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-        except json.JSONDecodeError as e:
-            raise json.JSONDecodeError(
-                f"Invalid JSON in configuration file {path}: {e.msg}",
-                e.doc,
-                e.pos,
-            ) from e
-
-        if not isinstance(data, dict):
-            raise ValueError(
-                f"Configuration file must contain a JSON object, got {type(data).__name__}"
-            )
+        # YAML 1.1 reads an unquoted 'no' (Norwegian) as a boolean.
+        if data.get("language") is not None and not isinstance(data["language"], str):
+            raise ValueError("language must be a string or null. Quote language codes in YAML.")
 
         # Validate model if present
         if "model" in data:
@@ -540,7 +526,7 @@ class TranscriptionConfig:
         Args:
             env_prefix: Environment variable prefix (default: "SLOWER_WHISPER_").
                 Used to look up env vars like {prefix}MODEL, {prefix}DEVICE, etc.
-            config_file: Optional path to JSON configuration file.
+            config_file: Optional path to a JSON or YAML configuration file.
             **overrides: Explicit configuration values that override all other sources.
                 Only non-None values are applied. All TranscriptionConfig fields are
                 supported (model, device, compute_type, language, task, etc.).

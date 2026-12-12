@@ -1,7 +1,7 @@
 """Enrichment configuration for audio enrichment pipelines.
 
 This module defines the EnrichmentConfig dataclass used for Stage 2 (audio enrichment)
-settings. Configuration can be created programmatically or loaded from JSON files and
+settings. Configuration can be created programmatically or loaded from JSON or YAML files and
 environment variables.
 
 The EnrichmentConfig controls:
@@ -13,17 +13,29 @@ The EnrichmentConfig controls:
 
 from __future__ import annotations
 
-import json
+import math
 import os
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._config_file import read_config_file
 from .config_merge import _merge_enrich_configs
 from .exceptions import ConfigurationError
 
 if TYPE_CHECKING:
     from .post_process import PostProcessConfig
+
+
+def _validate_pause_threshold(value: object) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"pause_threshold must be a number or null, got {type(value).__name__}")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("pause_threshold must be finite")
+    if value < 0:
+        raise ValueError(f"pause_threshold must be >= 0.0, got {value}")
 
 
 def validate_workers(workers: int) -> None:
@@ -80,8 +92,10 @@ class EnrichmentConfig:
         validate_workers(self.max_workers)
         if not isinstance(self.use_cache, bool):
             raise ConfigurationError("use_cache must be a boolean")
-        if self.pause_threshold is not None and self.pause_threshold < 0.0:
-            raise ConfigurationError(f"pause_threshold must be >= 0.0, got {self.pause_threshold}")
+        try:
+            _validate_pause_threshold(self.pause_threshold)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
         if self.turn_taking_policy not in ("aggressive", "balanced", "conservative"):
             raise ConfigurationError(
                 f"turn_taking_policy must be aggressive/balanced/conservative, got {self.turn_taking_policy}"
@@ -90,17 +104,17 @@ class EnrichmentConfig:
     @classmethod
     def from_file(cls, path: str | Path) -> EnrichmentConfig:
         """
-        Load configuration from a JSON file.
+        Load configuration from a JSON or YAML file.
 
         Args:
-            path: Path to JSON configuration file.
+            path: Path to a JSON file or a .yaml/.yml file.
 
         Returns:
             EnrichmentConfig instance with loaded settings.
 
         Raises:
             FileNotFoundError: If the configuration file doesn't exist.
-            ValueError: If the JSON is invalid or contains invalid field values.
+            ValueError: If the file is invalid or contains invalid field values.
             json.JSONDecodeError: If the file contains malformed JSON.
 
         Example JSON file:
@@ -116,25 +130,7 @@ class EnrichmentConfig:
                 "categorical_model_name": null
             }
         """
-        path = Path(path)
-
-        if not path.exists():
-            raise FileNotFoundError(f"Configuration file not found: {path}")
-
-        try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-        except json.JSONDecodeError as e:
-            raise json.JSONDecodeError(
-                f"Invalid JSON in configuration file {path}: {e.msg}",
-                e.doc,
-                e.pos,
-            ) from e
-
-        if not isinstance(data, dict):
-            raise ValueError(
-                f"Configuration file must contain a JSON object, got {type(data).__name__}"
-            )
+        data = read_config_file(path)
 
         # Validate device if present
         if "device" in data and data["device"] not in ("cuda", "cpu"):
@@ -162,16 +158,7 @@ class EnrichmentConfig:
                     f"{field_name} must be a boolean, got {type(data[field_name]).__name__}"
                 )
 
-        # Validate pause_threshold if present
-        if "pause_threshold" in data:
-            pause_val = data["pause_threshold"]
-            if pause_val is not None:
-                if isinstance(pause_val, bool) or not isinstance(pause_val, int | float):
-                    raise ValueError(
-                        f"pause_threshold must be a number or null, got {type(pause_val).__name__}"
-                    )
-                if pause_val < 0.0:
-                    raise ValueError(f"pause_threshold must be >= 0.0, got {pause_val}")
+        _validate_pause_threshold(data.get("pause_threshold"))
 
         # Validate turn_taking_policy if present
         if "turn_taking_policy" in data:
@@ -288,10 +275,7 @@ class EnrichmentConfig:
                     config_dict["pause_threshold"] = None
                 else:
                     pause_value = float(pause_thresh)
-                    if pause_value < 0.0:
-                        raise ValueError(
-                            f"{prefix}PAUSE_THRESHOLD must be >= 0.0, got {pause_value}"
-                        )
+                    _validate_pause_threshold(pause_value)
                     config_dict["pause_threshold"] = pause_value
             except ValueError as e:
                 raise ValueError(
@@ -334,7 +318,7 @@ class EnrichmentConfig:
         Args:
             env_prefix: Environment variable prefix (default: "SLOWER_WHISPER_ENRICH_").
                 Used to look up env vars like {prefix}DEVICE, {prefix}ENABLE_PROSODY, etc.
-            config_file: Optional path to JSON configuration file.
+            config_file: Optional path to a JSON or YAML configuration file.
             **overrides: Explicit configuration values that override all other sources.
                 Only non-None values are applied. All EnrichmentConfig fields are
                 supported (device, enable_prosody, enable_emotion, etc.).
