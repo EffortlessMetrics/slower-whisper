@@ -11,6 +11,8 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Added
 
+- The [benchmark report](docs/CI_CHECKS.md#benchmark-ci-integration) measures offline and incremental ASR on the same clips. Accuracy checks reuse the saved result. Latency, throughput and real-time factor are informational.
+
 - Opt into [local measurement reuse](docs/CONFIGURATION.md#reuse-segment-measurements) with `enrich --cache`. Inspect and remove the stored results independently with `cache --show` and `cache --clear enrichment`.
 - Enrichment reuses prosody measurements for the baseline and supports [bounded segment concurrency](docs/PERFORMANCE.md#segment-enrichment) with `--max-workers`. The default is one worker.
 - `slower-whisper transcribe --dry-run` and `slower-whisper enrich --dry-run` preview per-file work and total audio duration without writing project files.

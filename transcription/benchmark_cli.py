@@ -20,21 +20,18 @@ import argparse
 import json
 import logging
 import os
-import re
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from types import ModuleType
-
-    from .asr_engine import TranscriptionEngine as _TranscriptionEngine
     from .diarization import Diarizer
     from .models import Transcript
 
+from .benchmark.asr import ASRBenchmarkRunner
 from .benchmark.baselines import (
     BASELINE_SCHEMA_VERSION,
     DEFAULT_REGRESSION_THRESHOLD,
@@ -53,17 +50,15 @@ from .benchmark.semantic_metrics import (
     compute_risk_metrics,
     compute_topic_f1,
 )
+from .benchmark.streaming import StreamingBenchmarkRunner
 from .benchmarks import (
     EvalSample,
     benchmark_fixtures,
     get_benchmarks_root,
     iter_ami_meetings,
     iter_callhome,
-    iter_commonvoice,
     iter_iemocap_clips,
     iter_libricss,
-    iter_librispeech,
-    iter_smoke_asr,
     iter_smoke_diarization,
     iter_smoke_diarization_tones,
     list_available_benchmarks,
@@ -131,7 +126,7 @@ BENCHMARK_TRACKS: dict[str, TrackConfig] = {
         name="ASR (Automatic Speech Recognition)",
         description="Evaluate transcription accuracy using WER/CER metrics",
         supported_datasets=["smoke", "librispeech", "commonvoice_en_smoke"],
-        metrics=["wer", "cer", "rtf"],
+        metrics=["wer", "cer", "completion_p50", "rtf", "throughput"],
         default_dataset="smoke",
     ),
     "diarization": TrackConfig(
@@ -144,9 +139,9 @@ BENCHMARK_TRACKS: dict[str, TrackConfig] = {
     "streaming": TrackConfig(
         name="Streaming Performance",
         description="Evaluate latency and throughput for streaming transcription",
-        supported_datasets=["librispeech", "ami"],
-        metrics=["latency_p50", "latency_p99", "throughput", "rtf"],
-        default_dataset="librispeech",
+        supported_datasets=["smoke", "librispeech", "ami"],
+        metrics=["latency_p50", "latency_p99", "completion_p50", "throughput", "rtf"],
+        default_dataset="smoke",
     ),
     "semantic": TrackConfig(
         name="Semantic Annotation",
@@ -240,154 +235,8 @@ def save_baseline(baseline: BaselineFile) -> Path:
     return path
 
 
-# Benchmark Runners (Scaffolding)
+# Benchmark runners
 # =============================================================================
-
-
-class ASRBenchmarkRunner(BenchmarkRunner):
-    """Benchmark runner for ASR (WER/CER) evaluation.
-
-    Implements full ASR evaluation:
-    1. Transcribe each sample using slower-whisper (TranscriptionEngine)
-    2. Compare with reference transcript
-    3. Calculate WER/CER using jiwer
-
-    Note:
-        Currently hardcodes language="en" since the supported dataset (LibriSpeech)
-        is English-only. Future datasets may require language configuration.
-    """
-
-    engine: _TranscriptionEngine | None
-    jiwer: ModuleType | None
-
-    def __init__(self, track: str, dataset: str, split: str = "test"):
-        super().__init__(track, dataset, split)
-        self.options.update(normalization="lower-strip-punctuation-v1", aggregation="sample-mean")
-        self.engine = None
-        self.jiwer = None
-
-        # Initialize jiwer first (fast, no side effects)
-        try:
-            import jiwer
-
-            self.jiwer = jiwer
-        except ImportError:
-            logger.warning("jiwer not installed. WER/CER calculation will fail.")
-
-        # Initialize ASR engine
-        try:
-            from .asr_engine import TranscriptionEngine
-            from .config import AsrConfig, TranscriptionConfig
-
-            # Load config from env (respects SLOWER_WHISPER_MODEL, etc.)
-            t_cfg = TranscriptionConfig.from_env()
-            config = AsrConfig(
-                model_name=t_cfg.model,
-                device=t_cfg.device,
-                compute_type=t_cfg.compute_type,
-                beam_size=t_cfg.beam_size,
-                task="transcribe",
-                language="en",  # LibriSpeech is English-only
-            )
-            self.options["requested_asr"] = asdict(config)
-            self.engine = TranscriptionEngine(config)
-        except ImportError as e:
-            logger.error(f"ASR dependencies not available: {e}")
-        except Exception as e:
-            logger.error(f"Failed to initialize ASR engine: {e}")
-
-    def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        if self.dataset == "librispeech":
-            return list(iter_librispeech(split=self.split, limit=limit))
-        elif self.dataset == "commonvoice_en_smoke":
-            return list(iter_commonvoice(subset="en_smoke", limit=limit))
-        elif self.dataset == "smoke":
-            return list(iter_smoke_asr(limit=limit))
-        raise ValueError(f"Dataset {self.dataset} not supported for ASR track")
-
-    def _normalize_text(self, text: str) -> str:
-        """Normalize text for ASR evaluation (lowercase, remove punctuation)."""
-        if not text:
-            return ""
-        # Lowercase
-        text = text.lower()
-        # Remove punctuation (keep alphanumeric and spaces)
-        text = re.sub(r"[^\w\s]", "", text)
-        # Collapse whitespace
-        return " ".join(text.split())
-
-    def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
-        if not self.engine:
-            raise RuntimeError("ASR engine not initialized")
-
-        if not self.jiwer:
-            raise ImportError("jiwer package is required for ASR evaluation")
-        if sample.reference_transcript is None:
-            raise ValueError("ASR evaluation requires a reference transcript")
-
-        self._record_asr(self.engine)
-        # 1. Transcribe
-        logger.debug(f"Transcribing {sample.id}...")
-        try:
-            transcript = self.engine.transcribe_file(sample.audio_path)
-        except Exception as e:
-            logger.error(f"Transcription failed for {sample.id}: {e}")
-            raise
-
-        # Join segments to get full hypothesis text
-        hypothesis = " ".join(seg.text for seg in transcript.segments)
-
-        # 2. Prepare texts
-        reference = sample.reference_transcript or ""
-
-        # Normalize both reference and hypothesis
-        ref_norm = self._normalize_text(reference)
-        hyp_norm = self._normalize_text(hypothesis)
-
-        # 3. Calculate metrics
-        wer = 0.0
-        cer = 0.0
-
-        if ref_norm:
-            wer = self.jiwer.wer(ref_norm, hyp_norm)
-            cer = self.jiwer.cer(ref_norm, hyp_norm)
-        elif hyp_norm:
-            # If reference is empty but hypothesis is not, error is 100% (or infinite?)
-            # Usually treat as insertion error = length of hypothesis
-            wer = 1.0
-            cer = 1.0
-
-        return {
-            "id": sample.id,
-            "wer": wer * 100,  # Convert to percentage
-            "cer": cer * 100,  # Convert to percentage
-            "reference_length": len(ref_norm),
-            "hypothesis_length": len(hyp_norm),
-            "reference": ref_norm,
-            "hypothesis": hyp_norm,
-        }
-
-    def aggregate_metrics(self, sample_results: list[dict[str, Any]]) -> list[BenchmarkMetric]:
-        if not sample_results:
-            return []
-
-        avg_wer = sum(r["wer"] for r in sample_results) / len(sample_results)
-        avg_cer = sum(r["cer"] for r in sample_results) / len(sample_results)
-
-        return [
-            BenchmarkMetric(
-                name="wer",
-                value=avg_wer,
-                unit="%",
-                description="Word Error Rate (lower is better)",
-            ),
-            BenchmarkMetric(
-                name="cer",
-                value=avg_cer,
-                unit="%",
-                description="Character Error Rate (lower is better)",
-            ),
-        ]
 
 
 class DiarizationBenchmarkRunner(BenchmarkRunner):
@@ -590,150 +439,6 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
                     measured_count=0,
                     total_count=total_count,
                     reason=reason,
-                )
-            )
-
-        return metrics
-
-
-class StreamingBenchmarkRunner(BenchmarkRunner):
-    """Benchmark runner for streaming performance evaluation.
-
-    This is scaffolding - full implementation would:
-    1. Run streaming transcription
-    2. Measure latency (time to first token, time to completion)
-    3. Calculate throughput and RTF
-    """
-
-    def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        if self.dataset == "librispeech":
-            return list(iter_librispeech(split=self.split, limit=limit))
-        elif self.dataset == "ami":
-            return list(iter_ami_meetings(split=self.split, limit=limit))
-        raise ValueError(f"Dataset {self.dataset} not supported for streaming track")
-
-    def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
-        import time
-
-        from .asr_engine import AsrConfig, TranscriptionEngine
-        from .streaming import StreamChunk
-        from .streaming_enrich import StreamingEnrichmentConfig, StreamingEnrichmentSession
-
-        logger.debug(f"Streaming evaluation for {sample.id}")
-
-        # Initialize ASR engine
-        # Note: In a real scenario we'd reuse the engine across samples,
-        # but the interface currently evaluates one sample at a time.
-        # Ideally, we should initialize the engine in __init__ or run().
-        if not hasattr(self, "_engine"):
-            # Use default config
-            asr_config = AsrConfig()
-            self._engine = TranscriptionEngine(asr_config)
-
-        self._record_asr(self._engine)
-        self.options["method"] = "decoded-segment-replay"
-        # Initialize streaming enrichment session
-        # We disable enrichment features to focus on core streaming mechanics,
-        # but using the session ensures we exercise the streaming pipeline.
-        enrich_config = StreamingEnrichmentConfig(
-            enable_prosody=False,
-            enable_emotion=False,
-        )
-        session = StreamingEnrichmentSession(sample.audio_path, enrich_config)
-
-        # Measure timing
-        start_time = time.perf_counter()
-        first_token_time: float | None = None
-
-        try:
-            # Use internal _transcribe_with_model to get the segment generator
-            # This simulates receiving segments from a streaming ASR engine
-            raw_segments, info = self._engine._transcribe_with_model(sample.audio_path)
-
-            for segment in raw_segments:
-                if first_token_time is None:
-                    first_token_time = time.perf_counter()
-
-                # Feed to streaming session
-                chunk = StreamChunk(
-                    start=segment.start,
-                    end=segment.end,
-                    text=segment.text,
-                    speaker_id=None,
-                )
-                session.ingest_chunk(chunk)
-
-            # Finalize stream
-            session.end_of_stream()
-            end_time = time.perf_counter()
-
-            # Calculate metrics
-            total_latency_ms = (end_time - start_time) * 1000
-            latency_first_token_ms = (
-                (first_token_time - start_time) * 1000 if first_token_time else total_latency_ms
-            )
-
-            # Audio duration
-            # Try to get from session extractor, fallback to info.duration
-            try:
-                audio_duration_s = session._extractor.duration_seconds
-            except Exception:
-                audio_duration_s = getattr(info, "duration", 0.0)
-
-            rtf = (total_latency_ms / 1000) / audio_duration_s if audio_duration_s > 0 else 0.0
-
-            return {
-                "id": sample.id,
-                "latency_first_token_ms": latency_first_token_ms,
-                "latency_total_ms": total_latency_ms,
-                "audio_duration_s": audio_duration_s,
-                "rtf": rtf,
-            }
-
-        except Exception as e:
-            logger.error(f"Streaming evaluation failed for {sample.id}: {e}")
-            raise
-
-    def aggregate_metrics(self, sample_results: list[dict[str, Any]]) -> list[BenchmarkMetric]:
-        if not sample_results:
-            return []
-
-        latencies = [
-            r["latency_first_token_ms"] for r in sample_results if r["latency_first_token_ms"] > 0
-        ]
-        rtfs = [r["rtf"] for r in sample_results if r["rtf"] > 0]
-
-        metrics = []
-        if latencies:
-            import statistics
-
-            metrics.append(
-                BenchmarkMetric(
-                    name="latency_p50",
-                    value=statistics.median(latencies),
-                    unit="ms",
-                    description="Median latency to first token",
-                )
-            )
-            if len(latencies) >= 10:
-                sorted_latencies = sorted(latencies)
-                p99_idx = int(len(sorted_latencies) * 0.99)
-                metrics.append(
-                    BenchmarkMetric(
-                        name="latency_p99",
-                        value=sorted_latencies[p99_idx],
-                        unit="ms",
-                        description="99th percentile latency",
-                    )
-                )
-
-        if rtfs:
-            metrics.append(
-                BenchmarkMetric(
-                    name="rtf",
-                    value=sum(rtfs) / len(rtfs),
-                    unit="x",
-                    description="Real-time factor (lower is faster)",
                 )
             )
 
@@ -1495,7 +1200,7 @@ def _perform_dry_run_validation(track: str, dataset: str) -> int:
         manifest_dir = fixtures / "datasets" / "asr" / "commonvoice_en_smoke"
         manifest_path = manifest_dir / "manifest.json"
     elif dataset == "smoke":
-        if track == "asr":
+        if track in {"asr", "streaming"}:
             manifest_dir = fixtures / "datasets" / "asr" / "smoke"
         elif track == "diarization":
             manifest_dir = fixtures / "datasets" / "diarization" / "smoke"

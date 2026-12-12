@@ -136,7 +136,7 @@ Or using a splits file:
 
 ### Expected Baseline
 
-Smoke datasets can define expected performance:
+Manifests may contain historical estimates for context. Only a [verified reference](BENCHMARKS.md#baselines) supplies the measurements used by the CI gate.
 
 ```json
 {
@@ -167,18 +167,15 @@ Smoke datasets are minimal datasets committed to the repository for quick CI val
 
 | Dataset | Track | Samples | Duration | Description |
 |---------|-------|---------|----------|-------------|
-| asr-smoke | ASR | 3 | 21s | Synthetic TTS audio |
+| asr-smoke | ASR and streaming | 3 | 21.144s | Synthetic TTS audio |
 | diarization-smoke | Diarization | 3 | 39.47s | Synthetic dual-voice speech |
 | diarization-smoke-tones | Diarization | 3 | 34.1s | Legacy deterministic tone fixtures |
 
 ### Using Smoke Datasets
 
 ```bash
-# Run benchmark
-slower-whisper benchmark run --track asr --dataset smoke
-
-# Compare with baseline
-slower-whisper benchmark compare --track asr --dataset smoke --gate
+# Run both performance tracks and check accuracy against the retained reference
+./scripts/ci-benchmarks.sh --gate
 ```
 
 ## Fetch Script
@@ -220,77 +217,11 @@ python scripts/fetch_datasets.py status
 
 ## Baselines
 
-Baselines are reference results for detecting regressions.
-
-### File Format
-
-```json
-{
-  "schema_version": 1,
-  "track": "asr",
-  "dataset": "smoke",
-  "created_at": "2026-01-26T00:00:00Z",
-  "metrics": {
-    "wer": {
-      "value": 5.0,
-      "unit": "%",
-      "threshold": 0.50
-    }
-  },
-  "receipt": {
-    "tool_version": "1.9.2",
-    "model": "base",
-    "device": "cpu"
-  }
-}
-```
-
-### Regression Detection
-
-```
-regression = (current - baseline) / baseline
-```
-
-A metric **fails** if `regression > threshold`.
-
-### Smoke vs Full Baselines
-
-| Type | Threshold | Purpose |
-|------|-----------|---------|
-| Smoke | 50% | Catch catastrophic regressions |
-| Full | 5-15% | Production quality gates |
-
-Smoke thresholds are high to avoid flaky CI failures on limited samples.
+The [reference format](BENCHMARKS.md#baselines) retains a complete measured result, its receipt and a digest. Manifest and selection digests must agree. Version 1 references can provide historical context only. See [maintaining baselines](../benchmarks/baselines/README.md) before changing one.
 
 ## CI Integration
 
-The benchmark CI workflow (`.github/workflows/benchmark.yml`) uses this infrastructure.
-
-### PR Workflow
-
-1. Runs smoke datasets (always available, no download)
-2. Compares against smoke baselines
-3. Posts PR comment with results
-4. Never fails in report mode
-
-### Manual Dispatch Options
-
-- `dataset`: Choose smoke, librispeech, or commonvoice_en_smoke
-- `gate_mode`: Fail CI on regression
-- `save_baseline`: Save new baseline
-- `limit`: Sample limit
-
-### Example Workflow Run
-
-```yaml
-# Run smoke tests (default for PRs)
-uv run slower-whisper benchmark run --track asr --dataset smoke
-
-# Compare with smoke baseline
-uv run slower-whisper benchmark compare --track asr --dataset smoke
-
-# Upload results as artifacts
-```
+The [benchmark workflow](../.github/workflows/benchmark.yml) measures ASR and incremental streaming on the same committed clips. Pull requests receive a report. The main branch also checks relative regressions in WER and CER. See [CI checks](CI_CHECKS.md#benchmark-ci-integration) for the commands, artifacts and tolerances.
 
 ## Adding New Datasets
 
@@ -388,8 +319,8 @@ cat benchmarks/manifest_schema.json
 # List available baselines
 slower-whisper benchmark baselines
 
-# Create new baseline
-slower-whisper benchmark save-baseline --track asr --dataset smoke
+# Inspect inputs, configuration and scores before considering any reference change
+./scripts/ci-benchmarks.sh --track asr --output benchmark-results/investigation
 ```
 
 ## Related Documentation

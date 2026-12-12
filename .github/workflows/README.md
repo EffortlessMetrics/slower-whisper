@@ -60,12 +60,12 @@ Runs on every push to `main` and on all pull requests.
     - Runs Behave BDD scenarios for the REST/FastAPI service contract
 
 12. **Benchmark** (`benchmark`)
-    - Runs ASR and enrichment benchmark tracks on smoke datasets
+    - Measures offline ASR and incremental streaming on the same three synthetic recordings
     - Emits JSON results with provenance receipts
 
 13. **Benchmark Gate** (`benchmark-gate`)
-    - Compares benchmark results against committed baselines
-    - Fails if metrics regress beyond tolerance thresholds
+    - Uses the same report on pushes to main, scheduled runs and manual gate requests
+    - Checks WER and CER against the retained ASR reference. Timing is report-only.
 
 14. **Diarization Nightly** (`diarization-nightly`)
     - Scheduled and manual runs check for `HF_TOKEN` before installing the gated model stack
