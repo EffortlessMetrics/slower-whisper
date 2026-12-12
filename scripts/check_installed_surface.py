@@ -114,6 +114,8 @@ def exercise(
                 "test_asr_engine.py",
                 "test_asr_vad_negotiation.py",
                 "test_store_blank_text.py",
+                "test_speaker_registry.py",
+                "test_speaker_lifecycle_cli.py",
             ]
             options = ["-W", "error"]
             if real:

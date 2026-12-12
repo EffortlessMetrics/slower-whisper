@@ -139,6 +139,7 @@ Versioned checklists and older plans record historical work. Use the [current in
 | [AUDIO_ENRICHMENT.md](AUDIO_ENRICHMENT.md) | Stage 2 audio feature extraction | Prosody, emotion, workflow |
 | [PROSODY.md](PROSODY.md) | Prosodic feature extraction details | Pitch, energy, rate, pauses |
 | [PROSODY_QUICK_REFERENCE.md](PROSODY_QUICK_REFERENCE.md) | Quick reference for prosody features | API, thresholds, examples |
+| [SPEAKER_IDENTITY.md](SPEAKER_IDENTITY.md) | Experimental cross-recording speaker links | Consent, matching, migration and deletion |
 | [SPEAKER_DIARIZATION.md](SPEAKER_DIARIZATION.md) | Speaker diarization design and implementation | Who spoke when, turn structure |
 | [MODEL_CACHE.md](MODEL_CACHE.md) | Model cache management | Cache location, cleanup, troubleshooting |
 | [REDACTION.md](REDACTION.md) | PII redaction capabilities | Privacy, data handling |
@@ -399,7 +400,7 @@ These documents are historical artifacts from the development process and transf
 4. CLI: `slower-whisper privacy` - Privacy/redaction tools
 5. CLI: `slower-whisper webhook` - Webhook delivery
 6. CLI: `slower-whisper rag` - RAG bundle export
-7. CLI: `slower-whisper speakers` - Speaker identity management
+7. [Experimental speaker identity](SPEAKER_IDENTITY.md) covers consent, registry migration, matching and purging templates.
 8. CLI: `slower-whisper doctor` - System diagnostics
 
 ### "I want to run benchmarks and evaluate quality"

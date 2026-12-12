@@ -1,0 +1,235 @@
+"""Privacy, enrollment screening and v2 transcript compatibility with no model downloads."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from transcription import EmbeddingSpace, Segment, SpeakerEmbedder, SpeakerRegistry, Transcript
+from transcription._speaker_samples import SampleError, check_enrollment, clean_indices
+from transcription.cli import build_parser
+from transcription.models import Word
+from transcription.speaker_identity import (
+    SpeakerVector,
+    apply_identity_mapping,
+    clear_identity_mapping,
+    handle_speakers_command,
+    map_diarization_to_identity,
+)
+from transcription.validation import validate_transcript_json
+from transcription.writers import transcript_from_dict
+
+SPACE = EmbeddingSpace("test", "model", "weights", 3, "input-1")
+VECTOR = SpeakerVector(np.array([1.0, 0, 0]), SPACE)
+
+
+def run(path: Path, *args: str) -> int:
+    parsed = build_parser().parse_args(["speakers", *args, "--registry", str(path)])
+    return handle_speakers_command(parsed)
+
+
+def document() -> dict:
+    return {
+        "schema_version": 2,
+        "file": "synthetic.wav",
+        "language": "en",
+        "custom": True,
+        "segments": [
+            {
+                "id": 91,
+                "start": 0,
+                "end": 4,
+                "text": "First",
+                "speaker": {"id": "spk_0", "confidence": 0.8},
+                "words": [{"word": "First", "start": 0, "end": 1, "speaker": "spk_0"}],
+                "extension": {"value": 42},
+            },
+            {
+                "id": 100,
+                "start": 4,
+                "end": 6,
+                "text": "Second",
+                "speaker": {"id": "spk_1", "confidence": 0.91},
+            },
+        ],
+        "speakers": [{"id": "spk_0", "total_speech_time": 4, "num_segments": 1, "note": "retain"}],
+        "annotations": {"existing": {"status": "keep"}},
+        "turns": [
+            {"id": "turn_0", "start": 0, "end": 4, "speaker_id": "spk_0", "segment_ids": [91]}
+        ],
+    }
+
+
+def test_speaker_cli_lifecycle_without_transcript_rewrite_on_miss(tmp_path, monkeypatch, capsys):
+    audio = tmp_path / "speech.wav"
+    audio.touch()
+    path = tmp_path / "voices.db"
+    source = tmp_path / "test.json"
+    source.write_text(json.dumps(document()))
+    output = tmp_path / "mapped.json"
+    opts = ("--backend", "resemblyzer", "--device", "cpu")
+    monkeypatch.setattr(SpeakerEmbedder, "extract_enrollment", Mock(return_value=VECTOR))
+
+    def query(self, path, start_time=None, end_time=None):
+        return VECTOR if start_time == 0 else SpeakerVector(np.array([0, 1, 0]), SPACE)
+
+    monkeypatch.setattr(SpeakerEmbedder, "extract_embedding", query)
+
+    assert (
+        run(path, "apply", str(source), "--audio", str(audio), "--output", str(output), *opts) == 0
+    )
+    assert not output.exists()
+    assert run(path, "register", "Reader", "--from-clip", str(audio), *opts) == 0
+    assert "unencrypted" in capsys.readouterr().err
+    assert run(path, "list", "--format", "json") == 0
+    (profile,) = json.loads(capsys.readouterr().out)
+    key = profile["id"]
+    assert "embedding" not in profile
+    assert run(path, "match", str(audio), "--start", "0", "--threshold", "1", *opts) == 0
+    assert "MATCH" in capsys.readouterr().out
+    assert (
+        run(path, "apply", str(source), "--audio", str(audio), "--output", str(output), *opts) == 0
+    )
+    result = json.loads(output.read_text())
+    original = document()
+    assert json.loads(source.read_text()) == original
+    evidence = result["annotations"]["speaker_identity"]["spk_0"].pop("evidence")
+    assert evidence == {
+        "threshold": 0.7,
+        "similarity": 1.0,
+        "segment_id": 91,
+        "space": json.loads(SPACE.key()),
+    }
+    assert result["annotations"] == {
+        "existing": {"status": "keep"},
+        "speaker_identity": {"spk_0": {"registry_id": key, "name": "Reader"}},
+    }
+    assert result["speakers"] == [
+        {**original["speakers"][0], "registry_id": key, "registry_name": "Reader"}
+    ]
+    assert result["segments"] == original["segments"] and result["turns"] == original["turns"]
+    assert result["custom"]
+    valid, errors = validate_transcript_json(output)
+    assert valid, errors
+    restored = clear_identity_mapping(transcript_from_dict(result))
+    assert restored.annotations == original["annotations"]
+    assert restored.speakers == original["speakers"]
+    assert run(path, "apply", str(source), "--audio", str(audio), "--output", str(path), *opts) == 1
+    capsys.readouterr()
+    assert run(path, "stats", "--format", "json") == 0
+    assert json.loads(capsys.readouterr().out)["speaker_count"] == 1
+    assert run(path, "export", key) == 0
+    assert json.loads(capsys.readouterr().out)["profile"] == profile
+    assert run(path, "delete", key, "--force") == 0
+    assert run(path, "finish-purge") == 0
+    capsys.readouterr()
+    assert run(path, "export", key) == 0
+    deleted = json.loads(capsys.readouterr().out)
+    assert deleted["profile"] is None
+    assert [row["operation"] for row in deleted["history"]] == ["register", "delete"]
+
+
+def test_errors_do_not_echo_embeddings_or_replace_transcripts(
+    tmp_path, monkeypatch, capsys, caplog
+):
+    audio = tmp_path / "input.wav"
+    audio.touch()
+    source = tmp_path / "transcript.json"
+    payload = json.dumps(document())
+    source.write_text(payload)
+    path = tmp_path / "private.db"
+    opts = ("--backend", "speechbrain", "--device", "cpu")
+    fail = Mock(side_effect=RuntimeError("template is [0.1234567]"))
+    monkeypatch.setattr(SpeakerEmbedder, "extract_embedding", fail)
+    monkeypatch.setattr(SpeakerEmbedder, "extract_enrollment", fail)
+    assert run(path, "register", "Test", "--from-clip", str(audio), *opts) == 1
+    assert run(path, "match", str(audio), *opts) == 1
+    assert run(path, "apply", str(source), "--audio", str(audio), *opts) == 1
+    assert source.read_text() == payload
+    with SpeakerRegistry(path) as registry:
+        assert not registry.list_speakers()
+    output = capsys.readouterr()
+    assert "No transcript written" in output.err
+    assert "0.1234567" not in caplog.text + output.out + output.err
+
+
+@pytest.mark.parametrize("failure", [EOFError, KeyboardInterrupt])
+def test_interrupted_delete_leaves_data(tmp_path, monkeypatch, failure):
+    path = tmp_path / "private.db"
+    with SpeakerRegistry(path) as registry:
+        key = registry.register_speaker("Reader", VECTOR)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=failure))
+    assert run(path, "delete", key) == 130
+    with SpeakerRegistry(path) as registry:
+        assert registry.get_speaker(key) is not None
+
+
+def test_missing_migration_file_is_never_created(tmp_path):
+    path = tmp_path / "missing.db"
+    assert run(path, "migrate", "--purge-history-vectors") == 1
+    assert run(path, "finish-purge") == 1
+    assert not path.exists()
+
+
+def test_enrollment_signal_and_multiple_label_screens(monkeypatch):
+    rate = 16000
+    valid = np.full(4 * rate, 0.05, dtype=np.float32)
+    transcript = transcript_from_dict(document())
+    check_enrollment(valid, rate, 0, transcript)
+    with pytest.raises(SampleError, match="overlap"):
+        check_enrollment(valid, rate, 2, transcript)
+    transcript.segments[0].words = [Word("mixed", 0, 1, 0.8, "spk_1")]
+    with pytest.raises(SampleError, match="overlap"):
+        check_enrollment(valid, rate, 0, transcript)
+    assert clean_indices(transcript) == {1}
+    embedder = SpeakerEmbedder("resemblyzer", "cpu")
+    encode = Mock()
+    monkeypatch.setattr(embedder, "_encode", encode)
+    for bad in (
+        valid[: 3 * rate - 1],
+        np.ones_like(valid),
+        np.zeros_like(valid),
+        np.full_like(valid, np.nan),
+        np.concatenate((valid[:rate], np.zeros(rate * 3))),
+    ):
+        monkeypatch.setattr(embedder, "_load_audio_segment", Mock(return_value=(bad, rate)))
+        with pytest.raises(SampleError):
+            embedder.extract_enrollment("clip.wav")
+    encode.assert_not_called()
+    monkeypatch.setattr(embedder, "_load_audio_segment", Mock(return_value=(valid, rate)))
+    embedder.extract_enrollment("clip.wav")
+    encode.assert_called_once()
+
+
+def test_mapping_avoids_overlaps_and_rejects_stale_indices():
+    clip = Transcript(
+        "meeting.wav",
+        "en",
+        [
+            Segment(80, 4, 5, "two", speaker={"id": "spk_1"}),
+            Segment(20, 1, 10, "one", speaker={"id": "spk_0"}),
+            Segment(7, 6, 8, "three", speaker={"id": "spk_2"}),
+            Segment(64, 10, 14, "one", speaker={"id": "spk_0"}),
+        ],
+    )
+    assert clean_indices(clip) == {3}
+    embedder = Mock()
+    embedder.extract_embedding.return_value = VECTOR
+    with SpeakerRegistry(":memory:") as registry:
+        key = registry.register_speaker("Reader", VECTOR)
+        mapped = map_diarization_to_identity(clip, registry, embedder, "meeting.wav")
+        assert mapped.speaker_id_map == {"spk_0": key}
+        embedder.extract_embedding.assert_called_once_with(
+            Path("meeting.wav"), start_time=10, end_time=14
+        )
+        assert len(registry.list_speakers()) == 1
+        clip.segments.reverse()
+        with pytest.raises(ValueError, match="correspond"):
+            apply_identity_mapping(clip, mapped)
+        assert not clip.annotations

@@ -316,29 +316,13 @@ slower-whisper store actions complete <action-id>
 
 ---
 
-## Speaker Identity (Cross-Session)
+## Experimental speaker identity
 
-Register known speakers for cross-session identification:
+Diarization uses anonymous labels within a recording. The optional [speaker registry](SPEAKER_IDENTITY.md) stores reusable, unencrypted voice templates across recordings. Review consent, retention, model setup and deletion before enrollment. Existing version 1 registries need an explicit migration to remove historical template copies.
 
 ```bash
-# Register a speaker from an audio clip
-slower-whisper speakers register "Alice" \
-  --from-clip samples/alice_intro.wav \
-  --start 0.0 --end 5.0
-
-# List registered speakers
 slower-whisper speakers list
-
-# Match unknown audio against registry
-slower-whisper speakers match unknown_segment.wav --threshold 0.7
-
-# Apply identity mapping to transcript
-slower-whisper speakers apply whisper_json/meeting.json \
-  --audio input_audio/meeting.wav \
-  --threshold 0.7
-
-# Delete a speaker (privacy/GDPR)
-slower-whisper speakers delete <speaker-id> --force
+slower-whisper speakers stats --format json
 ```
 
 ---
@@ -421,9 +405,8 @@ The advantage layer adds **value on top of transcription**:
 ## Troubleshooting
 
 ### "No speaker embedding backend available"
-```bash
-pip install speechbrain  # or: pip install resemblyzer
-```
+
+Follow the [speaker backend setup](SPEAKER_IDENTITY.md#enroll-and-match). The registry can list or delete profiles without downloading a model.
 
 ### "Parquet export requires pyarrow"
 ```bash

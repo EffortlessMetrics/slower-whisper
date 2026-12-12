@@ -229,12 +229,14 @@ from .speaker_id import get_speaker_id, get_speaker_label_or_id
 
 # Speaker identity system for cross-session recognition
 from .speaker_identity import (
+    EmbeddingSpace,
     MappedTranscript,
     Speaker,
     SpeakerEmbedder,
     SpeakerMatch,
     SpeakerRegistry,
     apply_identity_mapping,
+    clear_identity_mapping,
     get_available_backend,
     map_diarization_to_identity,
 )
@@ -461,10 +463,12 @@ __all__ = [
     "SpeakerMatch",
     "SpeakerEmbedder",
     "SpeakerRegistry",
+    "EmbeddingSpace",
     "MappedTranscript",
     "get_available_backend",
     "map_diarization_to_identity",
     "apply_identity_mapping",
+    "clear_identity_mapping",
     # Device detection (v1.9.1+)
     "ResolvedDevice",
     "resolve_device",
