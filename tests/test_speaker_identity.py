@@ -9,6 +9,7 @@ Tests cover:
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -18,6 +19,7 @@ import numpy as np
 import pytest
 
 from transcription.speaker_identity import (
+    EmbeddingSpace,
     MappedSegment,
     MappedTranscript,
     Speaker,
@@ -169,7 +171,7 @@ class TestSpeakerRegistry:
             tables = {row[0] for row in cursor.fetchall()}
             conn.close()
 
-            assert "speakers" in tables
+            assert "speaker_profiles" in tables
             assert "registry_meta" in tables
             assert "speaker_history" in tables
         finally:
@@ -202,7 +204,10 @@ class TestSpeakerRegistry:
         assert speaker is not None
         assert speaker.id == speaker_id
         assert speaker.name == "Charlie"
-        assert np.allclose(speaker.embedding, sample_embedding, atol=1e-6)
+        assert speaker.embedding is None
+        with pytest.warns(UserWarning, match="biometric"):
+            vector = registry.read_template(speaker_id, purpose="verification")
+        assert np.allclose(vector, sample_embedding, atol=1e-6)
 
     def test_get_speaker_by_name(self, registry: SpeakerRegistry, sample_embedding: np.ndarray):
         """Should retrieve speaker by name."""
@@ -247,9 +252,10 @@ class TestSpeakerRegistry:
         assert result is True
         speaker = registry.get_speaker(speaker_id)
         assert speaker is not None
-        assert np.allclose(
-            speaker.embedding, new_embedding / np.linalg.norm(new_embedding), atol=1e-6
-        )
+        assert speaker.embedding is None
+        with pytest.warns(UserWarning, match="biometric"):
+            vector = registry.read_template(speaker_id, purpose="migration")
+        assert np.allclose(vector, new_embedding / np.linalg.norm(new_embedding), atol=1e-6)
         assert speaker.sample_count == 1
 
     def test_update_speaker_average(
@@ -483,6 +489,7 @@ class TestSpeakerEmbedderMocked:
 
             # Mock internal methods
             embedder._ensure_model = MagicMock()
+            embedder._space = EmbeddingSpace("speechbrain", "test", "1", 3, "test")
             embedder._load_audio_segment = MagicMock(return_value=(np.random.randn(16000), 16000))
             embedder._extract_speechbrain = MagicMock(return_value=mock_raw_embedding)
 
@@ -525,10 +532,10 @@ class TestIdentityMapping:
             assert isinstance(mapping, MappedSegment)
             assert mapping.segment_index >= 0
 
-    def test_apply_identity_mapping_updates_segments(
+    def test_apply_identity_mapping_keeps_recording_ids(
         self, registry: SpeakerRegistry, mock_transcript, sample_embedding: np.ndarray
     ):
-        """Should update segment speaker IDs after mapping."""
+        """Segment IDs, word/turn references and diarization confidence remain valid."""
         # Register a speaker
         speaker_id = registry.register_speaker("TestUser", sample_embedding)
 
@@ -548,10 +555,10 @@ class TestIdentityMapping:
         # Apply mapping
         updated = apply_identity_mapping(mock_transcript, mapping)
 
-        # Check segment 0 was updated
-        assert updated.segments[0].speaker["id"] == speaker_id
-        assert updated.segments[0].speaker["name"] == "TestUser"
-        assert updated.segments[0].speaker["original_id"] == "spk_0"
+        assert updated.segments[0].speaker == {"id": "spk_0", "confidence": 0.9}
+        assert updated.annotations["speaker_identity"] == {
+            "spk_0": {"registry_id": speaker_id, "name": "TestUser"}
+        }
 
     def test_apply_identity_mapping_updates_speakers_list(
         self, registry: SpeakerRegistry, mock_transcript, sample_embedding: np.ndarray
@@ -574,9 +581,13 @@ class TestIdentityMapping:
         updated = apply_identity_mapping(mock_transcript, mapping)
 
         # Find the mapped speaker in speakers list
-        mapped_speaker = next((s for s in updated.speakers if s.get("id") == speaker_id), None)
+        mapped_speaker = next(
+            (s for s in updated.speakers if s.get("registry_id") == speaker_id), None
+        )
         assert mapped_speaker is not None
-        assert mapped_speaker.get("original_id") == "spk_0"
+        assert mapped_speaker["id"] == "spk_0"
+        assert mapped_speaker["registry_name"] == "TestUser"
+        assert mapped_speaker["label"] is None
 
 
 # =============================================================================
@@ -600,7 +611,8 @@ class TestDataTypes:
 
         assert d["id"] == "test-id"
         assert d["name"] == "Test"
-        assert isinstance(d["embedding"], list)
+        assert "embedding" not in d
+        assert "embedding" not in repr(speaker)
         assert d["metadata"] == {"key": "value"}
 
     def test_speaker_match_contains_similarity(self, sample_embedding: np.ndarray):
@@ -634,44 +646,45 @@ class TestDataTypes:
 
 
 @pytest.mark.integration
+@pytest.mark.heavy
+@pytest.mark.skipif(
+    os.environ.get("SLOWER_WHISPER_TEST_SPEAKERS") != "1",
+    reason="Run bash scripts/check_speaker_models.sh for the optional backends",
+)
 class TestSpeakerIdentityIntegration:
-    """Integration tests that require actual audio files and models."""
+    """CPU wiring on synthetic speech. Self-matching provides no identification accuracy estimate."""
 
-    @pytest.fixture
-    def audio_file(self, tmp_path: Path) -> Path:
-        """Create a test audio file."""
-        import soundfile as sf
+    @pytest.mark.parametrize("backend", ["speechbrain", "resemblyzer"])
+    def test_full_workflow(self, temp_db: Path, backend: str):
+        from transcription import Segment, Transcript
 
-        audio_path = tmp_path / "test_audio.wav"
-        # Generate 5 seconds of audio at 16kHz
-        audio = np.random.randn(16000 * 5).astype(np.float32) * 0.1
-        sf.write(str(audio_path), audio, 16000)
-        return audio_path
-
-    def test_full_workflow(self, temp_db: Path, audio_file: Path):
-        """Test complete register -> match workflow."""
-        backend = get_available_backend()
-        if backend is None:
-            pytest.skip("No embedding backend available")
-
-        # Create embedder and registry
-        embedder = SpeakerEmbedder(backend=backend)
-        registry = SpeakerRegistry(temp_db)
-
-        try:
-            # Extract embedding and register speaker
-            embedding = embedder.extract_embedding(audio_file, start_time=0.0, end_time=3.0)
-            speaker_id = registry.register_speaker("TestSpeaker", embedding)
-
-            # Extract another embedding from same file (should match)
-            test_embedding = embedder.extract_embedding(audio_file, start_time=1.0, end_time=4.0)
-
-            # Match should succeed (same audio source)
-            match = registry.match_speaker(test_embedding, threshold=0.5)
-
-            assert match is not None
-            assert match.speaker.id == speaker_id
-            assert match.similarity > 0.5
-
-        finally:
-            registry.close()
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "benchmarks/data/asr/audio/status_update_clean.wav"
+        )
+        embedder = SpeakerEmbedder(backend=backend, device="cpu")
+        vector = embedder.extract_enrollment(source, 0, 5)
+        space = embedder.embedding_space
+        print(space.key())
+        assert vector.shape == (space.dimension,) and space.backend == backend
+        assert space.revision.startswith("sha256:")
+        assert np.isclose(np.linalg.norm(vector), 1)
+        with SpeakerRegistry(temp_db) as registry:
+            key = registry.register_speaker("Synthetic", vector)
+            assert registry.get_speaker(key).embedding is None
+            transcript = Transcript(
+                source.name,
+                "en",
+                [Segment(7, 0, 5, "Synthetic", speaker={"id": "spk_0", "confidence": 1.0})],
+            )
+            # A fresh model must reproduce the same embedding space.
+            other = SpeakerEmbedder(backend=backend, device="cpu")
+            mapping = map_diarization_to_identity(
+                transcript, registry, other, source, threshold=0.99
+            )
+            assert other.embedding_space == space
+            assert mapping.speaker_id_map == {"spk_0": key}
+            assert registry.update_speaker(key, other.extract_enrollment(source, 0.5, 6))
+            assert registry.delete_speaker(key)
+            assert not registry.list_speakers()
+            assert registry.match_speaker(vector, threshold=0) is None

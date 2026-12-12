@@ -17,6 +17,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Changed
 
+- The experimental [speaker registry](docs/SPEAKER_IDENTITY.md) omits vectors from ordinary reads, purges template copies and requires explicit migration of version 1 databases. Cross-recording links now live in annotations and summary fields, keeping local diarization IDs intact.
 - CLI and Python enrichment use the same decision for skipping a file or adding missing speaker and semantic metadata to existing audio features.
 - Batch conversion failures preserve the previous WAV, report a failed file and leave stale results out of `transcribe_directory`. Resume-only runs avoid loading Whisper. Single-file requests process only the supplied recording.
 - The [release workflow](docs/releases/RELEASE.md) uses a single accepted wheel and sdist per run. Manual runs default to a dry rehearsal. Final tags require matching metadata, public install checks and verified image identities.

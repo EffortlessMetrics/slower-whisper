@@ -241,6 +241,15 @@ slower-whisper samples generate --output ./raw_audio --speakers 2
 
 ---
 
+## Experimental speaker registry
+
+Anonymous diarization never enrolls a speaker. See the [speaker identity guide](SPEAKER_IDENTITY.md) for enrolling authorized samples, checking matches, annotating transcripts, exporting metadata and deleting templates. The database contains unencrypted biometric data. Version 1 registries require explicit migration.
+
+```bash
+slower-whisper speakers --help
+slower-whisper speakers stats --format json
+```
+
 ## End-to-End Workflow
 
 ```bash

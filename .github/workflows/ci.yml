@@ -390,6 +390,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -413,6 +415,21 @@ jobs:
 
       - name: Check heavy test collection
         run: uv run pytest --collect-only -q -m "heavy" --strict-markers --strict-config
+
+      - name: Verify both experimental speaker models on CPU when identity changes
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+          OMP_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+        run: |
+          # PR checkouts use the merge's first parent. A push can contain several commits.
+          base="$PUSH_BASE"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then base=HEAD^; fi
+          if [[ -n "$base" ]] && git cat-file -e "$base^{commit}" 2>/dev/null &&
+             git diff --quiet "$base" HEAD -- 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py scripts/check_speaker_models.sh; then
+            exit 0
+          fi
+          bash scripts/check_speaker_models.sh
 
       - name: Restore HuggingFace cache
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
