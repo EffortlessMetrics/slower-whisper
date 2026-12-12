@@ -137,6 +137,8 @@ def exercise(
         if profile == "base":
             tests = [
                 "test_semantic_async_bridge.py",
+                "test_semantic.py",
+                "test_keyword_matching.py",
                 "test_topic_segmentation.py",
                 "test_topic_statistics.py",
                 "test_compat_contract.py",

@@ -28,6 +28,14 @@ class NoOpSemanticAnnotator:
         return transcript
 
 
+@dataclass(frozen=True, slots=True)
+class _KeywordRule:
+    risk: str
+    keyword: str
+    literal: str | None
+    pattern: re.Pattern[str]
+
+
 @dataclass(slots=True)
 class KeywordSemanticAnnotator:
     """Rule-based annotator for semantic keywords, risks, and actions."""
@@ -79,42 +87,27 @@ class KeywordSemanticAnnotator:
             r"\bi['’]?ll follow up\b",
         )
     )
-    _escalation_patterns: tuple[tuple[str, re.Pattern[str]], ...] = field(init=False, repr=False)
-    _churn_patterns: tuple[tuple[str, re.Pattern[str]], ...] = field(init=False, repr=False)
-    _pricing_patterns: tuple[tuple[str, re.Pattern[str]], ...] = field(init=False, repr=False)
+    _keyword_rules: tuple[_KeywordRule, ...] = field(init=False, repr=False)
     _action_regexes: tuple[re.Pattern[str], ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Pre-compile regexes for faster annotation."""
-        object.__setattr__(
-            self,
-            "_escalation_patterns",
-            tuple(
-                (kw, re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE))
-                for kw in self.escalation_keywords
-            ),
+        """Compile the literal rules in the order used for recorded matches."""
+        groups = (
+            ("escalation", self.escalation_keywords),
+            ("churn_risk", self.churn_keywords),
+            ("pricing", self.pricing_keywords),
         )
-        object.__setattr__(
-            self,
-            "_churn_patterns",
-            tuple(
-                (kw, re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE))
-                for kw in self.churn_keywords
-            ),
+        self._keyword_rules = tuple(
+            _KeywordRule(
+                risk,
+                keyword,
+                keyword.lower() if keyword.isascii() else None,
+                re.compile(rf"\b{re.escape(keyword)}\b", re.IGNORECASE),
+            )
+            for risk, keywords in groups
+            for keyword in keywords
         )
-        object.__setattr__(
-            self,
-            "_pricing_patterns",
-            tuple(
-                (kw, re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE))
-                for kw in self.pricing_keywords
-            ),
-        )
-        object.__setattr__(
-            self,
-            "_action_regexes",
-            tuple(re.compile(pat, re.IGNORECASE) for pat in self.action_patterns),
-        )
+        self._action_regexes = tuple(re.compile(pat, re.IGNORECASE) for pat in self.action_patterns)
 
     def annotate(self, transcript: Transcript) -> Transcript:
         """Populate annotations.semantic with keywords, risk tags, and actions."""
@@ -158,23 +151,17 @@ class KeywordSemanticAnnotator:
             segment_id = getattr(segment, "id", None)
             segment_ids = [segment_id] if segment_id is not None else []
 
-            for keyword, pattern in self._escalation_patterns:
-                if pattern.search(text_lower):
-                    keywords.add(keyword)
-                    risk_tags.add("escalation")
-                    record_match("escalation", keyword, segment_id)
-
-            for keyword, pattern in self._churn_patterns:
-                if pattern.search(text_lower):
-                    keywords.add(keyword)
-                    risk_tags.add("churn_risk")
-                    record_match("churn_risk", keyword, segment_id)
-
-            for keyword, pattern in self._pricing_patterns:
-                if pattern.search(text_lower):
-                    keywords.add(keyword)
-                    risk_tags.add("pricing")
-                    record_match("pricing", keyword, segment_id)
+            # IGNORECASE can match non-ASCII equivalents such as long s or
+            # dotless i. A missing ASCII substring is decisive only when both
+            # sides are ASCII. Keep the regex for word boundaries and actions.
+            ascii_text = text_lower.isascii()
+            for rule in self._keyword_rules:
+                if ascii_text and rule.literal is not None and rule.literal not in text_lower:
+                    continue
+                if rule.pattern.search(text_lower):
+                    keywords.add(rule.keyword)
+                    risk_tags.add(rule.risk)
+                    record_match(rule.risk, rule.keyword, segment_id)
 
             for pattern in self._action_regexes:
                 if pattern.search(text_lower):
