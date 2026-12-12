@@ -13,11 +13,21 @@ Features:
 
 from __future__ import annotations
 
-import math
 import re
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
+from heapq import nlargest
+from itertools import chain, islice
 from typing import Any
+
+from ._topic_statistics import (
+    StreamingIDF,
+    compute_idf,
+    compute_tf,
+    compute_tfidf,
+    cosine_similarity,
+    weight_counts,
+)
 
 # Common English stopwords to exclude from TF-IDF
 STOPWORDS = frozenset(
@@ -292,93 +302,6 @@ def tokenize(text: str, stopwords: frozenset[str] | None = None) -> list[str]:
     return [t for t in tokens if t not in stopwords and len(t) > 2]
 
 
-def compute_tf(tokens: list[str]) -> dict[str, float]:
-    """Compute term frequency for tokens.
-
-    Args:
-        tokens: List of tokens.
-
-    Returns:
-        Dictionary mapping token to TF score.
-    """
-    if not tokens:
-        return {}
-
-    counts = Counter(tokens)
-    total = len(tokens)
-    return {term: count / total for term, count in counts.items()}
-
-
-def compute_idf(documents: list[list[str]]) -> dict[str, float]:
-    """Compute inverse document frequency across documents.
-
-    Args:
-        documents: List of tokenized documents.
-
-    Returns:
-        Dictionary mapping token to IDF score.
-    """
-    if not documents:
-        return {}
-
-    n_docs = len(documents)
-    doc_freq: Counter[str] = Counter()
-
-    for doc in documents:
-        unique_terms = set(doc)
-        for term in unique_terms:
-            doc_freq[term] += 1
-
-    # IDF with smoothing: log((N + 1) / (df + 1)) + 1
-    return {term: math.log((n_docs + 1) / (freq + 1)) + 1 for term, freq in doc_freq.items()}
-
-
-def compute_tfidf(tokens: list[str], idf: dict[str, float]) -> dict[str, float]:
-    """Compute TF-IDF scores for tokens.
-
-    Args:
-        tokens: List of tokens.
-        idf: Pre-computed IDF dictionary.
-
-    Returns:
-        Dictionary mapping token to TF-IDF score.
-    """
-    tf = compute_tf(tokens)
-    return {term: tf_score * idf.get(term, 1.0) for term, tf_score in tf.items()}
-
-
-def cosine_similarity(vec1: dict[str, float], vec2: dict[str, float]) -> float:
-    """Compute cosine similarity between two sparse vectors.
-
-    Args:
-        vec1: First vector as {term: weight}.
-        vec2: Second vector as {term: weight}.
-
-    Returns:
-        Cosine similarity (0.0 to 1.0).
-    """
-    if not vec1 or not vec2:
-        return 0.0
-
-    # Find common terms
-    common_terms = set(vec1.keys()) & set(vec2.keys())
-
-    if not common_terms:
-        return 0.0
-
-    # Compute dot product
-    dot_product = sum(vec1[t] * vec2[t] for t in common_terms)
-
-    # Compute magnitudes
-    mag1 = math.sqrt(sum(v**2 for v in vec1.values()))
-    mag2 = math.sqrt(sum(v**2 for v in vec2.values()))
-
-    if mag1 == 0 or mag2 == 0:
-        return 0.0
-
-    return dot_product / (mag1 * mag2)
-
-
 class TopicSegmenter:
     """Topic segmentation engine using TF-IDF similarity.
 
@@ -404,9 +327,6 @@ class TopicSegmenter:
         """
         self.config = config or TopicSegmentationConfig()
         self._stopwords = self.config.get_stopwords()
-        self._current_topic_idx = 0
-        self._current_topic_start_time = 0.0
-        self._current_topic_turns: list[dict[str, Any]] = []
 
     def segment(self, turns: list[dict[str, Any]]) -> list[TopicChunk]:
         """Segment turns into topics.
@@ -451,18 +371,11 @@ class TopicSegmenter:
             if topic_duration < self.config.min_topic_duration_sec:
                 continue
 
-            # Compute similarity between previous window and current window
-            prev_window_tokens = []
-            for j in range(max(0, i - window_size * 2), i - window_size):
-                prev_window_tokens.extend(turn_tokens[j])
-
-            curr_window_tokens = []
-            for j in range(i - window_size, i):
-                curr_window_tokens.extend(turn_tokens[j])
-
-            # Compute TF-IDF vectors
-            prev_tfidf = compute_tfidf(prev_window_tokens, idf)
-            curr_tfidf = compute_tfidf(curr_window_tokens, idf)
+            # Feed token iterators directly into the frequency counters.
+            previous = turn_tokens[i - 2 * window_size : i - window_size]
+            current = turn_tokens[i - window_size : i]
+            prev_tfidf = compute_tfidf(chain.from_iterable(previous), idf)
+            curr_tfidf = compute_tfidf(chain.from_iterable(current), idf)
 
             # Compute similarity
             similarity = cosine_similarity(prev_tfidf, curr_tfidf)
@@ -534,19 +447,12 @@ class TopicSegmenter:
                 end=0.0,
             )
 
-        # Collect all tokens for keyword extraction
-        all_tokens: list[str] = []
-        for tokens in turn_tokens:
-            all_tokens.extend(tokens)
-
-        # Get top keywords by TF-IDF
-        tfidf = compute_tfidf(all_tokens, idf)
-        sorted_terms = sorted(tfidf.items(), key=lambda x: x[1], reverse=True)
-        keywords = [term for term, _ in sorted_terms[:10]]
+        tfidf = compute_tfidf(chain.from_iterable(turn_tokens), idf)
+        keywords = nlargest(10, tfidf, key=tfidf.__getitem__)
 
         # Collect turn IDs and speaker IDs
-        turn_ids = [t.get("id", f"turn_{i}") for i, t in enumerate(turns)]
-        speaker_ids = list({t.get("speaker_id", "") for t in turns if t.get("speaker_id")})
+        turn_ids = [t.get("id", f"turn_{i}") for i, t in enumerate(turns, start_idx)]
+        speaker_ids = list(dict.fromkeys(t["speaker_id"] for t in turns if t.get("speaker_id")))
 
         # Concatenate text
         summary_text = " ".join(t.get("text", "") for t in turns)
@@ -594,16 +500,11 @@ class TopicSegmenter:
 
 
 class StreamingTopicSegmenter:
-    """Streaming-compatible topic segmenter.
+    """Segment completed turns using two lexical windows and incremental IDF.
 
-    Processes turns incrementally and emits topic boundary events
-    when topic changes are detected.
-
-    Example:
-        >>> segmenter = StreamingTopicSegmenter(config, on_boundary=callback)
-        >>> for turn in turn_stream:
-        ...     segmenter.add_turn(turn)
-        >>> topics = segmenter.finalize()
+    The rolling history contains only the last two windows of tokenized turns.
+    Vocabulary counts, the open topic and the requested topic output survive
+    until reset. The segmenter never needs the original turn dictionaries.
     """
 
     def __init__(
@@ -611,274 +512,117 @@ class StreamingTopicSegmenter:
         config: TopicSegmentationConfig | None = None,
         on_boundary: Any | None = None,
     ):
-        """Initialize streaming segmenter.
-
-        Args:
-            config: Segmentation configuration.
-            on_boundary: Callback for topic boundary events.
-        """
         self.config = config or TopicSegmentationConfig()
         self._on_boundary = on_boundary
         self._stopwords = self.config.get_stopwords()
+        self.reset()
 
-        # State
-        self._turns: list[dict[str, Any]] = []
-        self._turn_tokens: list[list[str]] = []
-        self._current_topic_idx = 0
-        self._current_topic_start_idx = 0
-        self._current_topic_start_time = 0.0
+    def reset(self) -> None:
+        """Start a new conversation without modifying previously returned topics."""
+        self._width = self.config.window_size_turns
+        self._history: deque[list[str]] = deque(maxlen=2 * self._width)
+        self._idf = StreamingIDF()
         self._topics: list[TopicChunk] = []
-        self._idf: dict[str, float] = {}
+        self._open: TopicChunk | None = None
+        self._counts: Counter[str] = Counter()
+        self._speakers: set[str] = set()
 
     def add_turn(self, turn: dict[str, Any]) -> TopicBoundaryPayload | None:
-        """Add a turn and check for topic boundary.
-
-        Args:
-            turn: Turn dictionary with id, text, start, end.
-
-        Returns:
-            TopicBoundaryPayload if boundary detected, None otherwise.
-        """
+        """Incorporate one turn and report the boundary immediately before it, if any."""
         if not self.config.enabled:
             return None
 
-        # Tokenize and store
-        tokens = tokenize(turn.get("text", ""), self._stopwords)
-        self._turns.append(turn)
-        self._turn_tokens.append(tokens)
+        text = turn.get("text", "")
+        tokens = tokenize(text, self._stopwords)
+        index = self._idf.seen
+        # The tenth turn contributes to IDF before this decision. Both
+        # comparison windows still end immediately before the arriving turn.
+        self._idf.add(tokens)
+        start = turn.get("start", 0.0)
+        turn_id = turn.get("id", f"turn_{index}")
+        payload = self._check_boundary(turn_id, start)
+        self._history.append(tokens)
+        self._counts.update(tokens)
+        if self._open is None:
+            self._open = TopicChunk(
+                id=f"topic_{len(self._topics)}",
+                start=start,
+                end=start,
+                turn_range=(index, index),
+            )
+        topic = self._open
+        topic.end = turn.get("end", 0.0)
+        topic.turn_range = (topic.turn_range[0], index)
+        remaining = 500 - len(topic.summary_text)
+        if remaining:
+            separator = " " if topic.turn_ids else ""
+            topic.summary_text += (separator + text[:remaining])[:remaining]
+        topic.turn_ids.append(turn_id)
+        speaker = turn.get("speaker_id")
+        if speaker and speaker not in self._speakers:
+            self._speakers.add(speaker)
+            topic.speaker_ids.append(speaker)
 
-        # Update IDF incrementally
-        self._update_idf(tokens)
-
-        # Set start time if first turn
-        if len(self._turns) == 1:
-            self._current_topic_start_time = turn.get("start", 0.0)
-
-        # Check for boundary
-        return self._check_boundary()
-
-    def _update_idf(self, new_tokens: list[str]) -> None:
-        """Update IDF with new document.
-
-        Args:
-            new_tokens: Tokens from new document.
-        """
-        # Recompute IDF periodically (every 10 turns for efficiency)
-        if len(self._turns) % 10 == 0:
-            self._idf = compute_idf(self._turn_tokens)
-
-    def _check_boundary(self) -> TopicBoundaryPayload | None:
-        """Check if current turn represents a topic boundary.
-
-        Returns:
-            TopicBoundaryPayload if boundary detected.
-        """
-        i = len(self._turns) - 1
-        window_size = self.config.window_size_turns
-
-        # Need enough turns for comparison
-        if i < window_size * 2:
-            return None
-
-        # Check minimum turns for topic
-        turns_in_topic = i - self._current_topic_start_idx
-        if turns_in_topic < self.config.min_turns_for_topic:
-            return None
-
-        # Check minimum topic duration
-        current_time = self._turns[i].get("start", 0.0)
-        topic_duration = current_time - self._current_topic_start_time
-
-        if topic_duration < self.config.min_topic_duration_sec:
-            return None
-
-        # Compute similarity
-        prev_window_tokens = []
-        for j in range(max(0, i - window_size * 2), i - window_size):
-            prev_window_tokens.extend(self._turn_tokens[j])
-
-        curr_window_tokens = []
-        for j in range(i - window_size, i):
-            curr_window_tokens.extend(self._turn_tokens[j])
-
-        prev_tfidf = compute_tfidf(prev_window_tokens, self._idf)
-        curr_tfidf = compute_tfidf(curr_window_tokens, self._idf)
-
-        similarity = cosine_similarity(prev_tfidf, curr_tfidf)
-
-        # Check for boundary
-        should_split = (
-            similarity < self.config.similarity_threshold
-            or topic_duration >= self.config.max_topic_duration_sec
-        )
-
-        if should_split:
-            return self._create_boundary(i, similarity, prev_tfidf, curr_tfidf)
-
-        return None
-
-    def _create_boundary(
-        self,
-        turn_idx: int,
-        similarity: float,
-        prev_tfidf: dict[str, float],
-        curr_tfidf: dict[str, float],
-    ) -> TopicBoundaryPayload:
-        """Create topic boundary and update state.
-
-        Args:
-            turn_idx: Index of boundary turn.
-            similarity: Similarity score.
-            prev_tfidf: TF-IDF of previous window.
-            curr_tfidf: TF-IDF of current window.
-
-        Returns:
-            TopicBoundaryPayload.
-        """
-        # Create topic chunk for completed topic
-        topic_turns = self._turns[self._current_topic_start_idx : turn_idx]
-        topic_tokens = self._turn_tokens[self._current_topic_start_idx : turn_idx]
-
-        topic = self._create_topic_chunk(
-            topic_idx=self._current_topic_idx,
-            turns=topic_turns,
-            start_idx=self._current_topic_start_idx,
-            end_idx=turn_idx - 1,
-            turn_tokens=topic_tokens,
-        )
-        self._topics.append(topic)
-
-        # Extract keywords
-        prev_keywords = sorted(prev_tfidf.items(), key=lambda x: x[1], reverse=True)[:5]
-        curr_keywords = sorted(curr_tfidf.items(), key=lambda x: x[1], reverse=True)[:5]
-
-        # Create payload
-        payload = TopicBoundaryPayload(
-            previous_topic_id=f"topic_{self._current_topic_idx}",
-            new_topic_id=f"topic_{self._current_topic_idx + 1}",
-            boundary_turn_id=self._turns[turn_idx].get("id", f"turn_{turn_idx}"),
-            boundary_time=self._turns[turn_idx].get("start", 0.0),
-            similarity_score=similarity,
-            keywords_previous=[k for k, _ in prev_keywords],
-            keywords_new=[k for k, _ in curr_keywords],
-        )
-
-        # Update state for new topic
-        self._current_topic_idx += 1
-        self._current_topic_start_idx = turn_idx
-        self._current_topic_start_time = self._turns[turn_idx].get("start", 0.0)
-
-        # Emit callback
-        if self._on_boundary is not None:
+        if payload is not None and self._on_boundary is not None:
             try:
                 self._on_boundary(payload)
             except Exception:
-                pass  # Callbacks should not crash pipeline
-
+                pass  # An observer cannot cancel an accepted turn.
         return payload
 
-    def _create_topic_chunk(
-        self,
-        topic_idx: int,
-        turns: list[dict[str, Any]],
-        start_idx: int,
-        end_idx: int,
-        turn_tokens: list[list[str]],
-    ) -> TopicChunk:
-        """Create topic chunk from accumulated turns."""
-        if not turns:
-            return TopicChunk(id=f"topic_{topic_idx}", start=0.0, end=0.0)
+    def _check_boundary(self, turn_id: str, start: float) -> TopicBoundaryPayload | None:
+        topic = self._open
+        if (
+            topic is None
+            or len(self._history) < 2 * self._width
+            or len(topic.turn_ids) < self.config.min_turns_for_topic
+        ):
+            return None
+        duration = start - topic.start
+        if duration < self.config.min_topic_duration_sec:
+            return None
 
-        # Collect all tokens
-        all_tokens: list[str] = []
-        for tokens in turn_tokens:
-            all_tokens.extend(tokens)
+        left = islice(self._history, self._width)
+        right = islice(self._history, self._width, None)
+        previous = compute_tfidf(chain.from_iterable(left), self._idf)
+        current = compute_tfidf(chain.from_iterable(right), self._idf)
+        similarity = cosine_similarity(previous, current)
+        if (
+            similarity >= self.config.similarity_threshold
+            and duration < self.config.max_topic_duration_sec
+        ):
+            return None
 
-        # Get keywords
-        tfidf = compute_tfidf(all_tokens, self._idf)
-        sorted_terms = sorted(tfidf.items(), key=lambda x: x[1], reverse=True)
-        keywords = [term for term, _ in sorted_terms[:10]]
-
-        # Collect metadata
-        turn_ids = [t.get("id", "") for t in turns]
-        speaker_ids = list({t.get("speaker_id", "") for t in turns if t.get("speaker_id")})
-        summary_text = " ".join(t.get("text", "") for t in turns)[:500]
-
-        return TopicChunk(
-            id=f"topic_{topic_idx}",
-            start=turns[0].get("start", 0.0),
-            end=turns[-1].get("end", 0.0),
-            turn_ids=turn_ids,
-            turn_range=(start_idx, end_idx),
-            summary_text=summary_text,
-            keywords=keywords,
-            speaker_ids=speaker_ids,
+        self.close_current_topic()
+        return TopicBoundaryPayload(
+            previous_topic_id=topic.id,
+            new_topic_id=f"topic_{len(self._topics)}",
+            boundary_turn_id=turn_id,
+            boundary_time=start,
+            similarity_score=similarity,
+            keywords_previous=nlargest(5, previous, key=previous.__getitem__),
+            keywords_new=nlargest(5, current, key=current.__getitem__),
         )
 
     def close_current_topic(self, end_time: float | None = None) -> TopicChunk | None:
-        """Close the current topic chunk and return it if one was open.
-
-        This method closes any open topic chunk, setting its end time and adding
-        it to the finalized topics list. Call this when you need to explicitly
-        close the current topic (e.g., at end of stream) without calling finalize().
-
-        Args:
-            end_time: Optional explicit end time. If not provided, uses the end
-                time of the last turn in the current topic.
-
-        Returns:
-            The closed TopicChunk if one was open and had turns, None otherwise.
-        """
-        # Check if there are any turns in the current topic that haven't been finalized
-        if self._current_topic_start_idx >= len(self._turns):
+        """Close the open topic once, optionally overriding its last turn's end time."""
+        topic = self._open
+        if topic is None:
             return None
-
-        final_turns = self._turns[self._current_topic_start_idx :]
-        if not final_turns:
-            return None
-
-        final_tokens = self._turn_tokens[self._current_topic_start_idx :]
-
-        topic = self._create_topic_chunk(
-            topic_idx=self._current_topic_idx,
-            turns=final_turns,
-            start_idx=self._current_topic_start_idx,
-            end_idx=len(self._turns) - 1,
-            turn_tokens=final_tokens,
-        )
-
-        # Override end time if provided
         if end_time is not None:
             topic.end = end_time
-
+        weights = weight_counts(self._counts, self._idf)
+        topic.keywords = nlargest(10, weights, key=weights.__getitem__)
         self._topics.append(topic)
-
-        # Update state to mark topic as closed
-        self._current_topic_idx += 1
-        self._current_topic_start_idx = len(self._turns)
-
+        self._open = None
+        self._counts.clear()
+        self._speakers.clear()
         return topic
 
     def finalize(self) -> list[TopicChunk]:
-        """Finalize segmentation and return all topics.
-
-        Returns:
-            List of TopicChunk objects.
-        """
-        # Close current topic if open
+        """Close any outstanding topic and return the topics in conversation order."""
         self.close_current_topic()
-
-        return self._topics
-
-    def reset(self) -> None:
-        """Reset segmenter state for new conversation."""
-        self._turns = []
-        self._turn_tokens = []
-        self._current_topic_idx = 0
-        self._current_topic_start_idx = 0
-        self._current_topic_start_time = 0.0
-        self._topics = []
-        self._idf = {}
+        return list(self._topics)
 
 
 __all__ = [
