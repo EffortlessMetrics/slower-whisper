@@ -55,3 +55,10 @@ def identify_inputs(
             )
         )
     return content_digest(identifiers), manifest
+
+
+def preview_librispeech(split: str, limit: int | None) -> None:
+    """Preserve the original helper as a thin adapter to the shared preview."""
+    from .inventory import preview
+
+    preview("asr", "librispeech", split, limit)

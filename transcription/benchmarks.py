@@ -19,8 +19,6 @@ Environment variables respected:
 
 from __future__ import annotations
 
-import csv
-import json
 import logging
 import os
 import re
@@ -99,16 +97,23 @@ def iter_ami_meetings(
     split: str = "test",
     limit: int | None = None,
     require_summary: bool = False,
+    *,
+    audio_only: bool = False,
 ) -> Iterable[EvalSample]:
     """Read headset WAV/RTTM pairs or a local selection with JSON annotations.
 
     The semantic track reads the legacy annotated layout even if both are present.
     See docs/AMI_SETUP.md for the split and filename conventions.
     """
+    if audio_only and require_summary:
+        raise ValueError("Summary evaluation requires annotations")
     root = ami_root(get_benchmarks_root(), annotated=require_summary)
     if limit == 0:
         return
     for meeting_id, audio in recordings(root, split, limit):
+        if audio_only:
+            yield EvalSample(dataset="ami", id=meeting_id, audio_path=audio)
+            continue
         annotation = root / "annotations" / f"{meeting_id}.json"
         data = read_ami_annotation(annotation)[0] if annotation.is_file() else {}
         if require_summary and not (data.get("summary") or "").strip():
@@ -381,200 +386,11 @@ def iter_commonvoice(
         >>> for sample in iter_commonvoice(subset="en_smoke", limit=5):
         ...     print(f"{sample.id}: {sample.reference_transcript[:50]}...")
     """
-    # Manifest is in the project benchmarks directory, not the cache
-    # Look relative to this module's location
-    manifest_path = (
-        benchmark_fixtures() / "datasets" / "asr" / f"commonvoice_{subset}" / "manifest.json"
-    )
+    from .benchmark.common_voice import read_selection
 
-    if not manifest_path.exists():
-        raise FileNotFoundError(
-            f"Common Voice manifest not found at {manifest_path}.\n"
-            f"Please ensure the manifest file exists for subset '{subset}'."
-        )
-
-    with open(manifest_path, encoding="utf-8") as f:
-        manifest = json.load(f)
-
-    samples = manifest.get("samples", [])
-
-    # Check for selection_file sample_source when samples is empty
-    sample_source = manifest.get("sample_source", {})
-    if sample_source.get("method") == "selection_file" and not samples:
-        # Load samples from selection.csv
-        selection_filename = sample_source.get("file", "selection.csv")
-        selection_path = manifest_path.parent / selection_filename
-
-        if not selection_path.exists():
-            raise FileNotFoundError(
-                f"Selection file not found at {selection_path}.\n"
-                f"The manifest references sample_source.file='{selection_filename}' "
-                f"but the file does not exist."
-            )
-
-        yield from _iter_commonvoice_from_selection(
-            manifest_path=manifest_path,
-            selection_path=selection_path,
-            subset=subset,
-            manifest=manifest,
-            limit=limit,
-            validate_only=validate_only,
-        )
-        return
-
-    if not samples:
-        logger.warning(f"No samples found in Common Voice manifest: {manifest_path}")
-        return
-
-    count = 0
-    for sample in samples:
-        if limit is not None and count >= limit:
-            return
-
-        sample_id = sample.get("id")
-        audio_rel = sample.get("audio")
-        reference = sample.get("reference_transcript")
-
-        if not sample_id or not audio_rel or not reference:
-            raise ValueError("Missing Common Voice identifier, audio or transcript")
-        audio_path = (manifest_path.parent / audio_rel).resolve()
-        if not validate_only and not audio_path.is_file():
-            raise FileNotFoundError(f"Missing Common Voice audio for {sample_id}")
-
-        yield EvalSample(
-            dataset="commonvoice",
-            id=sample_id,
-            audio_path=audio_path,
-            reference_transcript=reference,
-            metadata={
-                "subset": subset,
-                "language": sample.get("language", "en"),
-                "duration_s": sample.get("duration_s"),
-                "source": sample.get("source"),
-                "profile": sample.get("profile"),
-            },
-        )
-        count += 1
-
-
-def _iter_commonvoice_from_selection(
-    manifest_path: Path,
-    selection_path: Path,
-    subset: str,
-    manifest: dict[str, Any],
-    limit: int | None = None,
-    validate_only: bool = False,
-) -> Iterable[EvalSample]:
-    """Load Common Voice samples from a selection CSV file.
-
-    The selection CSV is expected to have columns (supports two formats):
-
-    New format (from --generate-selection):
-        - path: Audio file path/name from Common Voice (e.g., "common_voice_en_12345.mp3")
-        - sentence: Reference transcript text
-        - accent: Speaker accent (optional)
-        - duration_s: Audio duration in seconds (optional)
-        - slot_bucket: Selection bucket (optional)
-        - slot_feature: Selection feature (optional)
-
-    Old format (legacy):
-        - clip_id: Sample identifier
-        - expected_transcript: Reference transcript text
-
-    Audio files are looked up in the cache directory:
-        ~/.cache/slower-whisper/benchmarks/commonvoice_{subset}/
-
-    Args:
-        manifest_path: Path to the manifest.json file
-        selection_path: Path to the selection.csv file
-        subset: Common Voice subset identifier
-        manifest: Parsed manifest dictionary
-        limit: Maximum number of samples to return
-        validate_only: When True, skip audio file existence checks
-
-    Yields:
-        EvalSample objects
-    """
-    # Audio files are staged to cache directory
-    cache_root = get_benchmarks_root()
-    audio_dir = cache_root / f"commonvoice_{subset}"
-
-    # Get audio format from manifest for file extension
-    audio_format = manifest.get("audio_format", {})
-    audio_encoding = audio_format.get("encoding", "mp3")
-
-    count = 0
-    with open(selection_path, encoding="utf-8", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            if limit is not None and count >= limit:
-                return
-
-            # Support both new format (path) and old format (clip_id)
-            clip_path = row.get("path", "").strip()
-            clip_id = row.get("clip_id", "").strip()
-
-            if clip_path:
-                # New format: extract filename from path, remove extension for ID
-                clip_filename = Path(clip_path).name
-                clip_id = Path(clip_filename).stem  # Remove .mp3 extension
-            elif not clip_id:
-                raise ValueError(f"Missing Common Voice identifier on line {reader.line_num}")
-
-            # Reference transcript can be in 'expected_transcript' or 'sentence'
-            reference = row.get("expected_transcript") or row.get("sentence", "")
-            reference = reference.strip() if reference else None
-
-            # Build audio path
-            # Staged audio is converted to WAV, so try .wav first, then original format
-            if clip_path:
-                # New format: use the original filename but try .wav extension first
-                audio_filename_wav = Path(clip_path).stem + ".wav"
-                audio_filename_orig = Path(clip_path).name
-            else:
-                # Old format: build from clip_id
-                audio_filename_wav = f"{clip_id}.wav"
-                audio_filename_orig = f"{clip_id}.{audio_encoding}"
-
-            # Try WAV first (staging converts to WAV), then original format
-            audio_path = audio_dir / audio_filename_wav
-            if not audio_path.exists():
-                audio_path = audio_dir / audio_filename_orig
-
-            if not reference:
-                raise ValueError(f"Missing Common Voice transcript for {clip_id}")
-            if not validate_only and not audio_path.is_file():
-                raise FileNotFoundError(f"Missing Common Voice audio for {clip_id}")
-
-            hashes = manifest.get("sample_source", {}).get("audio_sha256")
-            if hashes is not None and audio_path.is_file():
-                from .benchmark.manifests import verified_file
-
-                verified_file(audio_path, hashes.get(clip_id))
-            duration_s = None
-            if duration_str := row.get("duration_s", "").strip():
-                try:
-                    duration_s = float(duration_str)
-                except ValueError:
-                    pass
-
-            yield EvalSample(
-                dataset="commonvoice",
-                id=clip_id,
-                audio_path=audio_path,
-                reference_transcript=reference,
-                metadata={
-                    "subset": subset,
-                    "language": manifest.get("meta", {}).get("language", "en"),
-                    "duration_s": duration_s,
-                    "accent": row.get("accent", "").strip() or None,
-                    "notes": row.get("notes", "").strip() or None,
-                    "slot_bucket": row.get("slot_bucket", "").strip() or None,
-                    "slot_feature": row.get("slot_feature", "").strip() or None,
-                    "source": "selection_file",
-                },
-            )
-            count += 1
+    dataset = f"commonvoice_{subset}"
+    path = benchmark_fixtures() / "datasets" / "asr" / dataset / "manifest.json"
+    yield from read_selection(path, get_benchmarks_root() / dataset, subset, limit, validate_only)
 
 
 def iter_smoke(

@@ -23,6 +23,14 @@ LIBRISPEECH_SPLITS = ("test-clean", "test-other", "dev-clean", "dev-other")
 
 def dataset_alias(track: str, name: str) -> str:
     """Permit manifest IDs on the same tracks as their existing short names."""
+    if name == EXTERNAL_IDS["ami"]:
+        from ..benchmarks import get_benchmarks_root
+
+        root = get_benchmarks_root()
+        if track == "semantic" or ami_root(root) == root / "ami":
+            raise ValueError(
+                "ami-headset requires the headset layout. Use ami for annotated meetings."
+            )
     family = "asr" if track == "streaming" else track
     for (kind, dataset), identifier in SMOKE_IDS.items():
         if family == kind and name == identifier:

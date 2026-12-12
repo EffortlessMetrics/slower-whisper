@@ -8,7 +8,7 @@ The [catalog entry](../benchmarks/datasets/diarization/ami-headset/manifest.json
 
 ```bash
 uv sync --locked --extra dev
-python scripts/setup_benchmark_datasets.py setup ami
+uv run --locked python scripts/setup_benchmark_datasets.py setup ami
 uv run --locked python - <<'PY'
 from transcription.benchmarks import get_benchmarks_root
 

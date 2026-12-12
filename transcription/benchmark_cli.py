@@ -43,6 +43,7 @@ from .benchmark.baselines import (
     compare_with_baseline,
     create_baseline_from_result,
 )
+from .benchmark.inventory import supported_datasets
 from .benchmark.results import BenchmarkMetric, BenchmarkReceipt, BenchmarkResult, write_document
 from .benchmark.runner import BenchmarkRunner
 from .benchmark.semantic_metrics import (
@@ -119,35 +120,35 @@ BENCHMARK_TRACKS: dict[str, TrackConfig] = {
     "asr": TrackConfig(
         name="ASR (Automatic Speech Recognition)",
         description="Evaluate transcription accuracy using WER/CER metrics",
-        supported_datasets=["smoke", "librispeech", "commonvoice_en_smoke"],
+        supported_datasets=supported_datasets("asr"),
         metrics=["wer", "cer", "completion_p50", "rtf", "throughput"],
         default_dataset="smoke",
     ),
     "diarization": TrackConfig(
         name="Speaker Diarization",
         description="Evaluate speaker segmentation using DER metrics",
-        supported_datasets=["smoke", "smoke_tones", "ami", "callhome", "libricss"],
+        supported_datasets=supported_datasets("diarization"),
         metrics=["der", "jer", "speaker_count_accuracy"],
         default_dataset="smoke",
     ),
     "streaming": TrackConfig(
         name="Streaming Performance",
         description="Evaluate latency and throughput for streaming transcription",
-        supported_datasets=["smoke", "librispeech", "ami"],
+        supported_datasets=supported_datasets("streaming"),
         metrics=["latency_p50", "latency_p99", "completion_p50", "throughput", "rtf"],
         default_dataset="smoke",
     ),
     "semantic": TrackConfig(
         name="Semantic Annotation",
         description="Evaluate semantic enrichment quality (summaries, actions, etc.)",
-        supported_datasets=["ami"],
+        supported_datasets=supported_datasets("semantic"),
         metrics=["faithfulness", "coverage", "clarity"],
         default_dataset="ami",
     ),
     "emotion": TrackConfig(
         name="Emotion Recognition",
         description="Evaluate emotion classification accuracy",
-        supported_datasets=["iemocap", "smoke"],
+        supported_datasets=supported_datasets("emotion"),
         metrics=["accuracy", "f1_weighted", "confusion_matrix"],
         default_dataset="iemocap",
     ),

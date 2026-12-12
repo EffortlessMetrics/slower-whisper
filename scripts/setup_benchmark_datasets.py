@@ -35,6 +35,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -132,6 +133,20 @@ def check_ami_status() -> DatasetStatus:
         return DatasetStatus("ami-headset", "diarization", False, path, 0, None, str(exc))
 
 
+def _create_split(path: Path, ids: list[str]) -> bool:
+    """Publish a complete file without replacing a concurrently created selection."""
+    if path.exists():
+        return False
+    with TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_text("\n".join(ids) + "\n", encoding="utf-8")
+        try:
+            path.hardlink_to(staged)
+        except FileExistsError:
+            return False
+    return True
+
+
 def setup_ami_rttm(force: bool = False) -> bool:
     """Prepare empty directories and missing split lists. Never rewrite a local selection."""
     root = get_cache_dir() / "diarization" / "ami-headset"
@@ -154,11 +169,9 @@ def setup_ami_rttm(force: bool = False) -> bool:
             (root / name).mkdir(parents=True, exist_ok=True)
         for split, ids in (("test", meetings), ("dev", AMI_DEV_MEETINGS)):
             path = root / "splits" / f"{split}.txt"
-            try:
-                with path.open("x", encoding="utf-8") as stream:
-                    stream.write("\n".join(ids) + "\n")
+            if _create_split(path, ids):
                 print(f"Created {path} ({len(ids)} meetings)")
-            except FileExistsError:
+            else:
                 print(f"Kept existing split {path}")
     except corpus.STAGING_ERRORS as exc:
         print(f"Failed to prepare AMI layout. {exc}", file=sys.stderr)

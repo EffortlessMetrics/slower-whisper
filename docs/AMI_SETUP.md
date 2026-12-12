@@ -12,7 +12,7 @@ Use Python 3.12 or 3.13. From the repository root, run the following to prepare 
 
 ```bash
 uv sync --locked --extra dev
-python scripts/setup_benchmark_datasets.py setup ami
+uv run --locked python scripts/setup_benchmark_datasets.py setup ami
 ```
 
 This leaves existing selections untouched. Supply the authorized audio and annotations separately. The corpus root is `$SLOWER_WHISPER_BENCHMARKS`, normally `~/.cache/slower-whisper/benchmarks`. The setup command prints the resolved path.
@@ -42,7 +42,7 @@ uv run --locked slower-whisper benchmark run --track diarization --dataset ami -
 uv run --locked slower-whisper benchmark run --track streaming --dataset ami --limit 1 --dry-run
 ```
 
-Verification checks the entire local test selection. Preview also accepts the manifest ID `ami-headset`. Use `--split dev` for the development list or `--split all` to select all staged recordings in sorted order. An older layout without any split files is treated as one local test set.
+Verification checks the entire local test selection. The manifest ID `ami-headset` selects the headset layout for diarization or streaming. Use `ami` for legacy annotations. Streaming reads audio alone. Use `--split dev` for the development list or `--split all` to select all staged recordings in sorted order. An older layout without any split files is treated as one local test set.
 
 ## Annotated meetings
 

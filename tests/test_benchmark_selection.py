@@ -446,3 +446,174 @@ def test_invalid_default_ami_list_cannot_generate_splits(staging, monkeypatch, m
     with pytest.raises(ValueError):
         load_manifest(path)
     assert not staging.exists()
+
+
+def test_ami_split_failure_never_publishes_truncated_file(staging, monkeypatch):
+    original = Path.write_text
+    splits = staging / "diarization/ami-headset/splits"
+
+    def failing(path, content, *args, **kwargs):
+        if path.name == "test.txt":
+            original(path, content[:3], *args, **kwargs)
+            raise OSError("disk full")
+        return original(path, content, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", failing)
+        assert not setup_benchmark_datasets.setup_ami_rttm()
+    assert not list(splits.iterdir())
+    assert setup_benchmark_datasets.setup_ami_rttm()
+    assert len((splits / "test.txt").read_text().splitlines()) == 16
+
+
+def test_ami_split_setup_does_not_replace_concurrent_local_file(staging, monkeypatch):
+    original = Path.hardlink_to
+
+    def concurrent(path, source):
+        if path.name == "test.txt":
+            write(path, "custom\n")
+        return original(path, source)
+
+    monkeypatch.setattr(Path, "hardlink_to", concurrent)
+    assert setup_benchmark_datasets.setup_ami_rttm()
+    splits = staging / "diarization/ami-headset/splits"
+    assert (splits / "test.txt").read_text() == "custom\n"
+    assert {f.name for f in splits.iterdir()} == {"test.txt", "dev.txt"}
+
+
+@pytest.mark.parametrize("track", ["semantic", "diarization", "streaming"])
+def test_headset_manifest_id_cannot_substitute_legacy_ami(staging, track):
+    root = staging / "ami"
+    audio(root / "audio/A.wav")
+    write(root / "annotations/A.json", json.dumps({"transcript": "speech", "summary": "short"}))
+    write(root / "rttm/A.rttm", rttm("A"))
+    if track == "semantic":
+        audio(staging / "diarization/ami-headset/audio/B.wav")
+    assert preview(track, "ami") == 0
+    assert preview(track, "ami-headset") == 1
+    with pytest.raises(ValueError, match="ami-headset"):
+        get_benchmark_runner(track, "ami-headset")
+
+
+def test_streaming_reads_ami_audio_even_when_labels_are_unusable(staging):
+    root = staging / "ami"
+    audio(root / "audio/A.wav")
+    write(root / "annotations/A.json", json.dumps({"transcript": "speech"}))
+    write(root / "rttm/A.rttm", rttm("different"))
+    assert preview("diarization", "ami") == 1
+    assert preview("streaming", "ami") == 0
+    sample = get_benchmark_runner("streaming", "ami").get_samples()[0]
+    assert sample.id == "A" and sample.reference_speakers is None
+    assert sample.reference_transcript is None
+
+
+def test_shared_selector_enforces_track_and_manifest(staging, monkeypatch):
+    from transcription.benchmark_cli import ASRBenchmarkRunner
+
+    root = staging / "ami"
+    audio(root / "audio/A.wav")
+    write(root / "annotations/A.json", json.dumps({"transcript": "speech"}))
+    with pytest.raises(ValueError, match="not supported"):
+        ASRBenchmarkRunner("asr", "ami").get_samples()
+    corpus = staging / "diarization/callhome-english"
+    audio(corpus / "audio/A.wav")
+    write(corpus / "rttm/A.rttm", rttm("A"))
+    fixture = staging.parent / "fixtures"
+    rel = Path("datasets/diarization/callhome-english/manifest.json")
+    manifest = json.loads((benchmark_fixtures() / rel).read_text())
+    manifest["schema_version"] = 99
+    write(fixture / rel, json.dumps(manifest))
+    monkeypatch.setenv("SLOWER_WHISPER_BENCHMARK_FIXTURES", str(fixture))
+    assert preview("diarization", "callhome") == 1
+    with pytest.raises(ValueError, match="manifest"):
+        get_benchmark_runner("diarization", "callhome").get_samples()
+
+
+def test_selected_files_win_without_guessing_the_format(staging):
+    root = staging / "libricss"
+    for name in ("A.wav", "A.flac"):
+        audio(root / "audio" / name)
+    write(root / "rttm/A.rttm", rttm("A"))
+    split = root / "splits/test.txt"
+    runner = get_benchmark_runner("diarization", "libricss")
+    for name in ("A.wav", "A.flac"):
+        write(split, name + "\n")
+        selection = runner.get_samples()
+        assert [(s.id, s.audio_path.name) for s in selection] == [("A", name)]
+    for bad in ("A", "A.ogg", "A.wav\nA.flac", "../A.wav"):
+        write(split, bad + "\n")
+        with pytest.raises((ValueError, FileNotFoundError)):
+            runner.get_samples()
+
+
+def _local_voice(staging, monkeypatch):
+    root = staging.parent / "fixture"
+    relative = Path("datasets/asr/commonvoice_en_smoke/manifest.json")
+    fixture = benchmark_fixtures()
+    data = json.loads((fixture / relative).read_text())
+    manifest = root / relative
+    manifest.parent.mkdir(parents=True)
+    shutil.copyfile(fixture / "manifest_schema.json", root / "manifest_schema.json")
+    monkeypatch.setenv("SLOWER_WHISPER_BENCHMARK_FIXTURES", str(root))
+    return data, manifest
+
+
+@pytest.mark.parametrize("key_name", ["sha256", "audio_sha256"])
+def test_inline_common_voice_selection_verifies_declared_digest(staging, monkeypatch, key_name):
+    data, manifest = _local_voice(staging, monkeypatch)
+    data["meta"]["sample_count"] = 1
+    data.pop("sample_source", None)
+    clip = manifest.parent / "A.wav"
+    audio(clip)
+    data["samples"] = [
+        {
+            "id": "A",
+            "reference_transcript": "spoken",
+            "audio": "A.wav",
+            key_name: hashlib.sha256(clip.read_bytes()).hexdigest(),
+        }
+    ]
+    write(manifest, json.dumps(data))
+    runner = get_benchmark_runner("asr", "commonvoice_en_smoke")
+    assert runner.get_samples()[0].id == "A"
+    info = list_available_benchmarks()["commonvoice_en_smoke"]
+    assert info["available"] and Path(info["path"]) == manifest.parent
+    clip.write_bytes(b"changed")
+    assert not list_available_benchmarks()["commonvoice_en_smoke"]["available"]
+    with pytest.raises(ValueError, match="SHA-256"):
+        runner.get_samples()
+    assert preview("asr", "commonvoice_en_smoke") == 1
+
+
+def test_csv_optional_fields_and_digest_scope_follow_limit(staging, monkeypatch):
+    data, manifest = _local_voice(staging, monkeypatch)
+    data["meta"]["sample_count"] = 2
+    clip_dir = staging / "commonvoice_en_smoke"
+    for name in ("a.wav", "b.wav"):
+        audio(clip_dir / name)
+    hashes = {
+        name: hashlib.sha256((clip_dir / f"{name}.wav").read_bytes()).hexdigest()
+        for name in ("a", "b")
+    }
+    data["sample_source"].update(file="custom.csv", audio_sha256=hashes)
+    write(manifest, json.dumps(data))
+    write(
+        manifest.parent / "custom.csv",
+        "path,sentence,duration_s,accent,notes,slot_bucket,slot_feature\na.mp3,first\nb.mp3,second\n",
+    )
+    runner = get_benchmark_runner("asr", "commonvoice_en_smoke")
+    assert len(runner.get_samples()) == 2
+    (clip_dir / "b.wav").write_bytes(b"changed")
+    assert runner.get_samples(1)[0].metadata["duration_s"] is None
+    assert preview("asr", "commonvoice_en_smoke", "--limit", "1") == 0
+    with pytest.raises(ValueError, match="SHA-256"):
+        runner.get_samples()
+
+
+def test_librispeech_preview_compatibility(staging, capsys):
+    from transcription.benchmark.inputs import preview_librispeech
+
+    preview_librispeech("test-clean", 1)
+    assert "test-clean" in capsys.readouterr().out
+    with pytest.raises(ValueError):
+        preview_librispeech("test-clean", -1)

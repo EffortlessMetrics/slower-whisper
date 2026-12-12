@@ -58,7 +58,7 @@ benchmarks/libricss/
 
 **Key conventions:**
 - `recording_id` must match between audio and RTTM (e.g., `meeting_001.wav` + `meeting_001.rttm`).
-- Put one recording ID per line in `splits/test.txt`. Choose distinct IDs across sessions and overlap conditions. A directory with no split files is treated as one local test set, in sorted order. A named split must exist if another split has already been defined.
+- Put one recording ID per line in `splits/test.txt`. If both `A.wav` and `A.flac` are staged, specify the exact filename to select one of them. Both use `A.rttm` and the same recording ID. A bare `A` is ambiguous. Choose distinct IDs across sessions and overlap conditions. A directory with no split files is treated as one local test set, in sorted order. A named split must exist if another split has already been defined.
 
 ### Step 3: Provide RTTM Reference Annotations
 

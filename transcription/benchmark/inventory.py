@@ -61,6 +61,11 @@ _DATASETS = (
 )
 
 
+def supported_datasets(track: str) -> list[str]:
+    """Canonical short names used by both the CLI and direct runner construction."""
+    return [dataset_alias(track, info.name) for info in _DATASETS if track in info.tasks]
+
+
 def _location(track: str, dataset: str) -> Path:
     root = get_benchmarks_root()
     if dataset in {"smoke", "smoke_tones"}:
@@ -68,6 +73,15 @@ def _location(track: str, dataset: str) -> Path:
         return benchmark_fixtures() / "datasets" / family / dataset
     if dataset == "ami":
         return ami_root(root, annotated=track == "semantic")
+    if dataset == "commonvoice_en_smoke":
+        manifest = manifest_location(track, dataset, "smoke")
+        if manifest and manifest.is_file():
+            try:
+                if load_manifest(manifest).get("samples"):
+                    return manifest.parent
+            except (ValueError, TypeError, KeyError, OSError):
+                # Availability will report the invalid selection. Keep the catalog readable.
+                pass
     if dataset == "callhome":
         return root / "diarization" / "callhome-english"
     if dataset == "librispeech":
@@ -108,24 +122,33 @@ def selected_samples(
     preview_missing: bool = False,
 ) -> list[EvalSample]:
     """Choose references before loading any model. A limit never skips missing files."""
+    if dataset not in supported_datasets(track):
+        raise ValueError(f"Dataset '{dataset}' not supported for track '{track}'")
+    if dataset == "iemocap" and split != "test":
+        raise ValueError("IEMOCAP uses the test selection defined in the manifest")
     if limit is not None and limit < 0:
         raise ValueError("Sample limit cannot be negative")
     if limit == 0:
         return []
+    # Smoke and Common Voice readers validate their manifests as they load the rows.
+    if dataset not in {"smoke", "smoke_tones", "commonvoice_en_smoke"}:
+        path = manifest_location(track, dataset, split)
+        if path and path.is_file():
+            load_manifest(path)
     if dataset in {"smoke", "smoke_tones"}:
         samples = list(iter_smoke(track, dataset, limit))
     elif dataset == "commonvoice_en_smoke":
-        manifest = benchmark_fixtures() / "datasets" / "asr" / dataset / "manifest.json"
-        metadata = load_manifest(manifest.resolve())
-        selection = list(iter_commonvoice(subset="en_smoke", validate_only=True))
-        if len(selection) != metadata["meta"]["sample_count"]:
-            raise ValueError("Common Voice selection length differs from the manifest")
-        _validate(selection, track, allow_missing=True)
-        samples = selection[:limit]
+        samples = list(
+            iter_commonvoice(subset="en_smoke", limit=limit, validate_only=preview_missing)
+        )
     elif dataset == "librispeech":
         samples = list(iter_librispeech(split=split, limit=limit))
     elif dataset == "ami":
-        samples = list(iter_ami_meetings(split, limit, require_summary=track == "semantic"))
+        samples = list(
+            iter_ami_meetings(
+                split, limit, require_summary=track == "semantic", audio_only=track == "streaming"
+            )
+        )
     elif dataset == "callhome":
         samples = list(iter_callhome(split, limit))
     elif dataset == "libricss":
@@ -212,7 +235,10 @@ def preview(track: str, dataset: str, split: str, limit: int | None) -> None:
             print(f"  {sample.id}")
         count = sum(_staged(sample) for sample in samples)
         print(f"{'✓' if count == len(samples) else '⚠'} Audio files staged: {count}/{len(samples)}")
-        print(f"Selected audio and reference pairs: {count}")
+        if track == "streaming" and dataset == "ami":
+            print(f"Selected recordings: {count}")
+        else:
+            print(f"Selected audio and reference pairs: {count}")
         if count == len(samples):
             return
     else:

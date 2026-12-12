@@ -61,30 +61,33 @@ def recordings(
     if limit is not None and limit < 0:
         raise ValueError("Sample limit cannot be negative")
 
-    files = {}
+    files: dict[str, list[Path]] = {}
     for path in directory.iterdir():
         if path.suffix.lower() in suffixes and path.is_file():
             key = _recording_id(path.name)
-            if key in files:
-                raise ValueError(f"Ambiguous audio for {key} in {directory}")
-            files[key] = path
+            files.setdefault(key, []).append(path)
 
     split_dir = root / "splits"
     split_file = split_dir / f"{split}.txt"
     if split_file.is_file():
         entries = split_file.read_text(encoding="utf-8").splitlines()
-        selected = [_recording_id(row.strip()) for row in entries if row.strip()]
+        selected = [(_recording_id(row.strip()), row.strip()) for row in entries if row.strip()]
     elif split == "all" or (split == "test" and not any(split_dir.glob("*.txt"))):
         # A legacy directory with no split files represents one local test selection.
-        selected = sorted(files)
+        selected = [(key, "") for key in sorted(files)]
     else:
         raise FileNotFoundError(f"No selection for split {split!r} at {split_file}")
-    if not selected or len(set(selected)) != len(selected):
+    if not selected or len({key for key, _ in selected}) != len(selected):
         raise ValueError(f"Empty or duplicate recording selection at {root} ({split})")
-    for key in selected[:limit]:
-        if key not in files:
+    for key, entry in selected[:limit]:
+        options = files.get(key, [])
+        if Path(entry).suffix.lower() in AUDIO_SUFFIXES:
+            options = [path for path in options if path.name == entry]
+        if not options:
             raise FileNotFoundError(f"Missing audio for {key} in {directory}")
-        yield key, files[key]
+        if len(options) > 1:
+            raise ValueError(f"Ambiguous audio for {key} in {directory}")
+        yield key, options[0]
 
 
 def _speaker_turns(turns: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:

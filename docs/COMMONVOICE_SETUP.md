@@ -45,7 +45,7 @@ uv run --locked slower-whisper benchmark --track asr --dataset commonvoice_en_sm
 uv run --locked python scripts/fetch_datasets.py verify --dataset commonvoice_en_smoke
 ```
 
-The first command uses only the standard library and does not create a cache or download data. The preview can show a valid selection with missing recordings. Verification and scoring require the selected recordings. A missing first row cannot silently move a limit to the next row.
+The first command uses only the standard library and does not create a cache or download data. The preview can show a valid selection with missing recordings. Verification and scoring require the selected recordings. A missing first row cannot silently move a limit to the next row. The reader checks the CSV length and unique IDs across all rows, then verifies the files selected by `--limit`. Inline manifests resolve audio relative to the manifest and verify `sha256` or `audio_sha256` when declared.
 
 If you want to freeze a complete selection, run `python benchmarks/scripts/stage_commonvoice.py --verify --update-manifest` against your private copy. It records per-clip SHA-256 values under `sample_source.audio_sha256`. A partial or changed set fails before the manifest is replaced. Keep the CSV, hashes and references with the authorized recordings. Local hashes describe your exact selection and cannot establish the origin of the recording.
 
