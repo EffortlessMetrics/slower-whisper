@@ -28,11 +28,13 @@ A manual run uses the workflow run ID followed by a four-digit attempt number as
 - [Installed acceptance](../../.github/workflows/artifact-installed-public-surface.yml) checks both files on Python 3.12 and 3.13 outside the checkout. It includes actual CPU inference, the migration subset, store queries, service lifecycle, HTTP output, provenance, VAD, bounded delivery, replay and reconnect. The reusable source CI consumes the same wheel for its wheel smoke.
 - [Deployment acceptance](../DOCKER_DEPLOYMENT_GUIDE.md) checks every variant. Final tag runs preserve the tested image archives for two days. Each later push checks the loaded image ID, the accepted wheel and the registry manifest. GPU library loading is distinct from hardware inference.
 - [Index verification](../../scripts/publication.py) rejects conflicting bytes and incomplete or yanked versions. An exact existing pair can be reverified. Only the two accepted distributions enter the upload directory. Public metadata and actual downloaded bytes must agree with the same manifest. Each published wheel and sdist is installed separately in fresh base and API environments on Python 3.12 and 3.13. Real CPU and controlled API tests run again.
-- The GitHub Release carries the wheel, sdist, `input-receipt.json`, `images.json` and `SHA256SUMS`. The final job downloads the assets, compares the checksum file with the local original and checks every file. The verified release record is retained separately as a workflow artifact.
+- The GitHub Release carries the wheel, sdist, `input-receipt.json`, `images.json` and `SHA256SUMS`. The [final job](../../scripts/github_release.py) checks the tag target and downloads the complete draft. It compares every asset and the checksum file with the accepted originals before publishing. It then verifies publication status and downloads the published files again. The verified release record is retained separately as a workflow artifact.
 
 ## Recovery and inspection
 
 Use the original workflow run and rerun failed jobs while accepted artifacts are available. A newly built archive under the same version may have a different digest. If an index contains different or partial files, stop and reconcile its public state before choosing a new version. Do not replace the original artifact, use a local build for a failed publish or ignore a digest mismatch. An external upload that succeeded before a later failure can remain public.
+
+A retry can finish an interrupted upload that left a complete matching draft. The job verifies an already published release without editing it. If there are duplicate releases, incomplete assets, a moved tag or conflicting bytes, inspect the release before retrying. A successful download from an authenticated draft alone does not establish publication.
 
 To inspect downloaded release files, compare `SHA256SUMS` against the verified workflow evidence first. Run the checksum command in the asset directory.
 

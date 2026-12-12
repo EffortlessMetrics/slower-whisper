@@ -350,3 +350,105 @@ def test_final_rehearsal_rejects_a_conflicting_destination_before_staging(
     assert {p.name: digest(p) for p in output.iterdir()} == document["artifacts"]
     publication.main()
     assert flags.read_text().splitlines() == ["upload=true", "upload=false"]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "new",
+        "draft",
+        "public",
+        "duplicate",
+        "missing",
+        "extra",
+        "conflict",
+        "wrong-tag",
+        "moved",
+        "prerelease",
+        "still-draft",
+        "changed-after-publication",
+    ],
+)
+def test_github_release_verifies_publication_and_recovers_drafts(pair, scenario, monkeypatch):
+    from scripts import github_release
+
+    dist, sha, _ = pair
+    tag = "v" + BASE
+    (dist / "images.json").write_text("{}")
+    sums = "".join(f"{digest(path)}  {path.name}\n" for path in sorted(dist.iterdir()))
+    (dist / "SHA256SUMS").write_text(sums)
+    assets = {path.name: path.read_bytes() for path in dist.iterdir()}
+    calls = []
+    draft = scenario != "public"
+
+    def gh(command, action, *args):
+        nonlocal draft
+        if command == "api":
+            if action == "--paginate":
+                return {"new": "v1.0.0", "duplicate": f"{tag}\n{tag}"}.get(scenario, tag)
+            assert action.endswith(f"refs%2Ftags%2F{tag}")
+            return "moved" if scenario == "moved" and "download" in calls else COMMIT
+        assert command == "release" and args[0] == tag
+        calls.append(action)
+        if action == "create":
+            assert scenario == "new"
+            assert set(args[1:4]) == {"--draft", "--verify-tag", "--generate-notes"}
+            assert {Path(path).name for path in args[4:]} == assets.keys()
+        elif action == "view":
+            names = list(assets)
+            if scenario == "missing":
+                names.pop()
+            if scenario == "extra":
+                names.append("other.bin")
+            return json.dumps(
+                {
+                    "tagName": "v0.1.0" if scenario == "wrong-tag" else tag,
+                    "isDraft": draft,
+                    "isPrerelease": scenario == "prerelease",
+                    "publishedAt": None if draft else "2026-01-01T00:00:00Z",
+                    "assets": [{"name": name} for name in names],
+                }
+            )
+        elif action == "download":
+            assert args[1] == "--dir"
+            for name, data in assets.items():
+                (Path(args[2]) / name).write_bytes(data)
+            if scenario == "conflict" or (scenario == "changed-after-publication" and not draft):
+                (Path(args[2]) / "images.json").write_bytes(b"changed")
+        else:
+            assert action == "edit" and args[1:] == ("--draft=false",)
+            assert calls[-2] == "download" and draft
+            draft = scenario == "still-draft"
+        return ""
+
+    monkeypatch.setattr(github_release, "_gh", gh)
+    if scenario not in ("new", "draft", "public"):
+        with pytest.raises(ValueError):
+            github_release.publish(dist, tag, sha, COMMIT)
+        assert ("edit" in calls) == (scenario in ("still-draft", "changed-after-publication"))
+        assert "create" not in calls
+        return
+
+    result = github_release.publish(dist, tag, sha, COMMIT)
+    assert not result["isDraft"] and result["publishedAt"]
+    if scenario == "public":
+        assert calls == ["view", "download"]
+    else:
+        assert calls == (["create"] if scenario == "new" else []) + [
+            "view",
+            "download",
+            "edit",
+            "view",
+            "download",
+        ]
+
+
+def test_github_release_rejects_inconsistent_local_checksums_before_contact(pair, monkeypatch):
+    from scripts import github_release
+
+    dist, sha, _ = pair
+    (dist / "images.json").write_text("{}")
+    (dist / "SHA256SUMS").write_text("bad")
+    monkeypatch.setattr(github_release, "_gh", Mock(side_effect=AssertionError))
+    with pytest.raises(ValueError, match="checksums"):
+        github_release.publish(dist, "v" + BASE, sha, COMMIT)

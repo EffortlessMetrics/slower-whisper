@@ -236,15 +236,8 @@ jobs:
           set -euo pipefail
           python scripts/release_images.py --commit "$GITHUB_SHA" --sha256 "$MANIFEST_SHA256" \
             --assemble "ghcr.io/${GITHUB_REPOSITORY,,}"
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null; then
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-              dist/*.whl dist/*.tar.gz dist/input-receipt.json dist/images.json dist/SHA256SUMS
-          fi
-          gh release download "$GITHUB_REF_NAME" --dir downloaded
-          cmp dist/SHA256SUMS downloaded/SHA256SUMS
-          (cd downloaded && sha256sum --check --strict SHA256SUMS)
-          python scripts/qualify_artifacts.py --dist downloaded --verify "$MANIFEST_SHA256" --commit "$GITHUB_SHA"
-          gh release view "$GITHUB_REF_NAME" --json url,tagName,assets > verified-release.json
+          python scripts/github_release.py --commit "$GITHUB_SHA" --sha256 "$MANIFEST_SHA256" \
+            --tag "$GITHUB_REF_NAME" > verified-release.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: verified-release-${{ github.run_id }}-${{ github.run_attempt }}
