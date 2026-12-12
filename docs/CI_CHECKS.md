@@ -201,12 +201,15 @@ Open the Actions summary or download `benchmark-results` (30 days) or `benchmark
 
 - `SUMMARY.md` lists measurements, coverage, tolerances and any comparison failures.
 - `<track>-results.json` is the [canonical benchmark result](BENCHMARKS.md#output-format).
+- `<track>-reference.json` retains the exact reference used for the comparison, or a null baseline if none was valid. An older run can be checked after promotion.
 - `<track>-comparison.json` includes the same result and the reference digest when a baseline exists. A missing reference never counts as a passing gate.
 - `--export` or the workflow's `save_baseline` input writes candidate references under `baselines/` in the report. The workflow cannot update the repository's references.
 
-CI downloads the uploaded report and compares every file with the original. It reloads each receipt, checks the selected inputs and reconstructs the comparison and summary without loading a model. For a downloaded gate report, check out the same commit and run `uv run --locked python -m scripts.verify_benchmark_report path/to/report --gate`. For an informational run, omit `--gate`. Match the original `--track` and use `--candidates` to check exported baselines.
+CI downloads the uploaded report and compares every file with the original. It reloads each receipt, checks the selected inputs and reconstructs the comparison and summary without loading a model. The job summary reports measurement, upload, download and verification outcomes separately. A reproduced regression still fails the gate.
 
-Review candidate measurements and repeatability before replacing a reference. The local `--save` option writes directly to `SLOWER_WHISPER_BASELINES` or the repository's baseline directory. See [baseline maintenance](../benchmarks/baselines/README.md).
+For a downloaded gate report, check out the same commit and run `uv run --locked python -m scripts.verify_benchmark_report path/to/report --gate`. Add `--expect-failed-gate` to reproduce a failed verdict. For an informational run, omit `--gate`. Match the original `--track` and use `--candidates` to require exported baselines. Choose either gate mode or candidate export in a manual workflow.
+
+Use a separate report directory per run to keep a history. Reusing a directory replaces the previous report, including comparisons and candidates. Review candidate measurements and repeatability before replacing a reference. The local `--save` option validates every selected candidate before writing to `SLOWER_WHISPER_BASELINES` or the repository's baseline directory. A write failure rolls back earlier replacements. See [baseline maintenance](../benchmarks/baselines/README.md).
 
 ## Environment Setup
 
