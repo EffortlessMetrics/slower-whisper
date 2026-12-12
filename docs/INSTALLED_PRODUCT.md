@@ -14,8 +14,8 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 
 | Install profile | First operation and scope |
 | --- | --- |
-| Base | Both console entry points, file and bytes transcription of silence with a controlled backend, validation using the shipped schema, keyword semantics, missing-SDK errors and the [migration wrapper](FASTER_WHISPER_MIGRATION.md). Real CPU smoke uses the tiny model. |
-| `api` | Application lifespan, readiness, REST upload, native PCM and file-only streaming engines, live WebSocket negotiation, reconnect, schema validation and deprecated batch SSE behavior. Requires FFmpeg. Uses a controlled speech backend. |
+| Base | Both console entry points, file and bytes transcription of silence with a controlled backend, validation using the shipped schema, keyword semantics, missing-SDK errors and the [migration wrapper](FASTER_WHISPER_MIGRATION.md). The tiny CPU model checks file and PCM parity, direct window splits and whole versus fragmented session input. |
+| `api` | Application lifespan, readiness, REST upload, native PCM and file-only streaming engines, direct Python session revisions and model-free behavior, live WebSocket negotiation, reconnect, schema validation and deprecated batch SSE behavior. Requires FFmpeg. Uses a controlled speech backend. |
 | `enrich-basic` | Read a time-bounded waveform segment and check centered energy and pause measurements without a pitch or resampling library. |
 | `enrich-prosody` | Check energy and pause measurements and measure pitch on a 220 Hz tone. Compare serial and concurrent results, then exercise opt-in cache reuse, bypass and invalidation. |
 | `emotion` | Preprocess 8 and 16 kHz PCM and floats. Load two small local checkpoints through Transformers and verify scores against known projections. |
@@ -26,6 +26,15 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | `integrations` | Convert a saved transcript into LangChain and LlamaIndex documents. |
 
 The `public-claim-audit` job checks CLI syntax, public Python signatures and removed commands in the current guides against the verified base wheel. These are installation, device selection and behavior checks. Model accuracy, GPU execution, cloud availability and cross-platform performance need separate evidence. The `docs`, `profiling`, `security` and `dev` profiles support repository tooling.
+
+## Reading recognition results
+
+File and streaming decoders validate model output before exposing text. A
+failed iterator, invalid segment or nonfinite measurement fails the decode.
+An empty segment collection is a valid result. When requesting word timestamps,
+only words with text, nonnegative ordered timing and a measured probability in
+`[0, 1]` are retained. Missing timing or confidence leaves a word out of the
+optional alignment. The segment text remains available.
 
 ## Integrations
 

@@ -305,7 +305,7 @@ class TestStreamingASRAdapter:
             def transcribe(self, audio: Any, **kwargs: Any) -> tuple[list[Any], Any]:
                 self.call_count += 1
                 if isinstance(audio, np.ndarray):
-                    raise TypeError("unexpected keyword argument")
+                    raise TypeError("expected str, bytes or os.PathLike object, not ndarray")
                 # Accept file path
                 return [SimpleNamespace(start=0.0, end=1.0, text="From file")], SimpleNamespace(
                     language="en"
@@ -325,7 +325,7 @@ class TestStreamingASRAdapter:
         await adapter.ingest_audio(pcm_bytes)
 
         # Should have fallen back to temp file
-        assert model.call_count >= 1
+        assert model.call_count == 4  # Two windows, array rejection and file call per window.
 
 
 class TestStreamingASRAdapterIntegration:
@@ -450,3 +450,65 @@ class TestVADLogic:
 
         # Should not return audio for transcription
         assert result is None or len(result) == 0 or not is_final
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", ["inference", "internal_type", "shape", "timing", "text", "lazy"]
+)
+async def test_direct_adapter_model_errors_are_not_silence(failure, caplog):
+    from transcription.exceptions import ASRInferenceError, ASROutputError
+
+    calls = []
+
+    def lazy():
+        yield SimpleNamespace(start=0, end=0.1, text="partial")
+        raise OSError("private provider details")
+
+    class BrokenModel:
+        def transcribe(self, audio, **kwargs):
+            calls.append(type(audio))
+            if failure == "inference":
+                raise RuntimeError("private provider details")
+            if failure == "internal_type":
+                raise TypeError("private provider details")
+            if failure == "shape":
+                return None
+            if failure == "timing":
+                return [SimpleNamespace(start=0, end=float("nan"), text="bad")], None
+            if failure == "text":
+                return [SimpleNamespace(start=0, end=0.2, text=None)], None
+            return lazy(), None
+
+    adapter = StreamingASRAdapter(BrokenModel())
+    pcm = b"\x04\x15" * 16000
+    expected = ASROutputError if failure in {"shape", "timing", "text"} else ASRInferenceError
+    with pytest.raises(expected) as error:
+        await adapter.ingest_audio(pcm)
+    assert len(calls) == 1
+    assert "private provider details" not in caplog.text + str(error.value)
+    assert adapter.pending_duration_sec == 0
+
+
+@pytest.mark.asyncio
+async def test_explicit_file_only_adapter_dispatches_once_and_consumes_lazy_results():
+    from pathlib import Path
+
+    seen = []
+
+    class FileOnly:
+        supports_pcm = False
+
+        def transcribe(self, audio, **kwargs):
+            seen.append(Path(audio))
+
+            def segments():
+                assert seen[0].is_file()
+                yield SimpleNamespace(start=0, end=0.25, text="hello")
+
+            return segments(), None
+
+    adapter = StreamingASRAdapter(FileOnly())
+    await adapter.ingest_audio(b"\x00\x40" * 4000)
+    assert (await adapter.flush())[0]["text"] == "hello"
+    assert len(seen) == 1 and not seen[0].exists()

@@ -587,3 +587,63 @@ def test_file_only_provider_in_a_custom_engine_gets_exact_pcm_and_cleanup():
     assert result.segments == []
     assert len(dispatched) == 1
     assert not dispatched[0].exists()
+
+
+@pytest.mark.parametrize(
+    "field", ["avg_logprob", "compression_ratio", "no_speech_prob", "temperature"]
+)
+@pytest.mark.parametrize("value", [float("inf"), float("nan")])
+def test_nonfinite_optional_measurement_is_typed_bad_output(field, value):
+    engine = TranscriptionEngine(
+        config(), backend_factory=static_factory(StaticModel([segment(**{field: value})]))
+    )
+    with pytest.raises(ASROutputError) as error:
+        engine.transcribe_pcm(bytes(640), sample_rate=16_000)
+    assert error.value.context["violation"] == "invalid_optional_fields"
+
+
+def test_malformed_optional_words_cannot_invent_timing_or_confidence(caplog):
+    good = SimpleNamespace(word=" word", start=0.0, end=0.3, probability=0.91)
+    base = vars(good)
+    words = [good]
+    words.extend(
+        SimpleNamespace(**{k: v for k, v in base.items() if k != omitted}) for omitted in base
+    )
+    words.extend(
+        SimpleNamespace(**{**base, key: value})
+        for key, value in (
+            ("word", None),
+            ("word", "   "),
+            ("start", -1),
+            ("end", -1),
+            ("start", 0.5),
+            ("start", float("inf")),
+            ("end", float("nan")),
+            ("probability", 1.01),
+            ("probability", float("nan")),
+            ("probability", "sensitive provider message"),
+        )
+    )
+    engine = TranscriptionEngine(
+        config(word_timestamps=True),
+        backend_factory=static_factory(StaticModel([segment(words=words)])),
+    )
+    result = engine.transcribe_pcm(bytes(640), sample_rate=16_000)
+    measured = result.segments[0].words
+    assert measured is not None and len(measured) == 1
+    assert (measured[0].word, measured[0].probability) == (" word", 0.91)
+    assert "sensitive provider message" not in caplog.text
+
+
+def test_failure_creating_lazy_iterator_is_typed_inference_failure():
+    class BrokenIterator:
+        def __iter__(self):
+            raise RuntimeError("private provider exception")
+
+    engine = TranscriptionEngine(
+        config(), backend_factory=static_factory(StaticModel(BrokenIterator()))
+    )
+    with pytest.raises(ASRInferenceError) as error:
+        engine.transcribe_pcm(bytes(640), sample_rate=16_000)
+    assert error.value.context["phase"] == "segment_iteration"
+    assert "private provider exception" not in str(error.value)
