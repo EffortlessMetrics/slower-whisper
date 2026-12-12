@@ -1520,22 +1520,17 @@ def test_load_transcript_invalid_json(tmp_path):
         load_transcript(invalid_json)
 
 
-def test_save_transcript_to_readonly_location(test_transcript, tmp_path):
-    """Test save_transcript handles permission errors."""
-    # Create a read-only directory
-    readonly_dir = tmp_path / "readonly"
-    readonly_dir.mkdir()
-    readonly_dir.chmod(0o444)
-
-    readonly_file = readonly_dir / "output.json"
-
-    try:
-        # Should raise TranscriptionError (wrapping PermissionError)
-        with pytest.raises(TranscriptionError, match="Failed to save transcript"):
-            save_transcript(test_transcript, readonly_file)
-    finally:
-        # Cleanup: restore permissions
-        readonly_dir.chmod(0o755)
+def test_save_transcript_when_parent_is_a_file(test_transcript, tmp_path):
+    """Exercise a real filesystem failure even with elevated permissions."""
+    occupied = tmp_path / "occupied"
+    occupied.write_bytes(b"another project")
+    target = occupied / "output.json"
+    with pytest.raises(TranscriptionError, match="Failed to save transcript") as caught:
+        save_transcript(test_transcript, target)
+    assert isinstance(caught.value.__cause__, OSError)
+    assert str(target) in str(caught.value)
+    assert occupied.read_bytes() == b"another project"
+    assert list(tmp_path.iterdir()) == [occupied]
 
 
 def test_transcription_config_invalid_task():

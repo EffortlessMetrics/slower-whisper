@@ -44,9 +44,8 @@ def load_transcript(json_path: str | Path, *, strict: bool = False) -> Transcrip
 def save_transcript(transcript: Transcript, json_path: str | Path) -> None:
     json_path = Path(json_path)
 
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-
     try:
+        json_path.parent.mkdir(parents=True, exist_ok=True)
         write_json(transcript, json_path)
     except Exception as e:
         raise TranscriptionError(

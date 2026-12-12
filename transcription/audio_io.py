@@ -512,10 +512,14 @@ def normalize_all(paths: Paths) -> dict[Path, str]:
 
     Raises:
         FFmpegNotFoundError: If ffmpeg is not installed or not on PATH.
+        TranscriptionError: If raw inputs share a normalized destination.
     """
     logger.info("Starting audio normalization with ffmpeg")
 
-    # Check ffmpeg installation before spawning threads
+    # Direct callers need the same collision check as the CLI and batch runner.
+    from ._batch_plan import raw_sources_by_stem
+
+    sources = raw_sources_by_stem(paths)
     check_ffmpeg_installation()
 
     # Resolve base directories once to avoid repeated syscalls in workers
@@ -526,12 +530,7 @@ def normalize_all(paths: Paths) -> dict[Path, str]:
         logger.error("Required directories missing: %s", e)
         raise
 
-    # Collect files to process
-    files_to_process: list[tuple[Path, Path]] = []
-    for src in sorted(paths.raw_dir.iterdir()):
-        if src.is_file():
-            dst = paths.norm_dir / f"{src.stem}.wav"
-            files_to_process.append((src, dst))
+    files_to_process = [(src, paths.norm_dir / f"{src.stem}.wav") for src in sources.values()]
 
     if not files_to_process:
         logger.info("No files found in raw_audio/ directory")
