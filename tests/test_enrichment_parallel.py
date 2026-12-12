@@ -122,7 +122,7 @@ def test_parallel_reads_keep_inference_serial_and_ordered_despite_failures(
         max_workers=2,
     )
     factory.assert_called_once_with(
-        device=device, dimensional_model_name=None, categorical_model_name=None
+        device=device, dimensional_model_name=None, categorical_model_name=None, sources=None
     )
     assert result is transcript and [s.id for s in result.segments] == [100, 99, 98, 97, 96, 95]
     assert calls == [(op, i) for i in (0, 1, 2, 4, 5) for op in ("dim", "cat")]

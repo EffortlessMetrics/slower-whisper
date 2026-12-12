@@ -26,6 +26,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+ENRICHMENT_DATABASE = "measurements.sqlite3"
 DEFAULT_ROOT = Path.home() / ".cache" / "slower-whisper"
 
 
@@ -90,6 +91,11 @@ class CachePaths:
             samples_root=samples_root,
             benchmarks_root=benchmarks_root,
         )
+
+    @property
+    def enrichment_root(self) -> Path:
+        """Keep opt-in measurements separate from downloaded models and samples."""
+        return self.root / "enrichment"
 
     def ensure_dirs(self) -> CachePaths:
         """Create all cache directories if they don't exist.

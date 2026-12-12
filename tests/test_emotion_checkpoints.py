@@ -150,3 +150,89 @@ def test_pooling_precedes_nonlinear_classifier(tmp_path, dimensional, monkeypatc
     expected = torch.tanh(torch.tensor([[2.0, -1.0, 1.5]]))
     expected = expected * torch.tensor([1.0, 0.5, 0.25]) + torch.tensor([0.0, 0.1, 0.2])
     torch.testing.assert_close(logits, expected)
+
+
+def test_segment_cache_reuses_inference_and_invalidates_replaced_weights(tmp_path, monkeypatch):
+    """Exercise real preprocessing and both classifier paths without any model downloads."""
+    from unittest.mock import Mock
+
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    from transcription import audio_enrichment as audio
+
+    monkeypatch.setenv("SLOWER_WHISPER_CACHE_ROOT", str(tmp_path / "cache"))
+    dim, cat = tmp_path / "dim", tmp_path / "cat"
+    write_checkpoint(dim, dimensional=True)
+    write_checkpoint(cat, dimensional=False)
+    path = tmp_path / "same-audio.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+        wav.writeframes((1000 * np.sin(np.arange(16000) * 0.02)).astype("<i2").tobytes())
+
+    def run(*, categorical=False, text="tone"):
+        item = Transcript(path.name, "en", [Segment(0, 0, 1, text)])
+        config = EnrichmentConfig(
+            enable_prosody=False,
+            enable_emotion=True,
+            enable_categorical_emotion=categorical,
+            dimensional_model_name=str(dim),
+            categorical_model_name=str(cat),
+            device="cpu",
+            use_cache=True,
+        )
+        result = enrich_transcript(item, path, config)
+        return result.segments[0].audio_state, result.meta["audio_enrichment"]["cache"]
+
+    initial, stats = run()
+    assert stats == {"misses": 1, "writes": 1, "hits": 0, "errors": 0}
+    with monkeypatch.context() as patch:
+        # Changing the text cannot affect audio-only emotion inference.
+        patch.setattr(audio, "get_emotion_recognizer", Mock(side_effect=AssertionError))
+        cached, stats = run(text="corrected text")
+        assert stats["hits"] == 1 and cached == initial
+
+    # Replace the projection without changing model ID, config, labels or file size.
+    weights = dim / "model.safetensors"
+    state = load_file(weights)
+    state["classifier.out_proj.bias"] = torch.tensor([-0.2, 0.1, 0.2])
+    new_weights = tmp_path / "changed.safetensors"
+    save_file(state, new_weights, metadata={"format": "pt"})
+    new_weights.replace(weights)
+    updated, stats = run()
+    assert stats["misses"] == 1 and stats["writes"] == 1
+    assert updated["emotion"]["arousal"]["score"] == round(np.tanh(1.0) - 0.2, 3)
+    assert updated["emotion"] != initial["emotion"]
+    assert run()[1]["hits"] == 1
+
+    combined, stats = run(categorical=True)
+    assert stats["misses"] == 1 and stats["writes"] == 1
+    assert {"categorical", "valence", "arousal", "dominance"} <= combined["emotion"].keys()
+    assert run(categorical=True)[1]["hits"] == 1
+
+
+def test_segment_cache_does_not_keep_a_partial_emotion_result(tmp_path, monkeypatch):
+    from transcription import audio_enrichment as audio
+
+    monkeypatch.setenv("SLOWER_WHISPER_CACHE_ROOT", str(tmp_path / "cache"))
+    dim, cat = tmp_path / "dim", tmp_path / "cat"
+    write_checkpoint(dim, dimensional=True)
+    write_checkpoint(cat, dimensional=False, incomplete=True)
+    path = tmp_path / "example.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "NONE"))
+        wav.writeframes((np.arange(16000) % 500).astype("<i2").tobytes())
+    for _ in range(2):
+        result = audio.enrich_transcript_audio(
+            Transcript(path.name, "en", [Segment(0, 0, 1, "tone")]),
+            path,
+            enable_prosody=False,
+            enable_categorical_emotion=True,
+            use_cache=True,
+            device="cpu",
+            dimensional_model_name=str(dim),
+            categorical_model_name=str(cat),
+        )
+        info = result.meta["audio_enrichment"]
+        assert info["partial_count"] == 1
+        assert info["cache"] == {"misses": 1, "writes": 0, "hits": 0, "errors": 0}

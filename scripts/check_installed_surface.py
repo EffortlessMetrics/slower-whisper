@@ -156,7 +156,7 @@ def exercise(
         elif profile in ("emotion", "full", "enrich"):
             tests = ["test_emotion_checkpoints.py"]
         if profile in ("enrich-prosody", "full", "enrich"):
-            tests.append("test_enrichment_parallel.py")
+            tests.extend(("test_enrichment_parallel.py", "test_enrichment_cache.py"))
         if tests:
             # Install tooling only after first use. Limit discovery and imports to this clean directory.
             install("pytest")

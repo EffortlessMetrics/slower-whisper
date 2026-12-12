@@ -20,7 +20,7 @@ def mock_cache_paths():
         mock_paths.diarization_root.exists.return_value = False
         mock_paths.hf_home.exists.return_value = False
         mock_paths.torch_home.exists.return_value = False
-        mock_cls.from_env.return_value.ensure_dirs.return_value = mock_paths
+        mock_cls.from_env.return_value = mock_paths
         mock_samples_dir.return_value = MagicMock(exists=MagicMock(return_value=False))
         yield mock_paths
 
@@ -101,3 +101,19 @@ class TestCacheClearNonInteractive:
 
             assert exit_code == 0
             assert mock_rmtree.called
+
+
+def test_show_walks_each_location_once_without_creating_directories(tmp_path, monkeypatch, capsys):
+    from transcription.cli_commands import cache
+
+    root = tmp_path / "empty"
+    monkeypatch.setenv("SLOWER_WHISPER_CACHE_ROOT", str(root))
+    monkeypatch.setenv("SLOWER_WHISPER_SAMPLES", str(root / "samples"))
+    monkeypatch.setenv("HF_HOME", str(root / "hf"))
+    monkeypatch.setenv("TORCH_HOME", str(root / "torch"))
+    with patch.object(cache, "get_cache_size", return_value=100) as size:
+        assert main(["cache", "--show"]) == 0
+    assert size.call_count == len(cache.CACHE_NAMES)
+    assert len({call.args[0] for call in size.call_args_list}) == len(cache.CACHE_NAMES)
+    assert "700.0 B" in capsys.readouterr().out
+    assert not root.exists()

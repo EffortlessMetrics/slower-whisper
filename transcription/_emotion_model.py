@@ -46,11 +46,14 @@ class Wav2Vec2ForEmotion(Wav2Vec2PreTrainedModel):
         )
 
 
-def load_checkpoint(name: str, *, dimensional: bool, cache_dir: str) -> Wav2Vec2ForEmotion:
+def load_checkpoint(
+    name: str, *, dimensional: bool, cache_dir: str, revision: str | None = None
+) -> Wav2Vec2ForEmotion:
     """Require a complete inference graph, including the trained output layer."""
     model, info = Wav2Vec2ForEmotion.from_pretrained(
         name,
         cache_dir=cache_dir,
+        revision=revision,
         dimensional=dimensional,
         use_safetensors=True,
         output_loading_info=True,

@@ -158,6 +158,17 @@
             "total_segments": {"type": "integer"},
             "max_workers": {"type": "integer", "minimum": 1, "maximum": 32},
             "effective_workers": {"type": "integer", "minimum": 0, "maximum": 32},
+            "cache": {
+              "type": "object",
+              "description": "Optional segment cache statistics for this audio pass",
+              "properties": {
+                "hits": {"type": "integer", "minimum": 0},
+                "misses": {"type": "integer", "minimum": 0},
+                "writes": {"type": "integer", "minimum": 0},
+                "errors": {"type": "integer", "minimum": 0},
+                "bypassed": {"type": "boolean"}
+              }
+            },
             "success_count": {"type": "integer"},
             "partial_count": {"type": "integer"},
             "failed_count": {"type": "integer"},
