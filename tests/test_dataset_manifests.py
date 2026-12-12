@@ -297,6 +297,15 @@ class TestSmokeDatasets:
     ) -> None:
         """Check the actual time base of each clip, including the narrowband call."""
         for path, manifest in committed_smoke_manifests:
+            if manifest["track"] == "semantic":
+                assert "audio_format" not in manifest
+                for sample in manifest["samples"]:
+                    assert "audio" not in sample
+                    for role in ("transcript", "gold"):
+                        source = (path.parent / sample[role]).resolve()
+                        assert source.stem == sample["id"]
+                        assert calculate_sha256(source) == sample[f"{role}_sha256"]
+                continue
             defaults = manifest["audio_format"]
             duration = 0.0
             for sample in manifest["samples"]:

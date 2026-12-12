@@ -33,7 +33,9 @@ A committed fixture's count is exact. For an external corpus, distinguish the fu
 
 ## Explicit samples
 
-Use [ASR smoke](../benchmarks/datasets/asr/smoke/manifest.json) or [diarization smoke](../benchmarks/datasets/diarization/smoke/manifest.json) as a working example. Each entry in `samples` has a unique `id` and an `audio` path relative to the manifest. Bundled fixtures include a lowercase SHA-256 digest of the actual audio bytes, duration in seconds, language and source. Document the default audio format. Use a per-sample `sample_rate` for exceptions.
+For audio, see [ASR smoke](../benchmarks/datasets/asr/smoke/manifest.json) or [diarization smoke](../benchmarks/datasets/diarization/smoke/manifest.json). Each entry in `samples` has a unique `id` and an `audio` path relative to the manifest. Bundled recordings include a lowercase SHA-256 digest of the audio bytes, duration in seconds, language and source. Document the default audio format. Use a per-sample `sample_rate` for exceptions.
+
+[Semantic smoke](../benchmarks/datasets/semantic/smoke/manifest.json) uses text inputs. Each row names a `transcript` and `gold` file with `transcript_sha256` and `gold_sha256`. Use matching file stems and a gold `meeting_id` equal to the sample ID. The reader verifies digests, the gold schema, the reference summary and all segment references before scoring. See the [semantic benchmark guide](SEMANTIC_BENCHMARK.md).
 
 | Track | Reference and verification |
 | --- | --- |

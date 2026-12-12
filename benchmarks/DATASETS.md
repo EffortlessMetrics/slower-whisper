@@ -14,7 +14,7 @@ A valid manifest can describe a corpus you have not installed. Check the staged 
 
 ## Included fixtures
 
-All four sets are synthetic and use the repository's MIT license. The manifest contains the audio hashes and references. The ASR and streaming tracks read the same bytes in the same order.
+All five sets are synthetic. See each manifest for its license and the SHA-256 digests of its inputs. The ASR and streaming tracks read the same audio in the same order.
 
 | Manifest ID | Track | Selection | What it exercises |
 | --- | --- | --- | --- |
@@ -22,6 +22,7 @@ All four sets are synthetic and use the repository's MIT license. The manifest c
 | [diarization-smoke](datasets/diarization/smoke/manifest.json) | Diarization | 3 recordings | Two synthetic voices with RTTM turns |
 | [diarization-smoke-tones](datasets/diarization/smoke_tones/manifest.json) | Diarization | 3 recordings | Turn boundaries and overlap |
 | [emotion-smoke](datasets/emotion/smoke/manifest.json) | Emotion | 3 recordings, 9 s | Classifier input and scoring on tones with assigned labels |
+| [semantic-smoke](datasets/semantic/smoke/manifest.json) | Semantic | 5 scripted conversations | Segmented transcripts, topic, risk and action labels, and reference summaries |
 
 The CLI name `smoke` resolves within a track. The diarization tone set also accepts `smoke_tones`. Stub diarization checks scoring mechanics. Tone labels are fixture expectations. Neither supports a real-world quality claim.
 

@@ -99,7 +99,7 @@ def read_selection(
         raise ValueError("Incorrect Common Voice selection length or duplicate identifiers")
     hashes = source.get("audio_sha256")
     for index, sample in enumerate(samples[:limit]):
-        if sample.audio_path.is_file():
+        if sample.require_audio().is_file():
             item = inline[index] if inline else {}
             expected = {item[key] for key in ("sha256", "audio_sha256") if key in item}
             if hashes is not None:
@@ -109,7 +109,7 @@ def read_selection(
             if len(expected) > 1:
                 raise ValueError(f"Conflicting SHA-256 for {sample.id}")
             if expected:
-                verified_file(sample.audio_path, expected.pop())
+                verified_file(sample.require_audio(), expected.pop())
         elif not validate_only:
             raise FileNotFoundError(f"Missing Common Voice audio for {sample.id}")
         yield sample

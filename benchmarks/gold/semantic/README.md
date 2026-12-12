@@ -110,8 +110,11 @@ Use these standardized topic labels for consistency:
 - `escalation` - Issue escalation
 - `feedback` - Customer feedback
 - `feature_request` - Feature requests
+- `features` - Existing product features
 - `bug_report` - Bug/issue reports
 - `billing` - Billing questions
+- `subscription` - Subscription terms and status
+- `refund` - Refund eligibility or processing
 - `cancellation` - Service cancellation
 - `upsell` - Upselling discussions
 - `cross_sell` - Cross-selling discussions
@@ -129,6 +132,8 @@ Use these standardized topic labels for consistency:
 - `training` - User training
 - `documentation` - Documentation needs
 - `technical` - General technical discussions
+- `technical_support` - Help with a technical issue
+- `account_access` - Access to a user account
 - `design` - Design discussions
 
 ### Meeting Types
@@ -228,15 +233,14 @@ python scripts/validate_gold_labels.py \
 2. Create a new JSON file with matching `meeting_id`
 3. Annotate topics, risks, and actions following this guide
 4. Run validation to check your annotations
-5. Add `summary` field if supporting Track A evaluation
+5. Include a summary and register the pair in the [semantic smoke manifest](../../datasets/semantic/smoke/manifest.json) for the bundled selection.
 
 ## Evaluation Metrics
 
 Gold labels are used to compute:
 
 - **Topic F1**: Precision/recall on topic detection
-- **Risk F1**: Precision/recall on risk detection (per-type and aggregate)
+- **Risk F1** uses pairs of risk type and segment ID
 - **Action F1**: Precision/recall on action extraction
-- **Severity Accuracy**: Exact match on severity levels
 
-See `benchmarks/eval_semantic.py` (when implemented) for evaluation harness.
+The keyword annotator does not predict severity. Run `slower-whisper benchmark run --track semantic --dataset smoke --mode tags` for the five paired conversations. See [metric definitions and limitations](../../../docs/SEMANTIC_BENCHMARK.md).

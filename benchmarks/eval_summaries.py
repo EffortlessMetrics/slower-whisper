@@ -141,7 +141,7 @@ def evaluate(
     speakers = []
     with closing(ASREvaluationSession()) as session:
         for sample in selected:
-            audio_hash = file_digest(sample.audio_path)
+            audio_hash = file_digest(sample.require_audio())
             reference = sample.reference_summary or ""
             identity = {
                 "id": sample.id,
@@ -159,7 +159,7 @@ def evaluate(
                 stage = "transcription"
                 context = prepare_context(
                     session,
-                    sample.audio_path,
+                    sample.require_audio(),
                     audio_hash,
                     config,
                     cache=cache_dir if use_cache else None,

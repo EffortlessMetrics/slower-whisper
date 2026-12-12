@@ -31,6 +31,11 @@ datasets/
 │   │   └── manifest.json
 │   └── smoke_tones/              # Legacy tone smoke tests (committed to repo)
 │       └── manifest.json
+├── emotion/
+│   ├── iemocap/                  # Locally staged dialogues
+│   └── smoke/                    # Synthetic tones with labels
+├── semantic/
+│   └── smoke/                    # Five scripted conversations with labels
 └── README.md
 ```
 
@@ -138,12 +143,15 @@ Small synthetic datasets for quick validation. Always available, no download req
 - `asr/smoke`: 3 TTS audio samples covering call center and meeting scenarios
 - `diarization/smoke`: 3 synthetic dual-voice speech clips with RTTM references
 - `diarization/smoke_tones`: 3 legacy tone fixtures for protocol/mapping checks
+- `emotion/smoke` uses three labeled tones
+- `semantic/smoke` pairs five transcript files with semantic gold labels
 
 **Usage:**
 ```bash
 slower-whisper benchmark --track asr --dataset smoke
 slower-whisper benchmark --track diarization --dataset smoke
 slower-whisper benchmark --track diarization --dataset smoke_tones
+slower-whisper benchmark run --track semantic --dataset smoke --mode tags
 ```
 
 ### Full Datasets (Download Required)

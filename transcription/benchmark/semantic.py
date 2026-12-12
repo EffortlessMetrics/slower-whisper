@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -150,7 +151,11 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
         from ..models import Segment, Transcript
 
         # Try to load actual transcript JSON with proper segments first
-        transcript = self._load_transcript_json(sample.id)
+        transcript = (
+            sample.conversation.transcript
+            if sample.conversation is not None
+            else self._load_transcript_json(sample.id)
+        )
         synthetic_segments = False
 
         if transcript is None:
@@ -170,8 +175,9 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
             )
             synthetic_segments = True  # Flag for measurement integrity note
 
-        # Run annotator
-        annotated = self._annotator.annotate(transcript)
+        # The annotator merges into existing tags in place. Score fresh predictions
+        # even when a staged transcript was previously annotated.
+        annotated = self._annotator.annotate(replace(transcript, annotations=None))
         self.runtime["backend"] = "keyword-annotator"
         semantic = (annotated.annotations or {}).get("semantic", {})
 
@@ -317,7 +323,11 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
         result: dict[str, Any] = {"id": sample.id}
 
         if self.mode in ("tags", "both"):
-            gold = self._load_gold_labels(sample.id)
+            gold = (
+                sample.conversation.gold
+                if sample.conversation is not None
+                else self._load_gold_labels(sample.id)
+            )
             tags_metrics = self._evaluate_tags(sample, gold)
             result.update(tags_metrics)
 
@@ -370,15 +380,15 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
         # Tags metrics (if mode includes tags)
         if self.mode in ("tags", "both"):
             tag_metrics = [
-                ("topic_precision", "", "Precision of keyword/topic detection"),
-                ("topic_recall", "", "Recall of keyword/topic detection"),
-                ("topic_f1", "", "F1 score for keyword/topic detection"),
-                ("risk_precision", "", "Precision of risk tag detection"),
-                ("risk_recall", "", "Recall of risk tag detection"),
-                ("risk_f1", "", "F1 score for risk tag detection"),
-                ("action_precision", "", "Precision of action item detection"),
-                ("action_recall", "", "Recall of action item detection"),
-                ("action_f1", "", "F1 score for action item detection"),
+                ("topic_precision", "fraction", "Precision of keyword/topic detection"),
+                ("topic_recall", "fraction", "Recall of keyword/topic detection"),
+                ("topic_f1", "fraction", "F1 score for keyword/topic detection"),
+                ("risk_precision", "fraction", "Precision of risk tag detection"),
+                ("risk_recall", "fraction", "Recall of risk tag detection"),
+                ("risk_f1", "fraction", "F1 score for risk tag detection"),
+                ("action_precision", "fraction", "Precision of action item detection"),
+                ("action_recall", "fraction", "Recall of action item detection"),
+                ("action_f1", "fraction", "F1 score for action item detection"),
             ]
             for key, unit, desc in tag_metrics:
                 m = aggregate_metric(key, unit, desc)
