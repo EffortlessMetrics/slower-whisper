@@ -33,14 +33,23 @@ class DiagnosticInputs:
 
     @classmethod
     def selection(
-        cls, track: str, dataset: str, split: str, samples: list[EvalSample]
+        cls,
+        track: str,
+        dataset: str,
+        split: str,
+        samples: list[EvalSample],
+        *,
+        include_ratings: bool = False,
     ) -> DiagnosticInputs:
         """Keep standalone staged evaluations subject to the catalog's manifest contract."""
         manifest = manifest_location(track, dataset, split)
         if manifest and manifest.is_file():
             load_manifest(manifest)
         return cls(
-            dataset, split, len(samples), *identify_inputs(track, dataset, samples, split=split)
+            dataset,
+            split,
+            len(samples),
+            *identify_inputs(track, dataset, samples, split=split, include_ratings=include_ratings),
         )
 
     @classmethod

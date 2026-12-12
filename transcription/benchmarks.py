@@ -31,8 +31,9 @@ from transcription.cache import CachePaths
 
 from .benchmark.recordings import (
     AUDIO_SUFFIXES,
+    EmotionReference,
     ami_root,
-    dialogue_labels,
+    dialogue_references,
     read_ami_annotation,
     read_rttm,
     recordings,
@@ -190,24 +191,29 @@ def iter_iemocap_clips(
 
         # Scan WAV files and match to emotion annotations
         last_dialog = None
-        labels: dict[str, str] = {}
+        labels: dict[str, EmotionReference] = {}
         for wav_file in sorted(wav_dir.rglob("*.wav")):
             if count == limit:
                 return
             clip_id = wav_file.stem
             dialog_id = clip_id.rsplit("_", 1)[0]
             if dialog_id != last_dialog:
-                labels = dialogue_labels(eval_dir / f"{dialog_id}.txt")
+                labels = dialogue_references(eval_dir / f"{dialog_id}.txt")
                 last_dialog = dialog_id
-            if labels.get(clip_id) == "xxx":
+            reference = labels.get(clip_id)
+            if reference and reference.label == "xxx":
                 # An explicit lack of annotator consensus is not a class.
                 continue
             yield EvalSample(
                 dataset="iemocap",
                 id=clip_id,
                 audio_path=wav_file,
-                reference_emotions=[labels[clip_id]] if clip_id in labels else None,
-                metadata={"session": sess, "dialog_id": dialog_id},
+                reference_emotions=[reference.label] if reference else None,
+                metadata={
+                    "session": sess,
+                    "dialog_id": dialog_id,
+                    "ratings": reference.ratings if reference else None,
+                },
             )
             count += 1
 

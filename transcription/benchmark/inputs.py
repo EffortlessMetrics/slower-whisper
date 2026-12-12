@@ -27,6 +27,7 @@ def identify_inputs(
     *,
     split: str = "test",
     semantic_dirs: tuple[Path, ...] = (),
+    include_ratings: bool = False,
 ) -> tuple[str | None, str | None]:
     """Hash sample order, audio bytes, reference content and any additional evaluation inputs.
 
@@ -40,6 +41,8 @@ def identify_inputs(
     identifiers = []
     for sample in samples:
         extra = [file_digest(directory / f"{sample.id}.json") for directory in semantic_dirs]
+        if include_ratings:
+            extra.append(content_digest((sample.metadata or {}).get("ratings")))
         identifiers.append(
             content_digest(
                 {
