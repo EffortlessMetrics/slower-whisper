@@ -53,7 +53,8 @@ def build_turns(
     **v1.1 logic** (basic grouping):
     1. Group contiguous segments with same speaker_id
     2. Split on speaker changes
-    3. Optionally split on long pauses (>= pause_threshold)
+    3. Optionally split on long pauses (>= pause_threshold) after the latest
+       segment end in the current turn, including overlapping segments
 
     **v1.2 enhancement** (planned):
     - Populate metadata.question_count (regex scan for '?')
@@ -68,8 +69,9 @@ def build_turns(
                    Segments with speaker=None are skipped.
         pause_threshold: Minimum pause duration (seconds) to split turns for same speaker.
                         If None (default), only speaker changes trigger turn splits.
-                        If set (e.g., 2.0), a gap >= pause_threshold between segments
-                        will start a new turn even if the speaker remains the same.
+                        If set (e.g., 2.0), a gap >= pause_threshold after the latest
+                        covered end will start a new turn even if the speaker remains
+                        the same.
                         Must be >= 0.0 when provided.
 
     Returns:
@@ -96,59 +98,34 @@ def build_turns(
     if pause_threshold is not None and pause_threshold < 0.0:
         raise ValueError(f"pause_threshold must be >= 0.0, got {pause_threshold}")
 
-    # Filter segments with known speakers and normalize speaker IDs
-    speaker_segments: list[tuple[Segment, str]] = []
-    for seg in transcript.segments:
-        speaker_id = _coerce_speaker_id(seg.speaker)
+    turns: list[Turn | dict[str, Any]] = []
+    current: list[Segment] = []
+    speaker: str | None = None
+    covered_end = 0.0
+
+    for segment in transcript.segments:
+        speaker_id = _coerce_speaker_id(segment.speaker)
         if speaker_id is None:
             continue
-        speaker_segments.append((seg, speaker_id))
+        # A nested segment must not move the covered end backwards.
+        pause = pause_threshold is not None and segment.start - covered_end >= pause_threshold
+        if speaker is not None and (speaker != speaker_id or pause):
+            turns.append(_finalize_turn(len(turns), current, speaker, covered_end))
+            current = []
+        speaker = speaker_id
+        covered_end = max(covered_end, segment.end) if current else segment.end
+        current.append(segment)
 
-    if not speaker_segments:
-        # No speakers assigned → no turns
-        transcript.turns = []
-        return transcript
-
-    turns: list[Turn | dict[str, Any]] = []
-    current_turn_segments: list[Segment] = []
-    current_speaker_id: str | None = None
-
-    for segment, speaker_id in speaker_segments:
-        if speaker_id != current_speaker_id:
-            # Speaker change → finalize current turn and start new
-            if current_turn_segments:
-                assert current_speaker_id is not None
-                turns.append(_finalize_turn(len(turns), current_turn_segments, current_speaker_id))
-            current_turn_segments = [segment]
-            current_speaker_id = speaker_id
-        else:
-            # Same speaker → check for pause-based split
-            should_split_on_pause = False
-            if pause_threshold is not None and current_turn_segments:
-                # Calculate gap between previous segment end and current segment start
-                previous_segment = current_turn_segments[-1]
-                gap = segment.start - previous_segment.end
-                if gap >= pause_threshold:
-                    should_split_on_pause = True
-
-            if should_split_on_pause:
-                # Long pause → finalize current turn and start new with same speaker
-                assert current_speaker_id is not None
-                turns.append(_finalize_turn(len(turns), current_turn_segments, current_speaker_id))
-                current_turn_segments = [segment]
-            else:
-                # Continue current turn
-                current_turn_segments.append(segment)
-
-    # Finalize last turn
-    if current_turn_segments and current_speaker_id is not None:
-        turns.append(_finalize_turn(len(turns), current_turn_segments, current_speaker_id))
+    if speaker is not None:
+        turns.append(_finalize_turn(len(turns), current, speaker, covered_end))
 
     transcript.turns = turns
     return transcript
 
 
-def _finalize_turn(turn_id: int, segments: list[Segment], speaker_id: str) -> dict[str, Any]:
+def _finalize_turn(
+    turn_id: int, segments: list[Segment], speaker_id: str, end: float
+) -> dict[str, Any]:
     """
     Finalize a turn by building its dict representation.
 
@@ -156,14 +133,14 @@ def _finalize_turn(turn_id: int, segments: list[Segment], speaker_id: str) -> di
         turn_id: Sequential turn ID (0, 1, 2, ...).
         segments: List of Segment objects in this turn.
         speaker_id: Speaker ID for this turn.
+        end: Latest covered end time in seconds.
 
     Returns:
         Turn dict with id, speaker_id, start, end, segment_ids, text.
     """
     segment_ids = [seg.id for seg in segments]
-    texts = [seg.text.strip() for seg in segments if seg.text.strip()]  # Skip empty text
+    texts = [text for seg in segments if (text := seg.text.strip())]
     start = segments[0].start
-    end = segments[-1].end
 
     return {
         "id": f"turn_{turn_id}",

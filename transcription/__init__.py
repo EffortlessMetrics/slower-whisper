@@ -86,7 +86,7 @@ Exceptions:
 
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 # Version of the transcription pipeline; included in JSON metadata.
 # Single-sourced from pyproject.toml via importlib.metadata
@@ -274,7 +274,6 @@ from .streaming_diarization import (
 )
 
 # v1.7.0 streaming features
-from .streaming_enrich import StreamingEnrichmentConfig, StreamingEnrichmentSession
 from .streaming_semantic import LiveSemanticsConfig, LiveSemanticSession, SemanticUpdatePayload
 
 # v2.0.0 WebSocket streaming
@@ -309,14 +308,27 @@ from .types_audio import AudioState, EmotionState, ExtractionStatus, ProsodyStat
 from .validation import validate_transcript_json
 from .writers import add_receipt_to_meta
 
+if TYPE_CHECKING:
+    from .streaming_enrich import StreamingEnrichmentConfig, StreamingEnrichmentSession
+
 
 def __getattr__(name: str) -> Any:
-    """Lazy import for run_pipeline to avoid circular imports."""
+    """Keep optional model imports off the transcription and lightweight CLI paths."""
     if name == "run_pipeline":
         from .pipeline import run_pipeline
 
         return run_pipeline
+    if name in {"StreamingEnrichmentConfig", "StreamingEnrichmentSession"}:
+        from . import streaming_enrich
+
+        value = getattr(streaming_enrich, name)
+        globals()[name] = value
+        return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()).union(__all__))
 
 
 __all__ = [

@@ -852,6 +852,15 @@ uv run slower-whisper export transcript.json --format csv --unit turns  # csv/ht
 uv run slower-whisper validate transcript.json                          # uses built-in v2 schema
 ```
 
+WebVTT exports preserve segment or turn text whitespace. Ordinary line feeds remain
+raw for converter compatibility. Carriage returns and line feeds beside empty or
+whitespace-only lines use character references so paragraphs remain inside their
+original cue; literal markup and entity text remain escaped. FFmpeg 7.1.5 preserves
+ordinary line feeds but retains numeric references literally when converting to
+SRT, so paragraph/CR fidelity requires a reader supporting those references.
+Speaker labels use the same escaping, and cue timestamps retain their existing
+millisecond rounding.
+
 More examples: metrics/KPIs (`docs/METRICS_EXAMPLES.md`) and PII masking (`docs/REDACTION.md`).
 
 ## Configuration
@@ -2072,6 +2081,10 @@ project_root/
 ├── whisper_json/        # Generated: JSON transcripts
 └── transcripts/         # Generated: TXT and SRT files
 ```
+
+SRT segment boundaries are rounded to the nearest millisecond before formatting
+`HH:MM:SS,mmm`, including carry into the next second, minute, or hour. For example,
+`1.001` seconds becomes `00:00:01,001` and `59.9996` becomes `00:01:00,000`.
 
 ## Speaker Analytics Models
 

@@ -166,6 +166,14 @@ curl -X POST -F "audio=@meeting.wav" \
 
 Upload a transcript JSON and corresponding audio WAV to add prosodic and emotional features.
 
+Upload a UTF-8 JSON object with `file` (saved transcript) or `file_name` (API
+response) and a nonempty `segments` list. Each segment needs an integer `id`,
+string `text` and finite timestamps with `0 <= start <= end`. Malformed JSON,
+other root types and invalid segments return HTTP `400` with a structured
+`bad_request` before audio processing. Transcripts larger than 10 MiB return
+HTTP `413`. The service reads at most one byte over this limit when parsing
+the transcript and copies only the audio to its processing directory.
+
 **Parameters:**
 - `transcript` (file, required): Transcript JSON file (output from `/transcribe`)
 - `audio` (file, required): Audio WAV file (16kHz mono, matching the transcript)
@@ -575,6 +583,14 @@ The API returns appropriate HTTP status codes:
 - `400`: Invalid request (bad configuration, unsupported format, etc.)
 - `422`: Validation error (missing required parameters)
 - `500`: Internal server error (transcription/enrichment failed)
+
+Unsupported model names are configuration errors: both `/transcribe` (with a
+ready service runtime) and `/transcribe/stream` return HTTP `400` with error type
+`bad_request`, a request ID, and a sanitized message. They reject the request
+before saving or normalizing the uploaded audio; SSE has not started yet, so its
+error response is JSON. The CLI reports the same invalid model as a user error
+(exit code `1`). A supported model that differs from the configured REST runtime
+profile remains HTTP `409` (`runtime_profile_mismatch`).
 
 **Example error response:**
 ```json

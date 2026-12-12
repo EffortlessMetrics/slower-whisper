@@ -190,6 +190,59 @@ def run_pipeline(
         _close_operation_engine(engine)
 
 
+def _write_outputs(transcript: Transcript, json_path: Path, txt_path: Path, srt_path: Path) -> None:
+    """Commit JSON last because its presence controls batch resume."""
+    writers.write_txt(transcript, txt_path)
+    writers.write_srt(transcript, srt_path)
+    writers.write_json(transcript, json_path)
+
+
+def _resume_file(
+    source_name: str,
+    wav: Path,
+    json_path: Path,
+    txt_path: Path,
+    srt_path: Path,
+    config: TranscriptionConfig | None,
+) -> PipelineFileResult:
+    """Read once, preserve unreadable output and apply requested upgrades in order."""
+    stage = "Load"
+    try:
+        transcript = writers.load_transcript_from_json(json_path)
+        diarize = False
+        if config is not None and config.enable_diarization:
+            diar_meta = (transcript.meta or {}).get("diarization") or {}
+            diarize = diar_meta.get("status") not in {"success", "ok"}
+            if diarize:
+                from .diarization_orchestrator import _maybe_run_diarization
+
+                stage = "Diarization"
+                transcript = _maybe_run_diarization(
+                    transcript=transcript, wav_path=wav, config=config
+                )
+        chunk = config is not None and config.enable_chunking
+        if config is not None and chunk:
+            from .transcription_helpers import _maybe_build_chunks
+
+            try:
+                transcript = _maybe_build_chunks(transcript, config)
+            except Exception:
+                # Chunks are optional. Retain usable ASR and any speaker upgrade.
+                logger.exception("Failed to update chunks for %s", json_path.name)
+                chunk = False
+
+        stage = "Write"
+        if diarize:
+            _write_outputs(transcript, json_path, txt_path, srt_path)
+            return PipelineFileResult(source_name, "diarized_only")
+        if chunk:
+            writers.write_json(transcript, json_path)
+        return PipelineFileResult(source_name, "skipped")
+    except Exception as exc:
+        logger.exception("%s failed for %s", stage, json_path.name)
+        return PipelineFileResult(source_name, "error", f"{stage} failed: {exc}")
+
+
 def _run_normalized_files(
     cfg: AppConfig,
     diarization_config: TranscriptionConfig | None,
@@ -217,123 +270,19 @@ def _run_normalized_files(
         srt_path = paths.transcripts_dir / f"{stem}.srt"
 
         if cfg.skip_existing_json and json_path.exists():
-            if diarization_config and getattr(
-                diarization_config,
-                "enable_chunking",
-                False,
-            ):
-                try:
-                    transcript = writers.load_transcript_from_json(json_path)
-                    from .transcription_helpers import _maybe_build_chunks
-
-                    transcript = _maybe_build_chunks(transcript, diarization_config)
-                    writers.write_json(transcript, json_path)
-                except Exception as exc:
-                    logger.error(
-                        "Failed to update chunks for %s: %s",
-                        json_path.name,
-                        exc,
-                        exc_info=True,
-                    )
-
-            if diarization_config and diarization_config.enable_diarization:
-                try:
-                    transcript = writers.load_transcript_from_json(json_path)
-                except Exception as exc:
-                    logger.error(
-                        "Failed to load %s: %s",
-                        json_path.name,
-                        exc,
-                        exc_info=True,
-                    )
-                    failed += 1
-                    file_results.append(
-                        PipelineFileResult(
-                            file_name=source_name,
-                            status="error",
-                            error_message=f"Load failed: {exc}",
-                        )
-                    )
-                    continue
-
-                diar_meta = (transcript.meta or {}).get("diarization", {})
-                if diar_meta.get("status") in {"success", "ok"}:
-                    logger.debug(
-                        "[skip-transcribe] %s because %s already exists (diarization present)",
-                        wav.name,
-                        json_path.name,
-                    )
-                    skipped += 1
-                    file_results.append(
-                        PipelineFileResult(
-                            file_name=source_name,
-                            status="skipped",
-                        )
-                    )
-                    continue
-
-                logger.info(
-                    "[diarize-existing] %s (reusing existing transcript)",
-                    wav.name,
-                )
-                try:
-                    from .diarization_orchestrator import _maybe_run_diarization
-
-                    transcript = _maybe_run_diarization(
-                        transcript=transcript,
-                        wav_path=wav,
-                        config=diarization_config,
-                    )
-                except Exception as exc:
-                    logger.error(
-                        "Failed to run diarization for %s: %s",
-                        wav.name,
-                        exc,
-                        exc_info=True,
-                    )
-                    failed += 1
-                    file_results.append(
-                        PipelineFileResult(
-                            file_name=source_name,
-                            status="error",
-                            error_message=f"Diarization failed: {exc}",
-                        )
-                    )
-                    continue
-
-                writers.write_json(transcript, json_path)
-                writers.write_txt(transcript, txt_path)
-                writers.write_srt(transcript, srt_path)
-
-                diarized_only += 1
-                logger.info("  → [diarization-only] %s", json_path)
-                logger.info("  → [diarization-only] %s", txt_path)
-                logger.info("  → [diarization-only] %s", srt_path)
-                file_results.append(
-                    PipelineFileResult(
-                        file_name=source_name,
-                        status="diarized_only",
-                    )
-                )
-            else:
-                logger.debug(
-                    "[skip-transcribe] %s because %s already exists",
-                    wav.name,
-                    json_path.name,
-                )
-                skipped += 1
-                file_results.append(
-                    PipelineFileResult(
-                        file_name=source_name,
-                        status="skipped",
-                    )
-                )
+            result = _resume_file(
+                source_name, wav, json_path, txt_path, srt_path, diarization_config
+            )
+            file_results.append(result)
+            skipped += result.status == "skipped"
+            diarized_only += result.status == "diarized_only"
+            failed += result.status == "error"
             continue
 
         duration = _get_duration_seconds(wav)
         total_audio += duration
 
-        start = time.time()
+        start = time.perf_counter()
         try:
             transcript = engine.transcribe_file(wav)
         except Exception as exc:
@@ -352,7 +301,7 @@ def _run_normalized_files(
                 )
             )
             continue
-        elapsed = time.time() - start
+        elapsed = time.perf_counter() - start
         total_time += elapsed
 
         rtf = elapsed / duration if duration > 0 else 0.0
@@ -379,9 +328,13 @@ def _run_normalized_files(
 
                 transcript = _maybe_build_chunks(transcript, diarization_config)
 
-        writers.write_json(transcript, json_path)
-        writers.write_txt(transcript, txt_path)
-        writers.write_srt(transcript, srt_path)
+        try:
+            _write_outputs(transcript, json_path, txt_path, srt_path)
+        except OSError as exc:
+            logger.exception("Write failed for %s", source_name)
+            failed += 1
+            file_results.append(PipelineFileResult(source_name, "error", f"Write failed: {exc}"))
+            continue
 
         logger.info("  → JSON: %s", json_path)
         logger.info("  → TXT:  %s", txt_path)

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import tempfile
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from .api import enrich_transcript
 from .config import EnrichmentConfig
@@ -16,6 +18,7 @@ from .exceptions import ConfigurationError, EnrichmentError
 from .service_serialization import _transcript_to_dict
 from .service_settings import MAX_AUDIO_SIZE_MB, MAX_TRANSCRIPT_SIZE_MB
 from .service_validation import (
+    safe_audio_suffix,
     save_upload_file_streaming,
     validate_audio_format,
     validate_file_size,
@@ -108,7 +111,7 @@ async def enrich_audio(
 
         # Read and validate uploaded transcript
         try:
-            transcript_content = await transcript.read()
+            transcript_content = await transcript.read(MAX_TRANSCRIPT_SIZE_MB * 1024 * 1024 + 1)
         except Exception as e:
             logger.error("Failed to read transcript file", exc_info=e)
             # Security fix: Do not leak exception details to client
@@ -120,35 +123,10 @@ async def enrich_audio(
         # Validate transcript file size
         validate_file_size(transcript_content, MAX_TRANSCRIPT_SIZE_MB, file_type="transcript")
 
-        # Validate transcript JSON structure
-        validate_transcript_json(transcript_content)
-
-        # Save uploaded transcript
-        transcript_path = tmpdir_path / "transcript.json"
-        try:
-            transcript_path.write_bytes(transcript_content)
-        except Exception as e:
-            logger.error("Failed to save transcript file", exc_info=e)
-            # Security fix: Do not leak exception details to client
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to save transcript file",
-            ) from e
-
-        # Security fix: Generate random filename to prevent directory traversal
-        # Only preserve the file extension from the original filename
-        import re
-        import secrets
-
-        safe_suffix = ".wav"  # Default to .wav for audio files
-        if audio.filename:
-            ext_match = re.search(r"(\.[^.]+)$", audio.filename)
-            if ext_match:
-                ext = ext_match.group(1)
-                allowed_extensions = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma"}
-                if ext.lower() in allowed_extensions:
-                    safe_suffix = ext
-
+        # Decode and build once, before copying or probing any audio.
+        transcript_obj = await run_in_threadpool(validate_transcript_json, transcript_content)
+        del transcript_content
+        safe_suffix = safe_audio_suffix(audio.filename) or ".wav"
         random_id = secrets.token_hex(16)
         audio_path = tmpdir_path / f"audio_{random_id}{safe_suffix}"
 
@@ -161,20 +139,7 @@ async def enrich_audio(
         )
 
         # Validate audio format
-        validate_audio_format(audio_path)
-
-        # Load transcript
-        try:
-            from .api import load_transcript
-
-            transcript_obj = load_transcript(transcript_path)
-        except Exception as e:
-            logger.warning("Invalid transcript JSON", exc_info=e)
-            # Security fix: Do not leak exception details to client
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid transcript JSON structure. Ensure valid JSON from /transcribe.",
-            ) from e
+        await run_in_threadpool(validate_audio_format, audio_path)
 
         # Create enrichment config
         try:
@@ -202,7 +167,8 @@ async def enrich_audio(
                 enable_categorical_emotion,
                 device,
             )
-            enriched = enrich_transcript(
+            enriched = await run_in_threadpool(
+                enrich_transcript,
                 transcript=transcript_obj,
                 audio_path=audio_path,
                 config=config,

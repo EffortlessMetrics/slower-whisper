@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import tempfile
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from .api import transcribe_file
 from .config import TranscriptionConfig, WhisperTask, validate_compute_type
@@ -17,7 +19,7 @@ from .exceptions import ConfigurationError, TranscriptionError
 from .service_serialization import _transcript_to_dict
 from .service_settings import HTTP_413_TOO_LARGE, MAX_AUDIO_SIZE_MB
 from .service_sse import _generate_sse_transcription
-from .service_validation import save_upload_file_streaming, validate_audio_format
+from .service_validation import safe_audio_suffix, save_upload_file_streaming, validate_audio_format
 
 logger = logging.getLogger(__name__)
 
@@ -199,24 +201,7 @@ async def transcribe_audio(
     with tempfile.TemporaryDirectory() as tmpdir:
         tmpdir_path = Path(tmpdir)
 
-        # Security fix: Stream file to disk to prevent DoS (memory exhaustion)
-        # Determine filename first
-        safe_suffix = ""
-        if audio.filename:
-            # Extract and sanitize the file extension
-            import re
-
-            # Match only the last extension after the final dot
-            ext_match = re.search(r"(\.[^.]+)$", audio.filename)
-            if ext_match:
-                ext = ext_match.group(1)
-                # Only allow common audio extensions
-                allowed_extensions = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma"}
-                if ext.lower() in allowed_extensions:
-                    safe_suffix = ext
-
-        import secrets
-
+        safe_suffix = safe_audio_suffix(audio.filename)
         random_id = secrets.token_hex(16)
         audio_path = tmpdir_path / f"audio_{random_id}{safe_suffix}"
 
@@ -236,7 +221,7 @@ async def transcribe_audio(
             raise
 
         # Validate audio format
-        validate_audio_format(audio_path)
+        await run_in_threadpool(validate_audio_format, audio_path)
 
         # Create transcription config
         try:
@@ -259,7 +244,7 @@ async def transcribe_audio(
                 **extra_kwargs,
             )
         except (ValueError, TypeError) as e:
-            logger.warning("Invalid transcription configuration", exc_info=e)
+            logger.warning("Invalid transcription configuration")
             # Security fix: Do not leak exception details to client
             raise HTTPException(
                 status_code=400,
@@ -275,7 +260,8 @@ async def transcribe_audio(
                 device,
                 enable_diarization,
             )
-            transcript = transcribe_file(
+            transcript = await run_in_threadpool(
+                transcribe_file,
                 audio_path=audio_path,
                 root=tmpdir_path,
                 config=config,
@@ -497,8 +483,6 @@ async def transcribe_audio_streaming(
         422: Validation error in request parameters
         500: Internal transcription error
     """
-    import re
-    import secrets
 
     from .audio_io import normalize_single
 
@@ -540,52 +524,8 @@ async def transcribe_audio_streaming(
 
     task_value = cast(WhisperTask, task)
 
-    # Create temporary directory for processing
-    tmpdir = tempfile.mkdtemp()
-    tmpdir_path = Path(tmpdir)
-
+    # Reject invalid configuration before saving or normalizing uploaded audio.
     try:
-        # Security: Generate random filename with sanitized extension
-        safe_suffix = ""
-        if audio.filename:
-            ext_match = re.search(r"(\.[^.]+)$", audio.filename)
-            if ext_match:
-                ext = ext_match.group(1)
-                allowed_extensions = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac", ".wma"}
-                if ext.lower() in allowed_extensions:
-                    safe_suffix = ext
-
-        random_id = secrets.token_hex(16)
-        audio_path = tmpdir_path / f"audio_{random_id}{safe_suffix}"
-
-        # Stream file to disk to prevent DoS (memory exhaustion)
-        await save_upload_file_streaming(
-            audio,
-            audio_path,
-            max_bytes=MAX_AUDIO_SIZE_MB * 1024 * 1024,
-            file_type="audio",
-        )
-
-        # Validate audio format
-        validate_audio_format(audio_path)
-
-        # Normalize audio to 16kHz mono WAV
-        norm_path = tmpdir_path / f"norm_{random_id}.wav"
-        try:
-            normalize_single(audio_path, norm_path)
-        except Exception as e:
-            logger.error("Failed to normalize audio", exc_info=e)
-            raise HTTPException(
-                status_code=400,
-                detail="Failed to normalize audio. Ensure ffmpeg is installed.",
-            ) from e
-
-        if not norm_path.exists():
-            raise HTTPException(
-                status_code=500,
-                detail="Audio normalization failed: output file not created.",
-            )
-
         # Create transcription config
         extra_kwargs: dict[str, Any] = {}
         if overlap_threshold is not None:
@@ -605,6 +545,49 @@ async def transcribe_audio_streaming(
             word_timestamps=word_timestamps,
             **extra_kwargs,
         )
+    except (ConfigurationError, TypeError, ValueError) as error:
+        logger.warning("Invalid transcription configuration")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid transcription configuration. Check parameter values.",
+        ) from error
+
+    # Create temporary directory for processing
+    tmpdir = tempfile.mkdtemp()
+    tmpdir_path = Path(tmpdir)
+
+    try:
+        safe_suffix = safe_audio_suffix(audio.filename)
+        random_id = secrets.token_hex(16)
+        audio_path = tmpdir_path / f"audio_{random_id}{safe_suffix}"
+
+        # Stream file to disk to prevent DoS (memory exhaustion)
+        await save_upload_file_streaming(
+            audio,
+            audio_path,
+            max_bytes=MAX_AUDIO_SIZE_MB * 1024 * 1024,
+            file_type="audio",
+        )
+
+        # Validate audio format
+        await run_in_threadpool(validate_audio_format, audio_path)
+
+        # Normalize audio to 16kHz mono WAV
+        norm_path = tmpdir_path / f"norm_{random_id}.wav"
+        try:
+            await run_in_threadpool(normalize_single, audio_path, norm_path)
+        except Exception as e:
+            logger.error("Failed to normalize audio", exc_info=e)
+            raise HTTPException(
+                status_code=400,
+                detail="Failed to normalize audio. Ensure ffmpeg is installed.",
+            ) from e
+
+        if not norm_path.exists():
+            raise HTTPException(
+                status_code=500,
+                detail="Audio normalization failed: output file not created.",
+            )
 
         # Create async generator for SSE events
         async def generate_with_cleanup() -> AsyncGenerator[str, None]:

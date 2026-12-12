@@ -23,6 +23,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._file_io import atomic_text
 from .generation_receipt import ensure_generation_receipt
 from .models import SCHEMA_VERSION, Chunk, Segment, Transcript, Word
 
@@ -125,10 +126,8 @@ def write_json(transcript: Transcript, out_path: Path) -> None:
     if getattr(transcript, "chunks", None) is not None:
         data["chunks"] = [_to_dict(c) for c in transcript.chunks or []]
 
-    out_path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    with atomic_text(out_path) as stream:
+        json.dump(data, stream, ensure_ascii=False, indent=2)
 
 
 def load_transcript_from_json(json_path: Path) -> Transcript:
@@ -153,9 +152,15 @@ def load_transcript_from_json(json_path: Path) -> Transcript:
     """
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
+    return transcript_from_dict(data)
 
+
+def transcript_from_dict(data: dict[str, Any]) -> Transcript:
+    """Reconstruct a file or API transcript from already decoded JSON."""
+    if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
+        raise ValueError("Expected a transcript object with a segments list")
     segments = []
-    for seg_data in data.get("segments", []):
+    for seg_data in data["segments"]:
         # Parse word-level timestamps if present (v1.8+)
         words: list[Word] | None = None
         raw_words = seg_data.get("words")
@@ -205,7 +210,7 @@ def write_txt(transcript: Transcript, out_path: Path) -> None:
     """
     Write a human-readable, timestamped text transcript.
     """
-    with out_path.open("w", encoding="utf-8") as f:
+    with atomic_text(out_path) as f:
         f.write(f"# File: {transcript.file_name}\n")
         f.write(f"# Language: {transcript.language}\n\n")
         for s in transcript.segments:
@@ -214,20 +219,28 @@ def write_txt(transcript: Transcript, out_path: Path) -> None:
 
 def _fmt_srt_ts(t: float) -> str:
     """
-    Format seconds as SRT timestamp (HH:MM:SS,mmm).
+    Format seconds as SRT timestamp (HH:MM:SS,mmm), rounding to milliseconds.
     """
-    h = int(t // 3600)
-    m = int((t % 3600) // 60)
-    s = int(t % 60)
-    ms = int((t * 1000) % 1000)
-    return f"{h:02}:{m:02}:{s:02},{ms:03}"
+    return format_subtitle_time(t, separator=",")
+
+
+def format_subtitle_time(t: float, *, separator: str) -> str:
+    """Quantize before splitting so both subtitle formats carry milliseconds."""
+    total_ms = round(t * 1000)
+    h, remaining_ms = divmod(total_ms, 3_600_000)
+    m, remaining_ms = divmod(remaining_ms, 60_000)
+    s, ms = divmod(remaining_ms, 1000)
+    return f"{h:02}:{m:02}:{s:02}{separator}{ms:03}"
 
 
 def write_srt(transcript: Transcript, out_path: Path) -> None:
     """
     Write an SRT subtitle file for the transcript.
+
+    Segment boundaries are rounded to the nearest millisecond before splitting
+    clock fields, so rounding carries across second, minute, and hour boundaries.
     """
-    with out_path.open("w", encoding="utf-8") as f:
+    with atomic_text(out_path) as f:
         for idx, s in enumerate(transcript.segments, start=1):
             f.write(f"{idx}\n")
             f.write(f"{_fmt_srt_ts(s.start)} --> {_fmt_srt_ts(s.end)}\n")

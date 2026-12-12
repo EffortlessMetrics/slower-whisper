@@ -8,8 +8,8 @@ The CLI now uses a single entry point with subcommands:
 - `slower-whisper enrich` — Stage 2 enrichment (prosody/emotion)
 - `slower-whisper cache` — Inspect or clear model caches
 - `slower-whisper samples` — List/download/copy/generate sample datasets
-
-The legacy `slower-whisper-enrich` script still exists for backward compatibility, but the unified CLI is the recommended interface.
+- `slower-whisper export` — Convert a saved transcript to CSV, HTML, TextGrid or WebVTT
+- `slower-whisper validate` — Check one or more transcript files against a JSON schema
 
 ---
 
@@ -65,19 +65,32 @@ slower-whisper transcribe [OPTIONS]
 | `--root PATH` | `.` | Project root containing `raw_audio/` and output folders |
 | `--config FILE` | `None` | Transcription config JSON (merged with env + CLI) |
 | `--model NAME` | `large-v3` | Whisper model |
-| `--device {cuda,cpu}` | `cuda` | Device for ASR (Whisper) inference |
+| `--device {auto,cuda,cpu}` | `auto` | Device for ASR (Whisper) inference |
 | `--compute-type TYPE` | auto | faster-whisper compute type (float16, float32, int8, int8_float16) |
 | `--language CODE` | auto | Force language (e.g. `en`) |
 | `--task {transcribe,translate}` | `transcribe` | Whisper task |
 | `--vad-min-silence-ms INT` | `500` | Minimum silence to split segments |
 | `--beam-size INT` | `5` | Beam search size |
 | `--word-timestamps / --no-word-timestamps` | `False` | Extract word-level timestamps (v1.8+) |
-| `--skip-existing-json / --no-skip-existing-json` | `True` | Skip files that already have JSON |
+| `--skip-existing-json / --no-skip-existing-json` | `True` | Skip files with existing, loadable transcript JSON |
 | `--enable-diarization` | `False` | Run experimental speaker diarization (pyannote) |
 | `--diarization-device {auto,cuda,cpu}` | `auto` | Device for diarization (auto selects cuda if available) |
 | `--min-speakers INT` | `None` | Speaker count hint (min) |
 | `--max-speakers INT` | `None` | Speaker count hint (max) |
 | `--overlap-threshold FLOAT` | `0.3` | Min overlap ratio to assign a speaker |
+
+When resuming with `--skip-existing-json`, an existing transcript must load
+successfully before it counts as skipped. Unreadable output (for example, truncated
+JSON left by an interrupted write) is reported as a per-file failure, and the
+batch continues with other files. The CLI exits with code `1` if any file fails.
+The failed output is preserved. Inspect it before explicitly reprocessing with
+`--no-skip-existing-json`. Resume accepts legacy transcripts. Use
+`slower-whisper validate` for a full schema check.
+
+Each output file is replaced atomically after the write succeeds. A new batch
+writes JSON after TXT and SRT so an interrupted first write can be retried.
+An interruption between replacements can leave the formats at different
+revisions. Reprocess the file to bring all three back into sync.
 
 **Examples**
 
@@ -137,6 +150,39 @@ slower-whisper enrich --config config/enrich.json --skip-existing
 # Enable speaker analytics (turn metadata + speaker stats)
 slower-whisper enrich --enable-speaker-analytics
 ```
+
+---
+
+## Command: `slower-whisper validate`
+
+Check one or more transcript files against the bundled v2 JSON Schema, or
+supply a schema file with `--schema PATH`. No audio, ASR model or server is needed.
+
+```bash
+slower-whisper validate whisper_json/meeting.json
+slower-whisper validate whisper_json/*.json --schema transcription/schemas/transcript-v2.schema.json
+```
+
+On success the command prints the number of valid transcripts and the schema
+path, then exits with code `0`. A validation failure prints the file and
+diagnostics and exits with code `1`. The [runnable example](../examples/export_validate_example.sh)
+checks both outcomes using a small fixture.
+
+## Command: `slower-whisper export`
+
+Convert a saved transcript into one output file. Choose the required
+`--format` from `csv`, `html`, `textgrid` and `vtt`. The default output
+replaces the input extension with `.csv`, `.html`, `.TextGrid` or `.vtt`.
+Use `--output PATH` to choose another destination. Existing output is replaced.
+
+```bash
+slower-whisper export whisper_json/meeting.json --format vtt
+slower-whisper export whisper_json/meeting.json --format csv --unit turns --output turns.csv
+```
+
+The default `--unit segments` emits one row or cue per ASR segment.
+`--unit turns` uses speaker turns when present and falls back to segments
+otherwise. The command prints the output path when it succeeds.
 
 ---
 
