@@ -302,7 +302,7 @@ Example:
 
 **Technologies:**
 - Parselmouth (Praat) for pitch extraction
-- Librosa for energy analysis
+- Shared NumPy RMS frames for energy and pause analysis
 - Custom syllable counting heuristics
 - Speaker baseline normalization
 
@@ -578,13 +578,12 @@ Text rendering creates concise annotations suitable for context windows:
 - `faster-whisper>=1.2.1`
 
 ### Optional (Stage 2)
-- `numpy>=2.3.5,<3` (shared numerical stack for enrichment)
-- `soundfile>=0.12.0` (audio I/O)
-- `librosa>=0.11.0` (energy, basic pitch)
-- `praat-parselmouth>=0.4.0` (advanced pitch)
-- `transformers>=4.57.3` (emotion models)
-- `torch>=2.8,<2.9` and `torchaudio>=2.8,<2.9` (model inference + audio I/O)
-- `pyannote.audio>=4.0.3` (speaker diarization)
+- `enrich-basic` includes NumPy and SoundFile for audio access, energy, rate and pauses.
+- `enrich-prosody` adds Parselmouth for pitch.
+- `emotion` adds Transformers, Torch, Torchaudio and librosa for inference and resampling.
+- `diarization` includes pyannote.audio and its inference stack.
+
+See [pyproject.toml](../pyproject.toml) for the exact dependency bounds.
 
 ---
 

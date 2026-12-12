@@ -97,7 +97,7 @@ python -c "import librosa, transformers, torch; print('OK')"
 uv sync --extra enrich-basic
 
 # or pip
-pip install -U "numpy>=2.3.5,<3" "librosa>=0.11.0" "soundfile>=0.13.1"
+python -m pip install -U 'slower-whisper[enrich-basic]'
 ```
 
 ---

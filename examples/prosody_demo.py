@@ -235,7 +235,7 @@ def main():
         print("All demonstrations completed successfully!")
         print("=" * 70)
         print("\nNext Steps:")
-        print("  1. Install dependencies: pip install -r requirements.txt")
+        print("  1. Install dependencies: python -m pip install 'slower-whisper[enrich-prosody]'")
         print("  2. Run tests: python -m pytest tests/test_prosody.py")
         print("  3. Integrate with your transcription pipeline")
         print("  4. Customize thresholds and parameters as needed")
@@ -244,8 +244,7 @@ def main():
         print(f"\nError during demonstration: {e}")
         print("\nNote: Some features require optional dependencies:")
         print("  - praat-parselmouth: For pitch extraction")
-        print("  - librosa: For energy and advanced audio processing")
-        print("\nInstall with: pip install praat-parselmouth librosa")
+        print("\nInstall with: python -m pip install 'slower-whisper[enrich-prosody]'")
 
 
 if __name__ == "__main__":

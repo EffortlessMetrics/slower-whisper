@@ -4787,8 +4787,6 @@ dev = [
     { name = "wheel" },
 ]
 diarization = [
-    { name = "librosa" },
-    { name = "numba" },
     { name = "numpy" },
     { name = "pyannote-audio" },
     { name = "soundfile" },
@@ -4823,14 +4821,10 @@ enrich = [
     { name = "transformers" },
 ]
 enrich-basic = [
-    { name = "librosa" },
-    { name = "numba" },
     { name = "numpy" },
     { name = "soundfile" },
 ]
 enrich-prosody = [
-    { name = "librosa" },
-    { name = "numba" },
     { name = "numpy" },
     { name = "praat-parselmouth" },
     { name = "soundfile" },
@@ -4889,13 +4883,13 @@ requires-dist = [
     { name = "jiwer", marker = "extra == 'dev'", specifier = ">=4.0.0" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "langchain-core", marker = "extra == 'integrations'" },
-    { name = "librosa", marker = "extra == 'enrich-basic'", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "extra == 'emotion'", specifier = ">=0.11.0" },
     { name = "line-profiler", marker = "extra == 'profiling'", specifier = ">=5.0.0" },
     { name = "llama-index-core", marker = "extra == 'integrations'" },
     { name = "memory-profiler", marker = "extra == 'profiling'", specifier = ">=0.61.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.19.1" },
     { name = "myst-parser", marker = "python_full_version >= '3.12' and extra == 'docs'", specifier = "==5.0.0" },
-    { name = "numba", marker = "extra == 'enrich-basic'", specifier = ">=0.63.1" },
+    { name = "numba", marker = "extra == 'emotion'", specifier = ">=0.63.1" },
     { name = "numpy", marker = "extra == 'enrich-basic'", specifier = ">=2,<2.4" },
     { name = "openai", marker = "extra == 'semantic-openai'", specifier = ">=1,<3" },
     { name = "pip-audit", marker = "extra == 'security'", specifier = ">=2.10.0" },

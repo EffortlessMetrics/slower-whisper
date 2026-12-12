@@ -99,21 +99,6 @@ if not _USE_REAL_DEPS:
             },
         )
 
-    # Mock librosa if not available (for prosody tests)
-    try:
-        import librosa  # noqa: F401
-    except Exception:
-        sys.modules["librosa"] = mock_module(
-            "librosa",
-            {
-                # Return near-silence energy so prosody tests treat audio as very quiet
-                "feature": mock_module(
-                    "librosa.feature", {"rms": MagicMock(return_value=[[1e-6]])}
-                ),
-                "frames_to_time": lambda frames, sr, hop_length: frames * hop_length / sr,
-            },
-        )
-
     # Mock soundfile if not available
     SOUNDFILE_AVAILABLE = False
     try:

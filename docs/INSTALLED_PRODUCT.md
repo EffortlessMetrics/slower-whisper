@@ -16,8 +16,8 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | --- | --- |
 | Base | Both console entry points, file and bytes transcription of silence with a controlled backend, validation using the shipped schema, keyword semantics, missing-SDK errors and the [migration wrapper](FASTER_WHISPER_MIGRATION.md). Real CPU smoke uses the tiny model. |
 | `api` | Application lifespan, readiness, REST upload, live WebSocket negotiation, reconnect, schema validation and deprecated batch SSE behavior. Requires FFmpeg. Uses a controlled speech backend. |
-| `enrich-basic` | Read a time-bounded waveform segment. |
-| `enrich-prosody` | Measure pitch and energy on a 220 Hz tone. Compare serial and concurrent results, then exercise opt-in cache reuse, bypass and invalidation. |
+| `enrich-basic` | Read a time-bounded waveform segment and check centered energy and pause measurements without a pitch or resampling library. |
+| `enrich-prosody` | Check energy and pause measurements and measure pitch on a 220 Hz tone. Compare serial and concurrent results, then exercise opt-in cache reuse, bypass and invalidation. |
 | `emotion` | Preprocess 8 and 16 kHz PCM and floats. Load two small local checkpoints through Transformers and verify scores against known projections. |
 | `diarization` | Import the pyannote backend, then apply deterministic fixture turns to transcript segments. Real pyannote inference needs model access and a Hugging Face token. |
 | `full` and its alias `enrich` | Audio enrichment, including prosody, emotion and diarization together. Install API, semantic providers and integrations separately. |

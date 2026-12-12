@@ -29,15 +29,6 @@ except ImportError:
     PARSELMOUTH_AVAILABLE = False
     logger.warning("parselmouth not available. Pitch extraction will be limited.")
 
-try:
-    import librosa
-
-    LIBROSA_AVAILABLE = True
-except ImportError:
-    LIBROSA_AVAILABLE = False
-    logger.warning("librosa not available. Energy extraction will be limited.")
-
-
 # Threshold constants for categorical mapping (based on typical speech)
 PITCH_THRESHOLDS = {
     "very_low": 80,  # Hz
@@ -215,46 +206,47 @@ def extract_pitch_features(audio: np.ndarray, sr: int) -> dict[str, Any]:
         }
 
 
-def extract_energy_features(audio: np.ndarray, sr: int) -> dict[str, Any]:
+_FRAME_LENGTH = 2048
+_HOP_LENGTH = _FRAME_LENGTH // 4
+
+
+def _frame_rms(audio: np.ndarray, width: int = _FRAME_LENGTH) -> np.ndarray:
+    """Return centered float32 RMS frames with zero padding and 75% overlap.
+
+    Square each sample once. The window view only changes the strides, keeping
+    the overlapping frames out of the work buffer.
     """
-    Extract energy/intensity features using librosa.
+    if audio.ndim != 1 or not audio.size or audio.dtype.kind not in "iuf":
+        return np.empty(0, dtype=np.float32)
 
-    Args:
-        audio: Audio signal as numpy array
-        sr: Sample rate in Hz
+    pad = width // 2
+    power = np.zeros(len(audio) + 2 * pad, dtype=np.float32)
+    with np.errstate(over="ignore", invalid="ignore"):
+        np.square(audio, dtype=np.float32, out=power[pad : pad + len(audio)])
+        frames = np.lib.stride_tricks.sliding_window_view(power, width)[:: max(1, width // 4)]
+        rms: np.ndarray = np.sqrt(frames.mean(axis=-1))
+    # A corrupt frame must not split an apparent stretch of silence into pauses.
+    if not np.isfinite(rms).all():
+        return np.empty(0, dtype=np.float32)
+    return rms
 
-    Returns:
-        Dict with energy features: rms_mean, rms_std, db_rms
-    """
-    if not LIBROSA_AVAILABLE:
-        logger.warning("Librosa not available, using numpy for energy extraction")
-        # Fallback to simple RMS calculation
-        try:
-            rms = np.sqrt(np.mean(audio**2))
-            db_rms = 20 * np.log10(rms + 1e-10) if rms > 0 else -100
-            return {"rms_mean": float(rms), "rms_std": 0.0, "db_rms": float(db_rms)}
-        except Exception:
-            logger.error("Error in fallback energy extraction", exc_info=True)
-            return {"rms_mean": None, "rms_std": None, "db_rms": None}
 
-    try:
-        # Extract RMS energy with frame length of 2048 samples
-        frame_length = min(2048, len(audio))
-        hop_length = frame_length // 4
-
-        rms = librosa.feature.rms(y=audio, frame_length=frame_length, hop_length=hop_length)[0]
-
-        rms_mean = float(np.mean(rms))
-        rms_std = float(np.std(rms))
-
-        # Convert to dB
-        db_rms = 20 * np.log10(rms_mean + 1e-10)
-
-        return {"rms_mean": rms_mean, "rms_std": rms_std, "db_rms": float(db_rms)}
-
-    except Exception:
-        logger.error("Error extracting energy features", exc_info=True)
+def _energy_from_rms(rms: np.ndarray) -> dict[str, Any]:
+    if not len(rms):
         return {"rms_mean": None, "rms_std": None, "db_rms": None}
+
+    mean = float(rms.mean())
+    return {
+        "rms_mean": mean,
+        "rms_std": float(rms.std()),
+        "db_rms": float(20 * np.log10(mean + 1e-10)),
+    }
+
+
+def extract_energy_features(audio: np.ndarray, sr: int) -> dict[str, Any]:
+    """Summarize mono RMS energy. Short clips use a frame as wide as the clip."""
+    samples = np.asarray(audio)
+    return _energy_from_rms(_frame_rms(samples, min(_FRAME_LENGTH, samples.size)))
 
 
 def count_syllables(text: str) -> int:
@@ -302,79 +294,35 @@ def count_syllables(text: str) -> int:
     return syllable_count
 
 
+def _pauses_from_rms(
+    rms: np.ndarray,
+    sr: int,
+    silence_threshold: float = -40,
+    min_pause_duration: float = 0.15,
+) -> list[tuple[float, float]]:
+    if not len(rms) or sr <= 0:
+        return []
+
+    silent = 20 * np.log10(rms + 1e-10) < silence_threshold
+    boundaries = np.flatnonzero(np.diff(silent, prepend=False, append=False))
+    # The end of trailing silence is the last frame center, not one hop beyond it.
+    if silent[-1]:
+        boundaries[-1] -= 1
+    times = boundaries * _HOP_LENGTH / sr
+    return [
+        (float(start), float(end))
+        for start, end in times.reshape(-1, 2)
+        if end - start >= min_pause_duration
+    ]
+
+
 def detect_pauses(
     audio: np.ndarray, sr: int, silence_threshold: float = -40, min_pause_duration: float = 0.15
 ) -> list[tuple[float, float]]:
-    """
-    Detect pauses (silence regions) in audio.
-
-    Args:
-        audio: Audio signal as numpy array
-        sr: Sample rate in Hz
-        silence_threshold: Threshold in dB below which audio is considered silence
-        min_pause_duration: Minimum pause duration in seconds to count
-
-    Returns:
-        List of (start_time, end_time) tuples for each pause
-    """
-    try:
-        # Calculate frame energy
-        frame_length = 2048
-        hop_length = frame_length // 4
-
-        if LIBROSA_AVAILABLE:
-            rms = librosa.feature.rms(y=audio, frame_length=frame_length, hop_length=hop_length)[0]
-        else:
-            # Fallback: manual frame-based RMS
-            num_frames = 1 + (len(audio) - frame_length) // hop_length
-            rms = np.zeros(num_frames)
-            for i in range(num_frames):
-                start = i * hop_length
-                end = start + frame_length
-                frame = audio[start:end]
-                rms[i] = np.sqrt(np.mean(frame**2))
-
-        # Convert to dB
-        db = 20 * np.log10(rms + 1e-10)
-
-        # Detect silent frames
-        is_silent = db < silence_threshold
-
-        # Convert frame indices to time
-        times = (
-            librosa.frames_to_time(np.arange(len(is_silent)), sr=sr, hop_length=hop_length)
-            if LIBROSA_AVAILABLE
-            else np.arange(len(is_silent)) * hop_length / sr
-        )
-
-        # Find continuous silent regions
-        pauses: list[tuple[float, float]] = []
-        in_pause = False
-        pause_start = 0
-
-        for _i, (t, silent) in enumerate(zip(times, is_silent, strict=False)):
-            if silent and not in_pause:
-                # Start of pause
-                in_pause = True
-                pause_start = t
-            elif not silent and in_pause:
-                # End of pause
-                pause_duration = t - pause_start
-                if pause_duration >= min_pause_duration:
-                    pauses.append((pause_start, t))
-                in_pause = False
-
-        # Handle pause at end
-        if in_pause:
-            pause_duration = times[-1] - pause_start
-            if pause_duration >= min_pause_duration:
-                pauses.append((pause_start, times[-1]))
-
-        return pauses
-
-    except Exception:
-        logger.error("Error detecting pauses", exc_info=True)
-        return []
+    """Return intervals in seconds below the dB threshold for the minimum duration."""
+    return _pauses_from_rms(
+        _frame_rms(np.asarray(audio)), sr, silence_threshold, min_pause_duration
+    )
 
 
 def extract_speech_rate(audio: np.ndarray, sr: int, text: str, duration: float) -> dict[str, Any]:
@@ -424,8 +372,10 @@ def extract_pause_features(audio: np.ndarray, sr: int, duration: float) -> dict[
     Returns:
         Dict with pause features: count, longest_ms, total_duration_ms, density
     """
-    pauses = detect_pauses(audio, sr)
+    return _pause_features(detect_pauses(audio, sr), duration)
 
+
+def _pause_features(pauses: list[tuple[float, float]], duration: float) -> dict[str, Any]:
     if not pauses:
         return {"count": 0, "longest_ms": 0, "total_duration_ms": 0, "density_per_sec": 0.0}
 
@@ -496,6 +446,7 @@ def extract_prosody(
         }
     """
     # Calculate duration
+    audio = np.asarray(audio)
     duration = len(audio) / sr if sr > 0 else 0
 
     # Initialize result with defaults
@@ -528,8 +479,14 @@ def extract_prosody(
             else:
                 result["pitch"]["variation"] = "high"
 
-        # Extract energy features
-        energy_features = extract_energy_features(audio, sr)
+        # Pause detection always uses the full frame width. Only short clips
+        # need a second pass with a narrower energy window.
+        rms = _frame_rms(audio)
+        energy_features = (
+            _energy_from_rms(rms)
+            if len(audio) >= _FRAME_LENGTH
+            else extract_energy_features(audio, sr)
+        )
         result["energy"]["db_rms"] = energy_features["db_rms"]
 
         # Categorize energy variation
@@ -553,7 +510,7 @@ def extract_prosody(
         result["rate"]["words_per_sec"] = rate_features["words_per_sec"]
 
         # Extract pause features
-        pause_features = extract_pause_features(audio, sr, duration)
+        pause_features = _pause_features(_pauses_from_rms(rms, sr), duration)
         result["pauses"]["count"] = pause_features["count"]
         result["pauses"]["longest_ms"] = pause_features["longest_ms"]
 

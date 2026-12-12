@@ -25,9 +25,25 @@ Start with the default `--max-workers 1`. To try two readers on a project copy, 
 
 The pipeline measures each segment once, derives the speaker baseline from those measurements, then assigns relative levels and renders the results. `meta.audio_enrichment` records `max_workers` and `effective_workers`. The latter is the scheduling limit after capping it at the segment count, or zero if opening the recording failed.
 
-### CPU measurements
+### First use of prosody
 
-Median warm wall time in seconds for `enrich_transcript_audio` with prosody and baseline enabled, emotion off. The previous path dispatched each 10 ms pitch query through the Praat command interpreter and repeated analysis for the baseline. The current path uses the native equivalent. All twelve comparisons matched the previous path byte for byte after serializing the ordered segment states and baseline with sorted JSON keys.
+The energy and pause measurements use centered NumPy windows. A fresh process can extract them without loading librosa and compiling Numba functions. The `enrich-prosody` extra includes pitch measurement. It does not install the emotion resampler.
+
+A local comparison used the same Linux environment and audio in each process. The earlier implementation is the one in `f38f8cd`. These are medians of wall times for `extract_prosody`, excluding module import and WAV decoding.
+
+| Five seconds of input | Earlier implementation | Shared NumPy frames |
+| --- | ---: | ---: |
+| First call, empty Numba cache, 5 processes | 18.04 s | 17.6 ms |
+| First call, populated Numba cache, 3 processes | 1.99 s | 17.6 ms |
+| Repeated calls, 19 per process in the first group | 18.5 ms | 16.1 ms |
+
+To repeat the input, generate a 31-second WAV with `benchmarks.test_audio_generator.generate_test_audio_file`, seed 0 and the default 16 kHz sample rate. Read mono float32 samples, use the first 80,000 and pass `"Here is my sample for today."` for the text. Run each version on one CPU with one thread per numerical library. Alternate version order and use an empty `NUMBA_CACHE_DIR` for each first-group pair. The shared environment used Python 3.12.14, NumPy 2.3.5, Parselmouth 0.4.7, librosa 0.11.0 and Numba 0.63.1.
+
+For a separate allocation check, start `tracemalloc` after the warm calls and process the full 31 seconds. Peak traced allocations fell from 9.97 MB to 3.97 MB. This excludes much native memory. The short and long result pairs produced the same sorted JSON digest in every process. CPU contention and cache state affect absolute timings. For a full transcript run, see [the enrichment benchmark](../benchmarks/INTERPRETING_RESULTS.md).
+
+### Warm CPU measurements for baseline reuse and worker selection
+
+Median warm wall time in seconds for `enrich_transcript_audio` with prosody and baseline enabled, emotion off. The previous path dispatched each 10 ms pitch query through the Praat command interpreter and repeated analysis for the baseline. The optimized path in [#690](https://github.com/EffortlessMetrics/slower-whisper/pull/690) used the native equivalent. This comparison predates the NumPy window change. All twelve comparisons matched the previous path byte for byte after serializing the ordered segment states and baseline with sorted JSON keys.
 
 | Segments × seconds per segment | Previous serial | 1 worker | 2 workers | 4 workers |
 |---|---:|---:|---:|---:|

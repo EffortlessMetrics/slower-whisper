@@ -36,15 +36,14 @@ class _Profile:
 
     def fingerprint(self) -> bytes:
         components = ["numpy", "soundfile"]
-        if self.prosody:
-            if prosody.PARSELMOUTH_AVAILABLE:
-                components.append("praat-parselmouth")
-            if prosody.LIBROSA_AVAILABLE:
-                components.append("librosa")
+        if self.prosody and prosody.PARSELMOUTH_AVAILABLE:
+            components.append("praat-parselmouth")
         if self.sources:
             components.extend(("torch", "transformers"))
         settings = (
-            _CACHE_VERSION,
+            # An older NumPy fallback measured unframed energy. Keep existing
+            # emotion-only entries valid when changing the acoustic algorithm.
+            (_CACHE_VERSION, "centered-rms-v1") if self.prosody else _CACHE_VERSION,
             AUDIO_STATE_VERSION,
             __version__,
             asdict(self),

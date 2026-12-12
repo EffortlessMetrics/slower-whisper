@@ -166,16 +166,13 @@ When baselines are available, prosodic features are normalized relative to the s
 
 ### Step 1: Install Dependencies
 
-```bash
-# Install all dependencies
-pip install -r requirements.txt
-```
-
-Or, if you already have Stage 1 set up and only want to add enrichment:
+For pitch, energy, rate and pauses, install the prosody extra. This path runs on CPU without model downloads.
 
 ```bash
-pip install soundfile librosa praat-parselmouth transformers torch
+python -m pip install 'slower-whisper[enrich-prosody]'
 ```
+
+To include emotion recognition and its resampler, use `python -m pip install 'slower-whisper[enrich-prosody,emotion]'`. The `full` extra includes speaker diarization as well.
 
 ### Step 2: Model Downloads
 
@@ -561,4 +558,4 @@ Approximate processing times on NVIDIA GPU:
 ### Prosody Feature Extraction
 
 - Parselmouth: Python interface to Praat speech analysis software
-- Librosa: Audio analysis library for Python
+- [librosa](https://librosa.org/) for emotion input resampling

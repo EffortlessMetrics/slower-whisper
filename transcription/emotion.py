@@ -238,7 +238,6 @@ class EmotionRecognizer:
         # Resample if needed
         if sr != self.TARGET_SAMPLE_RATE:
             logger.debug(f"Resampling from {sr}Hz to {self.TARGET_SAMPLE_RATE}Hz")
-            # Simple resampling using numpy (for production, consider librosa.resample)
             audio = self._simple_resample(audio, sr, self.TARGET_SAMPLE_RATE)
 
         # Ensure audio is float32 and normalized
@@ -267,7 +266,6 @@ class EmotionRecognizer:
         try:
             import librosa
 
-            # librosa.resample uses Kaiser window anti-aliasing by default
             resampled = librosa.resample(
                 audio.astype(np.float32),
                 orig_sr=orig_sr,
@@ -279,8 +277,8 @@ class EmotionRecognizer:
         except ImportError:
             # Fallback to linear interpolation if librosa not available
             logger.warning(
-                "librosa not available for resampling; using linear interpolation. "
-                "Install with: uv sync --extra enrich-basic"
+                "Using linear interpolation because librosa is unavailable. "
+                "Install the resampler with uv sync --extra emotion"
             )
             duration = len(audio) / orig_sr
             target_length = int(duration * target_sr)
