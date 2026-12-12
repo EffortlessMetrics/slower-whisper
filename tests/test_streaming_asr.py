@@ -253,21 +253,19 @@ class TestStreamingASRAdapter:
         assert chunks == []
         assert len(model.transcribe_calls) == 0
 
-    def test_reset_clears_state(self):
-        """Test that reset clears all internal state."""
+    @pytest.mark.asyncio
+    async def test_reset_clears_state(self):
+        """Test reset with a completed window and some pending speech."""
         model = MockWhisperModel()
-        adapter = StreamingASRAdapter(model)
-
-        # Add some audio (synchronously via internal method)
-        adapter._audio_buffer = np.array([0.1, 0.2, 0.3], dtype=np.float32)
-        adapter._pending_speech = np.array([0.4, 0.5], dtype=np.float32)
-        adapter._time_offset = 5.0
+        adapter = StreamingASRAdapter(model, StreamingASRConfig(max_chunk_duration_sec=1.0))
+        await adapter.ingest_audio(b"\x00\x40" * 20_000)
+        assert adapter.buffer_duration_sec == 1.25
+        assert adapter.pending_duration_sec == 0.25
 
         adapter.reset()
-
         assert adapter.buffer_duration_sec == 0.0
         assert adapter.pending_duration_sec == 0.0
-        assert adapter._time_offset == 0.0
+        assert await adapter.flush() == []
 
     @pytest.mark.asyncio
     async def test_chunks_have_correct_format(self):
@@ -288,16 +286,13 @@ class TestStreamingASRAdapter:
 
         chunks = await adapter.ingest_audio(pcm_bytes)
 
-        # If we got chunks, verify format
-        if chunks:
-            chunk = chunks[0]
-            assert "start" in chunk
-            assert "end" in chunk
-            assert "text" in chunk
-            assert "speaker_id" in chunk
+        assert len(chunks) == 2
+        assert [item["start"] for item in chunks] == [0.0, 1.0]
+        for chunk in chunks:
+            assert chunk["text"] == "Test transcription"
+            assert chunk["speaker_id"] is None
             assert isinstance(chunk["start"], float)
             assert isinstance(chunk["end"], float)
-            assert isinstance(chunk["text"], str)
 
     @pytest.mark.asyncio
     async def test_model_type_error_fallback(self):

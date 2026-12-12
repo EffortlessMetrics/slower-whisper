@@ -161,6 +161,8 @@ def exercise(
                 # VAD, one-writer transport, replay, reconnect and the client.
                 "test_incremental_asr.py",
                 "test_streaming_packetization.py",
+                "test_streaming_energy.py",
+                "test_streaming_asr.py",
                 "test_public_streaming_real_asr.py",
                 "test_streaming_reconnect.py",
                 "test_streaming_delivery_edges.py",
