@@ -79,6 +79,10 @@ slower-whisper transcribe --help
 | `--max-speakers INT` | `None` | Speaker count hint (max) |
 | `--overlap-threshold FLOAT` | `0.3` | Min overlap ratio to assign a speaker |
 
+FFmpeg builds each replacement in a temporary file. If conversion fails, the previous WAV and transcript are preserved. That input counts as a failure even if an older WAV exists. Correct the source and retry. A batch with only failed conversions or existing transcripts does not load an ASR model.
+
+An updated source can refresh the normalized WAV while `--skip-existing-json` still reuses an existing transcript. Use `--no-skip-existing-json` when replacing the recording itself. Keep a backup of any transcript edits before doing this.
+
 When resuming with `--skip-existing-json`, an existing transcript must load
 successfully before it counts as skipped. Unreadable output (for example, truncated
 JSON left by an interrupted write) is reported as a per-file failure, and the

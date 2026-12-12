@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +30,20 @@ MaybeRunDiarizationFn = Callable[[Transcript, Path, TranscriptionConfig], Transc
 MaybeBuildChunksFn = Callable[[Transcript, TranscriptionConfig], Transcript]
 
 
+def _asr_config(config: TranscriptionConfig) -> AsrConfig:
+    """Use identical decoding controls for directory, file and byte inputs."""
+    return AsrConfig(
+        model_name=config.model,
+        device=config.device,
+        compute_type=config.compute_type,
+        vad_min_silence_ms=config.vad_min_silence_ms,
+        beam_size=config.beam_size,
+        language=config.language,
+        task=config.task,
+        word_timestamps=config.word_timestamps,
+    )
+
+
 def _transcribe_directory_impl(
     root: str | Path,
     config: TranscriptionConfig,
@@ -44,16 +59,7 @@ def _transcribe_directory_impl(
     )
 
     paths = Paths(root=root)
-    asr_cfg = AsrConfig(
-        model_name=config.model,
-        device=config.device,
-        compute_type=config.compute_type,
-        vad_min_silence_ms=config.vad_min_silence_ms,
-        beam_size=config.beam_size,
-        language=config.language,
-        task=config.task,
-        word_timestamps=config.word_timestamps,
-    )
+    asr_cfg = _asr_config(config)
     app_cfg = AppConfig(
         paths=paths,
         asr=asr_cfg,
@@ -69,10 +75,13 @@ def _transcribe_directory_impl(
     )
 
     json_dir = paths.json_dir
-    json_files = sorted(json_dir.glob("*.json"))
+    json_files = getattr(result, "transcript_paths", None)
+    if not isinstance(json_files, list):
+        # Legacy runners did not report their committed outputs.
+        json_files = sorted(json_dir.glob("*.json"))
     if not json_files:
         raise TranscriptionError(
-            f"No transcripts found in {json_dir}. "
+            f"No transcripts found for this run in {json_dir}. "
             f"Ensure audio files exist in {paths.raw_dir} and transcription completed successfully."
         )
 
@@ -122,16 +131,7 @@ def _transcribe_file_impl(
             "Provide a path to an audio file instead of a directory."
         )
 
-    asr_cfg = AsrConfig(
-        model_name=config.model,
-        device=config.device,
-        compute_type=config.compute_type,
-        vad_min_silence_ms=config.vad_min_silence_ms,
-        beam_size=config.beam_size,
-        language=config.language,
-        task=config.task,
-        word_timestamps=config.word_timestamps,
-    )
+    asr_cfg = _asr_config(config)
 
     paths = Paths(root=root)
     ensure_dirs(paths)
@@ -139,52 +139,57 @@ def _transcribe_file_impl(
     safe_stem, safe_suffix = sanitize_filename(audio_path.stem, audio_path.suffix)
     raw_dest = paths.raw_dir / f"{safe_stem}{safe_suffix}"
 
+    stem = raw_dest.stem
+    norm_wav = paths.norm_dir / f"{stem}.wav"
     try:
         ensure_within_dir(raw_dest, paths.raw_dir)
+        ensure_within_dir(norm_wav, paths.norm_dir)
     except ValueError as exc:
         raise TranscriptionError(str(exc)) from exc
 
-    raw_dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        same_file = raw_dest.resolve() == audio_path.resolve()
-    except OSError:
-        same_file = False
+    from . import writers
+    from ._file_io import publish_staged
 
-    if not same_file:
-        shutil.copy2(audio_path, raw_dest)
-
-    normalize_all(paths)
-
-    stem = raw_dest.stem
-    norm_wav = paths.norm_dir / f"{stem}.wav"
-
-    if not norm_wav.exists():
-        raise TranscriptionError(
-            f"Audio normalization failed: {norm_wav} not found. "
-            "Ensure ffmpeg is installed and the input audio format is supported."
+    # Normalize just this request. A different source can have the same name
+    # and an older mtime, so a project-wide freshness check is insufficient.
+    with tempfile.TemporaryDirectory(prefix=".normalize-", dir=root) as folder:
+        stage = Paths(root=Path(folder))
+        ensure_dirs(stage)
+        staged_raw = stage.raw_dir / raw_dest.name
+        staged_wav = stage.norm_dir / norm_wav.name
+        shutil.copy2(audio_path, staged_raw)
+        normalize_all(stage)
+        if not staged_wav.is_file():
+            raise TranscriptionError(
+                f"Audio normalization failed: {norm_wav.name} not produced. "
+                "Ensure ffmpeg is installed and the input audio format is supported."
+            )
+        transcript = _transcribe_normalized(
+            staged_wav,
+            source_name=raw_dest.name,
+            root=root,
+            config=config,
+            asr_cfg=asr_cfg,
+            engine=engine,
+            get_wav_duration_seconds=get_wav_duration_seconds,
+            maybe_run_diarization=maybe_run_diarization,
+            maybe_build_chunks=maybe_build_chunks,
         )
 
-    transcript = _transcribe_normalized(
-        norm_wav,
-        source_name=raw_dest.name,
-        root=root,
-        config=config,
-        asr_cfg=asr_cfg,
-        engine=engine,
-        get_wav_duration_seconds=get_wav_duration_seconds,
-        maybe_run_diarization=maybe_run_diarization,
-        maybe_build_chunks=maybe_build_chunks,
-    )
-
-    from . import writers
-
-    json_path = paths.json_dir / f"{stem}.json"
-    txt_path = paths.transcripts_dir / f"{stem}.txt"
-    srt_path = paths.transcripts_dir / f"{stem}.srt"
-
-    writers.write_json(transcript, json_path)
-    writers.write_txt(transcript, txt_path)
-    writers.write_srt(transcript, srt_path)
+        # Stage conversion, inference and serialization before replacing a user's
+        # previous files. JSON goes last because its existence controls resume.
+        txt = stage.transcripts_dir / f"{stem}.txt"
+        srt = stage.transcripts_dir / f"{stem}.srt"
+        data = stage.json_dir / f"{stem}.json"
+        writers.write_txt(transcript, txt)
+        writers.write_srt(transcript, srt)
+        writers.write_json(transcript, data)
+        if audio_path.resolve() != raw_dest.resolve():
+            publish_staged(staged_raw, raw_dest)
+        publish_staged(staged_wav, norm_wav)
+        publish_staged(txt, paths.transcripts_dir / txt.name)
+        publish_staged(srt, paths.transcripts_dir / srt.name)
+        publish_staged(data, paths.json_dir / data.name)
 
     return transcript
 
@@ -193,7 +198,7 @@ def _transcribe_normalized(
     norm_wav: Path,
     *,
     source_name: str,
-    root: Path,
+    root: str | Path,
     config: TranscriptionConfig,
     asr_cfg: AsrConfig,
     engine: TranscriptionEngine | None,
@@ -267,9 +272,8 @@ def _transcribe_bytes_impl(
     maybe_build_chunks: MaybeBuildChunksFn,
 ) -> Transcript:
     import re
-    import tempfile
 
-    from .asr_engine import TranscriptionEngine
+    from .audio_io import normalize_single
 
     if not audio_data:
         raise TranscriptionError(
@@ -289,111 +293,33 @@ def _transcribe_bytes_impl(
         config.overlap_threshold,
     )
 
-    asr_cfg = AsrConfig(
-        model_name=config.model,
-        device=config.device,
-        compute_type=config.compute_type,
-        vad_min_silence_ms=config.vad_min_silence_ms,
-        beam_size=config.beam_size,
-        language=config.language,
-        task=config.task,
-        word_timestamps=config.word_timestamps,
-    )
+    asr_cfg = _asr_config(config)
 
-    temp_file = None
-    norm_temp = None
-    engine: TranscriptionEngine | None = None
-    try:
-        temp_file = tempfile.NamedTemporaryFile(
-            suffix=f".{format_lower}",
-            delete=False,
-        )
-        temp_path = Path(temp_file.name)
-        temp_file.write(audio_data)
-        temp_file.close()
-
-        norm_temp = tempfile.NamedTemporaryFile(
-            suffix=".wav",
-            delete=False,
-        )
-        norm_path = Path(norm_temp.name)
-        norm_temp.close()
-
-        from .audio_io import normalize_single
-
+    with tempfile.TemporaryDirectory(prefix="slower-whisper-") as folder:
+        source = Path(folder) / f"source.{format_lower}"
+        normalized = Path(folder) / "normalized.wav"
+        source.write_bytes(audio_data)
         try:
-            normalize_single(temp_path, norm_path)
+            normalize_single(source, normalized)
         except Exception as exc:
             raise TranscriptionError(
                 f"Failed to normalize audio: {exc}. "
                 f"Ensure ffmpeg is installed and the audio data is valid {format_lower.upper()} format."
             ) from exc
-
-        if not norm_path.exists():
+        if not normalized.is_file():
             raise TranscriptionError(
                 "Audio normalization failed: normalized file not created. "
                 "Ensure ffmpeg is installed and the audio data is valid."
             )
 
-        duration_sec = get_wav_duration_seconds(norm_path)
-
-        engine = TranscriptionEngine(asr_cfg)
-        transcript = engine.transcribe_file(norm_path)
-        transcript.file_name = f"<bytes:{format_lower}>"
-
-        transcript = maybe_run_diarization(
-            transcript,
-            norm_path,
-            config,
-        )
-        transcript = maybe_build_chunks(transcript, config)
-
-        from . import __version__
-
-        engine_cfg = getattr(engine, "cfg", None)
-        engine_device = getattr(engine_cfg, "device", None) if engine_cfg else None
-        engine_compute_type = getattr(engine_cfg, "compute_type", None) if engine_cfg else None
-
-        transcript.meta = build_generation_metadata(
-            transcript,
-            duration_sec=duration_sec,
-            model_name=config.model,
-            config_device=config.device,
-            config_compute_type=config.compute_type,
-            beam_size=config.beam_size,
-            vad_min_silence_ms=config.vad_min_silence_ms,
-            language_hint=config.language,
-            task=config.task,
-            pipeline_version=__version__,
+        return _transcribe_normalized(
+            normalized,
+            source_name=f"<bytes:{format_lower}>",
             root="<in-memory>",
-            runtime_device_candidates=(engine_device,),
-            runtime_compute_candidates=(engine_compute_type,),
+            config=config,
+            asr_cfg=asr_cfg,
+            engine=None,
+            get_wav_duration_seconds=get_wav_duration_seconds,
+            maybe_run_diarization=maybe_run_diarization,
+            maybe_build_chunks=maybe_build_chunks,
         )
-
-        return transcript
-
-    finally:
-        if engine is not None:
-            close = getattr(engine, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception as cleanup_exc:
-                    logger.debug(
-                        "Failed to close bytes transcription engine: %s",
-                        cleanup_exc,
-                    )
-        if temp_file is not None:
-            try:
-                Path(temp_file.name).unlink(missing_ok=True)
-            except Exception as cleanup_exc:
-                logger.debug("Failed to clean up temp file %s: %s", temp_file.name, cleanup_exc)
-        if norm_temp is not None:
-            try:
-                Path(norm_temp.name).unlink(missing_ok=True)
-            except Exception as cleanup_exc:
-                logger.debug(
-                    "Failed to clean up normalized temp file %s: %s",
-                    norm_temp.name,
-                    cleanup_exc,
-                )

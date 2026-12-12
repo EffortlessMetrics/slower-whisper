@@ -11,6 +11,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Changed
 
+- Batch conversion failures preserve the previous WAV, report a failed file and leave stale results out of `transcribe_directory`. Resume-only runs avoid loading Whisper. Single-file requests process only the supplied recording.
 - The [release workflow](docs/releases/RELEASE.md) uses a single accepted wheel and sdist per run. Manual runs default to a dry rehearsal. Final tags require matching metadata, public install checks and verified image identities.
 - Deployment images install a verified wheel. The API has one worker. Batch jobs finish after transcription. Use the [Docker](docs/DOCKER.md) and [Kubernetes](k8s/README.md) guides to migrate existing deployments.
 - Live transcription uses 16 kHz mono PCM S16LE, bounded delivery and single-process reconnect. Session management and handoff require an attachment credential. Live diarization and enrichment remain deferred.

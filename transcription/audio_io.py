@@ -6,17 +6,18 @@ management. All audio is normalized to 16kHz mono WAV format for ASR processing.
 
 from __future__ import annotations
 
-import concurrent.futures
 import logging
 import os
 import platform
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from secrets import token_hex
 from typing import NamedTuple
 
+from ._concurrency import completed_results
 from .config import Paths
 
 logger = logging.getLogger(__name__)
@@ -386,6 +387,41 @@ class _NormalizeResult(NamedTuple):
     abort: bool = False  # True if we should abort the entire run
 
 
+def _convert_wav(src: Path, dst: Path) -> None:
+    """Publish only a completed conversion. In-progress files never match *.wav."""
+    with tempfile.NamedTemporaryFile(
+        dir=dst.parent, prefix=".normalize-", suffix=".part", delete=False
+    ) as stage:
+        partial = Path(stage.name)
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(src),
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "wav",
+            str(partial),
+        ]
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        except FileNotFoundError as exc:
+            raise FFmpegNotFoundError() from exc
+        if result.returncode != 0 or not partial.stat().st_size:
+            raise FFmpegError(
+                f"Failed to normalize audio file: {src.name}",
+                returncode=result.returncode,
+                stderr=(result.stderr or "").strip(),
+            )
+        os.replace(partial, dst)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
 def _normalize_one_file(
     src: Path, dst: Path, raw_dir_resolved: Path, norm_dir_resolved: Path
 ) -> _NormalizeResult:
@@ -426,58 +462,16 @@ def _normalize_one_file(
         _ = _check_within_resolved_base(src, raw_dir_resolved)
         _ = _check_within_resolved_base(dst, norm_dir_resolved)
 
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(src),
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            str(dst),
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            stderr_output = result.stderr.strip() if result.stderr else ""
-            _log_ffmpeg_error(src.name, result.returncode, stderr_output)
-            if dst.exists():
-                try:
-                    dst.unlink()
-                    logger.debug("Removed partial output: %s", dst.name)
-                except OSError:
-                    pass
-            return _NormalizeResult(src=src, success=False)
+        _convert_wav(src, dst)
         return _NormalizeResult(src=src, success=True)
-
-    except FileNotFoundError:
-        # ffmpeg binary not found - signal abort
-        logger.error(
-            "ffmpeg executable not found while processing '%s'.",
-            src.name,
-            exc_info=True,
-            extra={"file": src.name},
-        )
-        return _NormalizeResult(src=src, success=False, error=FFmpegNotFoundError(), abort=True)
-
-    except ValueError as e:
-        logger.warning("Skipping '%s': %s", src.name, e, extra={"file": src.name})
-        return _NormalizeResult(src=src, success=False, error=e)
-
-    except OSError as e:
-        logger.error(
-            "Failed to run ffmpeg for '%s': %s.",
-            src.name,
-            e,
-            exc_info=True,
-            extra={"file": src.name},
-        )
-        if dst.exists():
-            try:
-                dst.unlink()
-            except OSError:
-                pass
-        return _NormalizeResult(src=src, success=False, error=e)
+    except FFmpegNotFoundError as exc:
+        return _NormalizeResult(src=src, success=False, error=exc, abort=True)
+    except FFmpegError as exc:
+        _log_ffmpeg_error(src.name, exc.returncode or 0, exc.stderr or "")
+        return _NormalizeResult(src=src, success=False, error=exc)
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not normalize '%s': %s", src.name, exc, extra={"file": src.name})
+        return _NormalizeResult(src=src, success=False, error=exc)
 
 
 def normalize_single(src: Path, dst: Path) -> None:
@@ -503,49 +497,19 @@ def normalize_single(src: Path, dst: Path) -> None:
 
     check_ffmpeg_installation()
 
-    src_str = str(src)
-    dst_str = str(dst)
-
-    cmd = [
-        "ffmpeg",
-        "-y",  # overwrite
-        "-i",
-        src_str,
-        "-ac",
-        "1",  # mono
-        "-ar",
-        "16000",  # 16 kHz
-        dst_str,
-    ]
-
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            stderr_output = result.stderr.strip() if result.stderr else ""
-            # Clean up partial/corrupt output file on failure
-            if dst.exists():
-                try:
-                    dst.unlink()
-                except OSError:
-                    pass
-            raise FFmpegError(
-                f"Failed to normalize audio file: {src.name}",
-                returncode=result.returncode,
-                stderr=stderr_output,
-            )
-    except FileNotFoundError as e:
-        raise FFmpegNotFoundError() from e
+    _convert_wav(src, dst)
 
 
-def normalize_all(paths: Paths) -> None:
+def normalize_all(paths: Paths) -> dict[Path, str]:
     """
     Convert all files in raw_dir to 16 kHz mono WAV in norm_dir using ffmpeg.
 
     Processing is performed in parallel using a ThreadPoolExecutor for improved
     throughput when normalizing multiple files.
 
-    Existing normalized WAVs are skipped so the operation is idempotent.
-    Failures for individual files are logged and do not abort the entire run.
+    Return failures keyed by the intended normalized WAV path. A failed refresh
+    leaves any existing WAV intact, so callers must exclude those paths from use.
+    Individual conversion failures do not abort the remaining files.
 
     Raises:
         FFmpegNotFoundError: If ffmpeg is not installed or not on PATH.
@@ -572,38 +536,29 @@ def normalize_all(paths: Paths) -> None:
 
     if not files_to_process:
         logger.info("No files found in raw_audio/ directory")
-        return
+        return {}
 
-    # Process files in parallel using ThreadPoolExecutor
-    # Default workers = min(32, os.cpu_count() + 4), good for I/O-bound ffmpeg calls
-    abort_error: FFmpegNotFoundError | None = None
+    failures: dict[Path, str] = {}
 
-    with concurrent.futures.ThreadPoolExecutor() as executor:
-        futures = {
-            executor.submit(_normalize_one_file, src, dst, raw_dir_resolved, norm_dir_resolved): src
-            for src, dst in files_to_process
-        }
+    def convert(pair: tuple[Path, Path]) -> tuple[Path, _NormalizeResult]:
+        src, dst = pair
+        try:
+            result = _normalize_one_file(src, dst, raw_dir_resolved, norm_dir_resolved)
+        except Exception as exc:
+            logger.exception("Unexpected error processing '%s'", src.name)
+            result = _NormalizeResult(src=src, success=False, error=exc)
+        return dst, result
 
-        for future in concurrent.futures.as_completed(futures):
-            try:
-                result = future.result()
-                if result.abort and result.error is not None:
-                    # FFmpegNotFoundError - cancel remaining work and re-raise
-                    abort_error = result.error  # type: ignore[assignment]
-                    executor.shutdown(wait=False, cancel_futures=True)
-                    break
-            except Exception as e:
-                # Unexpected exception from thread
-                src = futures[future]
-                logger.error(
-                    "Unexpected error processing '%s': %s",
-                    src.name,
-                    e,
-                    exc_info=True,
-                    extra={"file": src.name},
-                )
-
-    if abort_error is not None:
-        raise abort_error
+    # Each worker can run a separate FFmpeg process. Do not queue the whole project.
+    workers = min(len(files_to_process), os.cpu_count() or 1, 8)
+    for dst, result in completed_results(convert, files_to_process, workers=workers):
+        if result.abort and result.error is not None:
+            raise result.error
+        if not result.success:
+            # Keep potentially large FFmpeg diagnostics in the log.
+            failures[dst] = (
+                str(result.error).partition("\n")[0] if result.error else "Conversion failed"
+            )
 
     logger.info("Audio normalization complete")
+    return failures

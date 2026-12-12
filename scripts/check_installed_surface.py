@@ -136,6 +136,7 @@ def exercise(
                 "test_sse_batch_contract.py",
                 "test_cli_surface_parity.py",
                 "test_pipeline_surface_parity.py",
+                "test_normalization_recovery.py",
                 "test_provenance_surfaces.py",
                 "test_surface_parity.py",
                 # VAD, one-writer transport, replay, reconnect and the client.

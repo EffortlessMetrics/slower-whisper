@@ -197,3 +197,39 @@ async def test_silence_has_no_phantom_segment(recording, monkeypatch):
     (ended,) = [_event(value) async for value in stream]
     assert ended["type"] == "SESSION_ENDED"
     assert ended["payload"]["total_segments"] == 0
+
+
+@pytest.mark.parametrize("failure,status", [("conversion", 400), ("missing", 500), ("setup", 500)])
+def test_batch_stream_cleans_upload_before_a_response_exists(
+    recording, monkeypatch, failure, status
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from transcription import audio_io, service_transcribe
+
+    uploads = []
+
+    def validate(path):
+        assert path.read_bytes() == recording.read_bytes()
+        uploads.append(path.parent)
+        if failure == "setup":
+            raise OSError("Unable to read the staged recording")
+
+    def normalize(source, output):
+        if failure == "conversion":
+            output.write_bytes(b"partial")
+            raise audio_io.FFmpegError("Invalid recording")
+
+    monkeypatch.setattr(service_transcribe, "validate_audio_format", validate)
+    monkeypatch.setattr(audio_io, "normalize_single", normalize)
+    mounted = FastAPI()
+    mounted.include_router(service_transcribe.router)
+    with TestClient(mounted) as client:
+        response = client.post(
+            "/transcribe/stream",
+            files={"audio": ("meeting.wav", recording.read_bytes(), "audio/wav")},
+        )
+    assert response.status_code == status
+    assert len(uploads) == 1 and not uploads[0].exists()
+    assert recording.is_file()

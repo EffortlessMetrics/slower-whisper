@@ -58,7 +58,7 @@ def test_unreadable_existing_json_is_failed_and_preserved(
     assert json_path.read_bytes() == contents
     assert list(cfg.paths.transcripts_dir.iterdir()) == []
     engine.transcribe_file.assert_not_called()
-    engine.close.assert_called_once_with()
+    engine.close.assert_not_called()  # A resume-only run never acquires the ASR model.
 
 
 def test_resume_continues_after_unreadable_json_and_keeps_legacy_skip(
