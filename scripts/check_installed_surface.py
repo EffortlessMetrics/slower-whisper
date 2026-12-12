@@ -146,6 +146,8 @@ def exercise(
                 "test_asr_vad_negotiation.py",
                 "test_streaming_pcm.py",
                 "test_audio_health.py",
+                "test_audio_work.py",
+                "test_prosody_extended.py",
                 "test_exporters.py",
                 "test_readable_exports.py",
                 "test_store_blank_text.py",
