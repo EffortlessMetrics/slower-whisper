@@ -127,9 +127,20 @@ BENCHMARK_TRACKS: dict[str, TrackConfig] = {
     ),
     "streaming": TrackConfig(
         name="Streaming Performance",
-        description="Evaluate latency and throughput for streaming transcription",
+        description="Measure streaming latency, inference work and final transcript accuracy",
         supported_datasets=supported_datasets("streaming"),
-        metrics=["latency_p50", "latency_p99", "completion_p50", "throughput", "rtf"],
+        metrics=[
+            "latency_p50",
+            "latency_p99",
+            "completion_p50",
+            "throughput",
+            "rtf",
+            "model_calls",
+            "submitted_audio_ratio",
+            "peak_active_audio_bytes",
+            "final_wer",
+            "final_cer",
+        ],
         default_dataset="smoke",
     ),
     "semantic": TrackConfig(
@@ -402,8 +413,12 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
 # =============================================================================
 
 
-def _select_dataset(track: str, dataset: str | None, split: str) -> tuple[str, str]:
+def _select_dataset(
+    track: str, dataset: str | None, split: str, *, partial_results: bool = True
+) -> tuple[str, str]:
     """Resolve defaults and split-specific manifest IDs consistently for all CLI actions."""
+    if not partial_results and track != "streaming":
+        raise ValueError("--final-only requires --track streaming")
     if track not in BENCHMARK_TRACKS:
         raise ValueError(
             f"Unknown track '{track}'. Available tracks: {', '.join(BENCHMARK_TRACKS)}"
@@ -450,6 +465,8 @@ def get_benchmark_runner(
     split: str = "test",
     mode: SemanticMode | None = None,
     llm_delay_s: float | None = None,
+    *,
+    partial_results: bool = True,
 ) -> BenchmarkRunner:
     """Get the appropriate benchmark runner for a track.
 
@@ -462,13 +479,15 @@ def get_benchmark_runner(
     Returns:
         Configured benchmark runner instance
     """
-    dataset, split = _select_dataset(track, dataset, split)
+    dataset, split = _select_dataset(track, dataset, split, partial_results=partial_results)
     if track == "asr":
         return ASRBenchmarkRunner(track=track, dataset=dataset, split=split)
     elif track == "diarization":
         return DiarizationBenchmarkRunner(track=track, dataset=dataset, split=split)
     elif track == "streaming":
-        return StreamingBenchmarkRunner(track=track, dataset=dataset, split=split)
+        return StreamingBenchmarkRunner(
+            track=track, dataset=dataset, split=split, partial_results=partial_results
+        )
     elif track == "semantic":
         return SemanticBenchmarkRunner(
             track=track,
@@ -626,6 +645,8 @@ def handle_benchmark_run(
     gate: bool = False,
     threshold_overrides: dict[str, float] | None = None,
     llm_delay_s: float = 0.0,
+    *,
+    partial_results: bool = True,
 ) -> int:
     """Handle 'benchmark run' command - run a specific benchmark.
 
@@ -645,7 +666,7 @@ def handle_benchmark_run(
         Exit code (0 = success, 1 = error/regression in gate mode)
     """
     try:
-        dataset, split = _select_dataset(track, dataset, split)
+        dataset, split = _select_dataset(track, dataset, split, partial_results=partial_results)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -659,6 +680,8 @@ def handle_benchmark_run(
     print(f"  Split: {split}")
     if limit:
         print(f"  Limit: {limit} samples")
+    if track == "streaming":
+        print(f"  Partial results: {partial_results}")
     if track == "semantic" and mode:
         print(f"  Mode: {mode}")
         if llm_delay_s > 0:
@@ -666,7 +689,14 @@ def handle_benchmark_run(
     print()
 
     try:
-        runner = get_benchmark_runner(track, dataset, split, mode=mode, llm_delay_s=llm_delay_s)
+        runner = get_benchmark_runner(
+            track,
+            dataset,
+            split,
+            mode=mode,
+            llm_delay_s=llm_delay_s,
+            partial_results=partial_results,
+        )
         result = runner.run(limit=limit, verbose=verbose)
 
         # Display results
@@ -816,6 +846,8 @@ def handle_baseline_save(
     thresholds: dict[str, float] | None = None,
     mode: SemanticMode | None = None,
     llm_delay_s: float = 0.0,
+    *,
+    partial_results: bool = True,
 ) -> int:
     """Handle 'benchmark save-baseline' command - run benchmark and save as baseline.
 
@@ -833,7 +865,7 @@ def handle_baseline_save(
         Exit code (0 = success, 1 = error)
     """
     try:
-        dataset, split = _select_dataset(track, dataset, split)
+        dataset, split = _select_dataset(track, dataset, split, partial_results=partial_results)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -843,6 +875,8 @@ def handle_baseline_save(
     print(f"  Split: {split}")
     if limit:
         print(f"  Limit: {limit} samples")
+    if track == "streaming":
+        print(f"  Partial results: {partial_results}")
     if track == "semantic" and mode:
         print(f"  Mode: {mode}")
         if llm_delay_s > 0:
@@ -850,7 +884,14 @@ def handle_baseline_save(
     print()
 
     try:
-        runner = get_benchmark_runner(track, dataset, split, mode=mode, llm_delay_s=llm_delay_s)
+        runner = get_benchmark_runner(
+            track,
+            dataset,
+            split,
+            mode=mode,
+            llm_delay_s=llm_delay_s,
+            partial_results=partial_results,
+        )
         result = runner.run(limit=limit, verbose=verbose)
 
         if result.samples_evaluated == 0:
@@ -913,6 +954,8 @@ def handle_baseline_compare(
     mode: SemanticMode | None = None,
     threshold_overrides: dict[str, float] | None = None,
     llm_delay_s: float = 0.0,
+    *,
+    partial_results: bool = True,
 ) -> int:
     """Handle 'benchmark compare' command - run benchmark and compare with baseline.
 
@@ -931,7 +974,7 @@ def handle_baseline_compare(
         Exit code (0 = success/no regression, 1 = error/regression in gate mode)
     """
     try:
-        dataset, split = _select_dataset(track, dataset, split)
+        dataset, split = _select_dataset(track, dataset, split, partial_results=partial_results)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -956,6 +999,8 @@ def handle_baseline_compare(
     if limit:
         print(f"  Limit: {limit} samples")
     print(f"  Mode: {'gate' if gate_mode else 'report'}")
+    if track == "streaming":
+        print(f"  Partial results: {partial_results}")
     if track == "semantic" and mode:
         print(f"  Semantic mode: {mode}")
         if llm_delay_s > 0:
@@ -963,7 +1008,14 @@ def handle_baseline_compare(
     print()
 
     try:
-        runner = get_benchmark_runner(track, dataset, split, mode=mode, llm_delay_s=llm_delay_s)
+        runner = get_benchmark_runner(
+            track,
+            dataset,
+            split,
+            mode=mode,
+            llm_delay_s=llm_delay_s,
+            partial_results=partial_results,
+        )
         result = runner.run(limit=limit, verbose=verbose)
 
         if result.samples_evaluated == 0:
@@ -1381,6 +1433,13 @@ def build_benchmark_parser(
         ),
     )
 
+    for command in (p_run, p_save, p_compare):
+        command.add_argument(
+            "--final-only",
+            action="store_true",
+            help="Run streaming ASR without interim hypotheses (only for --track streaming).",
+        )
+
     # Default action if no subcommand given - show help
     p_benchmark.set_defaults(benchmark_action=None)
 
@@ -1438,6 +1497,7 @@ def handle_benchmark_command(args: argparse.Namespace) -> int:
             gate=getattr(args, "gate", False),
             threshold_overrides=threshold_overrides if threshold_overrides else None,
             llm_delay_s=getattr(args, "llm_delay", 0.0),
+            partial_results=not getattr(args, "final_only", False),
         )
 
     if args.benchmark_action == "save-baseline":
@@ -1452,6 +1512,7 @@ def handle_benchmark_command(args: argparse.Namespace) -> int:
             thresholds=thresholds if thresholds else None,
             mode=getattr(args, "mode", None),
             llm_delay_s=getattr(args, "llm_delay", 0.0),
+            partial_results=not getattr(args, "final_only", False),
         )
 
     if args.benchmark_action == "compare":
@@ -1467,6 +1528,7 @@ def handle_benchmark_command(args: argparse.Namespace) -> int:
             mode=getattr(args, "mode", None),
             threshold_overrides=threshold_overrides if threshold_overrides else None,
             llm_delay_s=getattr(args, "llm_delay", 0.0),
+            partial_results=not getattr(args, "final_only", False),
         )
 
     # Unknown action

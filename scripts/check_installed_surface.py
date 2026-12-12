@@ -32,6 +32,32 @@ TOOLING = {"dev", "docs", "security", "profiling"}
 PROBE = ROOT / "scripts" / "installed_public_capability_probe.py"
 
 
+def check_streaming_runs(interactive: dict, final_only: dict) -> None:
+    """Verify both installed CLI modes on the same speech fixture."""
+    if interactive["receipt"]["config_hash"] == final_only["receipt"]["config_hash"]:
+        raise RuntimeError("Streaming modes share a benchmark identity")
+
+    def values(report: dict, partials: bool) -> dict:
+        if report["config"].get("partial_results") is not partials:
+            raise RuntimeError("The streaming CLI ignored the selected revision mode")
+        metrics = {item["name"]: item["value"] for item in report["metrics"]}
+        if not metrics["latency_p50"] or metrics["latency_p99"] is not None:
+            raise RuntimeError("Expected a real first revision and insufficient p99 coverage")
+        if any(metrics[key] is None for key in ("final_wer", "final_cer")):
+            raise RuntimeError("Missing final transcript score on labelled speech")
+        if not 0 < metrics["peak_active_audio_bytes"] <= 480_000 * 2:
+            raise RuntimeError("Unexpected active PCM buffer size")
+        return metrics
+
+    before, after = values(interactive, True), values(final_only, False)
+    if not (
+        0 < after["model_calls"] < before["model_calls"]
+        and 0 < after["submitted_audio_ratio"] <= 1
+        and after["submitted_audio_ratio"] < before["submitted_audio_ratio"]
+    ):
+        raise RuntimeError("Final-only streaming did not reduce repeated inference")
+
+
 def exercise(
     *,
     artifact: Path,
@@ -126,6 +152,7 @@ def exercise(
                 "test_voice_evaluation.py",
                 "test_benchmark_receipts.py",
                 "test_benchmark_inventory.py",
+                "test_benchmark_timing.py",
             ]
             # The catalog remains a user-staged input, separate from both distributions.
             fixtures = work / "benchmarks"
@@ -242,8 +269,12 @@ def exercise(
                 "evidence": "synthetic_smoke",
             }
             selections = set()
-            for track in ("asr", "streaming"):
-                filename = "benchmark" if track == "asr" else "streaming-benchmark"
+            reports = {}
+            for track, filename, flags in (
+                ("asr", "benchmark", []),
+                ("streaming", "streaming-benchmark", []),
+                ("streaming", "streaming-final-benchmark", ["--final-only"]),
+            ):
                 output = results / f"{label}-{filename}.json"
                 run(
                     isolated.parent / "slower-whisper",
@@ -257,6 +288,7 @@ def exercise(
                     "1",
                     "--output",
                     output,
+                    *flags,
                 )
                 measured = json.loads(output.read_text(encoding="utf-8"))
                 receipt = measured["receipt"]
@@ -276,12 +308,10 @@ def exercise(
                 metrics = {metric["name"]: metric["value"] for metric in measured["metrics"]}
                 if not all(metrics[key] > 0 for key in ("completion_p50", "rtf", "throughput")):
                     raise RuntimeError(f"Installed {track} benchmark missed timing evidence")
-                if track == "streaming" and (
-                    not metrics["latency_p50"] or metrics["latency_p99"] is not None
-                ):
-                    raise RuntimeError(
-                        "Expected a real first revision and insufficient p99 coverage"
-                    )
+                reports[filename] = measured
+            check_streaming_runs(
+                reports["streaming-benchmark"], reports["streaming-final-benchmark"]
+            )
             if len(selections) != 1:
                 raise RuntimeError("Installed benchmark tracks used different smoke inputs")
 

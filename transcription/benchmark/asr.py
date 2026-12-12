@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import asdict
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
 from ..benchmarks import EvalSample
+from .accuracy import NORMALIZATION, load_scorer, normalize_text
 from .results import BenchmarkMetric
 from .runner import BenchmarkRunner
 from .timing import duration_seconds, timing_metrics
@@ -21,7 +21,7 @@ class ASRBenchmarkRunner(BenchmarkRunner):
 
     def __init__(self, track: str, dataset: str, split: str = "test"):
         super().__init__(track, dataset, split)
-        self.options.update(normalization="lower-strip-punctuation-v1", aggregation="sample-mean")
+        self.options.update(normalization=NORMALIZATION, aggregation="sample-mean")
         self.engine: TranscriptionEngine | None = None
 
     def _load_engine(self) -> TranscriptionEngine:
@@ -40,19 +40,10 @@ class ASRBenchmarkRunner(BenchmarkRunner):
         self.options["requested_asr"] = asdict(config)
         return TranscriptionEngine(config)
 
-    def _normalize_text(self, text: str) -> str:
-        """Normalize text for ASR evaluation (lowercase, remove punctuation)."""
-        if not text:
-            return ""
-        # Lowercase
-        text = text.lower()
-        # Remove punctuation (keep alphanumeric and spaces)
-        text = re.sub(r"[^\w\s]", "", text)
-        # Collapse whitespace
-        return " ".join(text.split())
+    _normalize_text = staticmethod(normalize_text)
 
     def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
-        import jiwer
+        score = load_scorer()
 
         if sample.reference_transcript is None:
             raise ValueError("ASR evaluation requires a reference transcript")
@@ -69,11 +60,12 @@ class ASRBenchmarkRunner(BenchmarkRunner):
         hypothesis = " ".join(seg.text for seg in transcript.segments)
         ref_norm = self._normalize_text(sample.reference_transcript)
         hyp_norm = self._normalize_text(hypothesis)
+        wer, cer = score(ref_norm, hyp_norm)
 
         return {
             "id": sample.id,
-            "wer": jiwer.wer(ref_norm, hyp_norm) * 100,
-            "cer": jiwer.cer(ref_norm, hyp_norm) * 100,
+            "wer": wer,
+            "cer": cer,
             "reference_length": len(ref_norm),
             "hypothesis_length": len(hyp_norm),
             "reference": ref_norm,
