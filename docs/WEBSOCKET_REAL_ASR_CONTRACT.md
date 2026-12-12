@@ -11,7 +11,7 @@ A stable session negotiates:
 - 16 kHz;
 - mono;
 - signed 16-bit little-endian PCM;
-- positive `max_gap_sec`;
+- `max_gap_sec` from 0.1 to 10 seconds, inclusive;
 - no optional live enrichment or diarization.
 
 Unsupported negotiation returns the non-retryable
@@ -19,7 +19,7 @@ Unsupported negotiation returns the non-retryable
 Runtime absence or failed startup remains `runtime_not_ready`.
 
 `AUDIO_CHUNK` contains a base64 string in `data` and an increasing integer
-`sequence`. Decoding failures, oversized decoded chunks, or stale sequence
+`sequence`. Oversized messages are terminal (1009). Decoding failures and stale sequence
 numbers produce a recoverable `invalid_audio_chunk` event before model work.
 A network message may end halfway through a 16-bit sample; that byte is retained
 and joined with the next message. Only an incomplete sample at `END_SESSION` is
@@ -112,9 +112,7 @@ flags are rejected rather than silently ignored. General decoding and
 resampling also remain outside the route; clients must provide the negotiated
 PCM format.
 
-The legacy `service_streaming` module remains available for its REST session
-management endpoints. Its `/stream` and `/stream/config` routes are excluded
-from the mounted router and replaced by `service_runtime_streaming`.
+The stable router combines `service_runtime_streaming` and `service_stream_sessions`. Both use the same application registry. The legacy `service_streaming` module remains importable for direct callers.
 
 ## Acceptance evidence
 
@@ -143,7 +141,4 @@ partitions with an explicit deterministic ASR backend. It checks all revision
 payloads, finalized intervals/reasons, sample accounting, and model-call/work
 counts, not only the final concatenated text.
 
-These deterministic checks do not replace installed-wheel, actual FastAPI route,
-or real tiny-model acceptance. The new framing path must earn those checks on
-the candidate artifact before #642 is closed. One-writer delivery/replay (#626)
-and cross-connection resume (#627) remain separate unfinished transactions.
+The installed-wheel job exercises the same route from outside the checkout. The real CPU [smoke test](../tests/test_smoke_streaming_resume.py) compares interrupted and uninterrupted transcription on the meeting fixture. See the [writer contract](WEBSOCKET_TRANSPORT_CONTRACT.md) and [resume protocol](STREAMING_API.md#resume-protocol).

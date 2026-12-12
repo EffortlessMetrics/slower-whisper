@@ -41,6 +41,8 @@ from .service_validation import (
     validate_file_size,
     validate_transcript_json,
 )
+from .streaming_registry import StreamingSessionRegistry
+from .streaming_transport import DEFAULT_STREAMING_TRANSPORT_LIMITS
 
 RuntimeFactory = Callable[[], ASRRuntime]
 
@@ -123,11 +125,19 @@ def create_app(*, runtime_factory: RuntimeFactory | None = None) -> FastAPI:
             startup_error.__cause__ = exc
             application.state.asr_startup_error = startup_error
 
+        registry = application.state.streaming_registry
+        limits = getattr(
+            application.state, "streaming_transport_limits", DEFAULT_STREAMING_TRANSPORT_LIMITS
+        )
+        registry.start(limits.cleanup_interval_sec)
         try:
             yield
         finally:
-            if runtime is not None:
-                await runtime.close()
+            try:
+                await registry.shutdown()
+            finally:
+                if runtime is not None:
+                    await runtime.close()
 
     application = FastAPI(
         title="Slower-Whisper API",
@@ -151,6 +161,7 @@ def create_app(*, runtime_factory: RuntimeFactory | None = None) -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(metrics_router)
+    application.state.streaming_registry = StreamingSessionRegistry()
     application.include_router(streaming_router)
     application.include_router(transcribe_router)
     application.include_router(sse_transcribe_router)

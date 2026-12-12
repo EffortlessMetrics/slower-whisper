@@ -949,7 +949,12 @@ class TestSessionInfo:
 
 
 class TestStreamSessionsEndpoints:
-    """Integration tests for /stream/sessions REST endpoints."""
+    """Keep the standalone legacy router compatible with the singleton registry.
+
+    The mounted service uses the application-scoped registry. Its authenticated
+    REST and reconnect contract is exercised in test_streaming_rest and
+    test_streaming_reconnect.
+    """
 
     @pytest.fixture(autouse=True)
     def reset_registry(self):
@@ -962,9 +967,13 @@ class TestStreamSessionsEndpoints:
 
     @pytest.fixture
     def client(self) -> TestClient:
-        """Create FastAPI test client."""
-        from transcription.service import app
+        """Mount the legacy router only in its dedicated test application."""
+        from fastapi import FastAPI
 
+        from transcription.service_streaming import router
+
+        app = FastAPI()
+        app.include_router(router)
         return TestClient(app)
 
     def test_list_sessions_empty(self, client: TestClient) -> None:

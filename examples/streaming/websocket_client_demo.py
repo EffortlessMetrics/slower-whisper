@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -212,52 +213,18 @@ def load_audio_chunks(
     audio_path: Path,
     chunk_duration_sec: float = 0.1,
     sample_rate: int = 16000,
-) -> list[bytes]:
-    """
-    Load audio file and split into chunks.
-
-    Args:
-        audio_path: Path to WAV file (must be 16kHz mono).
-        chunk_duration_sec: Duration per chunk in seconds.
-        sample_rate: Expected sample rate.
-
-    Returns:
-        List of audio byte chunks.
-
-    Raises:
-        ValueError: If audio format is incompatible.
-    """
+) -> Iterator[bytes]:
+    """Read a WAV incrementally, preserving the exact length of the last chunk."""
     import wave
 
+    block = int(sample_rate * chunk_duration_sec)
+    if block < 1:
+        raise ValueError("A chunk must contain at least one sample")
     with wave.open(str(audio_path), "rb") as wav:
-        if wav.getframerate() != sample_rate:
-            raise ValueError(
-                f"Audio must be {sample_rate}Hz, got {wav.getframerate()}Hz. "
-                f"Resample with: ffmpeg -i {audio_path} -ar {sample_rate} -ac 1 output.wav"
-            )
-        if wav.getnchannels() != 1:
-            raise ValueError(
-                f"Audio must be mono, got {wav.getnchannels()} channels. "
-                f"Convert with: ffmpeg -i {audio_path} -ac 1 output.wav"
-            )
-        if wav.getsampwidth() != 2:
-            raise ValueError(f"Audio must be 16-bit, got {wav.getsampwidth() * 8}-bit.")
-
-        frames = wav.readframes(wav.getnframes())
-
-    # Split into chunks
-    bytes_per_chunk = int(sample_rate * chunk_duration_sec * 2)  # 16-bit = 2 bytes
-    chunks = []
-
-    for i in range(0, len(frames), bytes_per_chunk):
-        chunk = frames[i : i + bytes_per_chunk]
-        if len(chunk) > 0:
-            # Pad last chunk if needed
-            if len(chunk) < bytes_per_chunk:
-                chunk = chunk + b"\x00" * (bytes_per_chunk - len(chunk))
-            chunks.append(chunk)
-
-    return chunks
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (sample_rate, 1, 2):
+            raise ValueError(f"Expected mono {sample_rate} Hz 16-bit PCM WAV")
+        while data := wav.readframes(block):
+            yield data
 
 
 # =============================================================================
@@ -267,7 +234,7 @@ def load_audio_chunks(
 
 async def run_callback_demo(
     client: StreamingClient,
-    audio_chunks: list[bytes],
+    audio_chunks: Iterator[bytes] | list[bytes],
     chunk_interval_sec: float = 0.1,
 ) -> None:
     """
@@ -279,34 +246,40 @@ async def run_callback_demo(
         chunk_interval_sec: Interval between chunks (simulates real-time).
     """
     print("\n--- Callback Demo ---")
-    print(f"Sending {len(audio_chunks)} chunks...")
+    print("Sending audio...")
 
     # Start session
     await client.start_session(max_gap_sec=1.0)
 
-    # Send audio chunks
-    for i, chunk in enumerate(audio_chunks):
-        await client.send_audio(chunk)
+    async def drain_public_events() -> None:
+        async for _ in client.events():
+            pass
 
-        # Simulate real-time pacing
-        if chunk_interval_sec > 0:
-            await asyncio.sleep(chunk_interval_sec)
+    async with asyncio.TaskGroup() as group:
+        group.create_task(drain_public_events())
+        # Send audio chunks
+        for i, chunk in enumerate(audio_chunks):
+            await client.send_audio(chunk)
 
-        # Show progress
-        if (i + 1) % 10 == 0:
-            print(f"  Sent {i + 1}/{len(audio_chunks)} chunks...", end="\r")
+            # Simulate real-time pacing
+            if chunk_interval_sec > 0:
+                await asyncio.sleep(chunk_interval_sec)
 
-    print(f"  Sent {len(audio_chunks)}/{len(audio_chunks)} chunks")
+            # Show progress
+            if (i + 1) % 10 == 0:
+                print(f"  Sent {i + 1} chunks...", end="\r")
 
-    # End session and get final events
-    final_events = await client.end_session()
+        print(f"  Sent {client.stats.chunks_sent} chunks")
+
+        # End session and get final events
+        final_events = await client.end_session()
 
     print(f"\nReceived {len(final_events)} final events")
 
 
 async def run_async_iter_demo(
     client: StreamingClient,
-    audio_chunks: list[bytes],
+    audio_chunks: Iterator[bytes] | list[bytes],
     chunk_interval_sec: float = 0.1,
 ) -> list[StreamEvent]:
     """
@@ -321,7 +294,7 @@ async def run_async_iter_demo(
         List of all received events.
     """
     print("\n--- Async Iteration Demo ---")
-    print(f"Sending {len(audio_chunks)} chunks...")
+    print("Sending audio...")
 
     # Start session
     await client.start_session(max_gap_sec=1.0)
@@ -335,28 +308,24 @@ async def run_async_iter_demo(
             if chunk_interval_sec > 0:
                 await asyncio.sleep(chunk_interval_sec)
             if (i + 1) % 10 == 0:
-                print(f"  Sent {i + 1}/{len(audio_chunks)} chunks...", end="\r")
-        print(f"  Sent {len(audio_chunks)}/{len(audio_chunks)} chunks")
+                print(f"  Sent {i + 1} chunks...", end="\r")
+        print(f"  Sent {client.stats.chunks_sent} chunks")
         await client.end_session()
 
-    # Start sending in background
-    send_task = asyncio.create_task(send_audio())
+    async with asyncio.TaskGroup() as group:
+        group.create_task(send_audio())
+        # Receive events via async iteration
+        print("\nReceiving events...")
+        async for event in client.events():
+            received_events.append(event)
 
-    # Receive events via async iteration
-    print("\nReceiving events...")
-    async for event in client.events():
-        received_events.append(event)
-
-        if event.type == EventType.PARTIAL.value:
-            print(".", end="", flush=True)
-        elif event.type == EventType.FINALIZED.value:
-            print("F", end="", flush=True)
-        elif event.type == EventType.SESSION_ENDED.value:
-            print("\n[SESSION_ENDED]")
-            break
-
-    # Wait for send task to complete
-    await send_task
+            if event.type == EventType.PARTIAL.value:
+                print(".", end="", flush=True)
+            elif event.type == EventType.FINALIZED.value:
+                print("F", end="", flush=True)
+            elif event.type == EventType.SESSION_ENDED.value:
+                print("\n[SESSION_ENDED]")
+                break
 
     print(f"\nReceived {len(received_events)} events total")
     return received_events
@@ -405,6 +374,7 @@ async def run_demo(
     )
 
     # Load or generate audio
+    audio_chunks: Iterator[bytes] | list[bytes]
     if audio_path:
         print(f"Loading audio from: {audio_path}")
         audio_chunks = load_audio_chunks(audio_path)
@@ -413,8 +383,6 @@ async def run_demo(
         print(f"Generating {duration_sec}s of silence for testing...")
         audio_chunks = generate_silence_chunks(duration_sec)
         chunk_interval = 0.05  # Faster for silence
-
-    print(f"Prepared {len(audio_chunks)} audio chunks")
 
     # Connect and run demo
     try:

@@ -8,6 +8,9 @@ This document describes the event envelope format used in the WebSocket streamin
 
 ## Overview
 
+The [stable WebSocket reference](STREAMING_API.md#event-envelope-specification) defines the mounted route. This catalog includes additional legacy and experimental Python event producers. The live route rejects speaker and enrichment flags. It emits six types listed by `GET /stream/config`.
+
+
 The event envelope provides a consistent wrapper for all streaming events, enabling:
 - **Event ordering** via monotonically increasing `event_id`
 - **Session correlation** via `stream_id`
@@ -34,7 +37,7 @@ The event envelope provides a consistent wrapper for all streaming events, enabl
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `event_id` | integer | Monotonically increasing ID per stream. Starts at 1. Gaps indicate dropped PARTIAL events. |
+| `event_id` | integer | Monotonically increasing ID per stream. Starts at 1. Coalescing and omitted connection controls can cause gaps. |
 | `stream_id` | string | Unique stream identifier: `str-{uuid4}`. Immutable for session duration. |
 | `type` | string | Server message type (see [Event Types](#event-types)). |
 | `ts_server` | integer | Server timestamp in Unix epoch milliseconds. |
@@ -85,7 +88,7 @@ The event envelope provides a consistent wrapper for all streaming events, enabl
 }
 ```
 
-Confirms session initialization. The `session_id` matches the envelope `stream_id`.
+On the mounted route this acknowledgement also carries a private rotated token, attachment epoch, audio cursor and replay counts. Client observers receive a copy without the token. The `session_id` matches the envelope `stream_id`.
 
 ### SESSION_ENDED
 
@@ -108,50 +111,11 @@ Confirms session initialization. The `session_id` matches the envelope `stream_i
 
 ### PARTIAL
 
-```json
-{
-  "segment": {
-    "start": 0.0,
-    "end": 1.5,
-    "text": "Hello, how are",
-    "speaker_id": "spk_0"
-  },
-  "confidence": 0.85
-}
-```
-
-Text may change with subsequent PARTIAL events. Same `segment_id` links updates.
+Use `payload.text` as a complete replacement for the segment. Its interval is `[start_sample, end_sample)` at `sample_rate`. The stable route returns an increasing `revision`, `final=false`, null `final_reason` and `segment.speaker_id=null`.
 
 ### FINALIZED
 
-```json
-{
-  "segment": {
-    "start": 0.0,
-    "end": 2.5,
-    "text": "Hello, how are you today?",
-    "speaker_id": "spk_0",
-    "audio_state": {
-      "prosody": {
-        "pitch": { "level": "neutral", "mean_hz": 150.0 },
-        "energy": { "level": "moderate", "mean_db": -20.0 },
-        "rate": { "level": "moderate", "syllables_per_sec": 4.5 }
-      },
-      "emotion": {
-        "valence": { "level": "positive", "score": 0.7 },
-        "arousal": { "level": "moderate", "score": 0.5 }
-      },
-      "categorical_emotion": {
-        "label": "happy",
-        "confidence": 0.75
-      },
-      "rendering": "[audio: neutral pitch, positive]"
-    }
-  }
-}
-```
-
-Text is immutable after FINALIZED. `audio_state` is null if enrichment is disabled.
+The immutable final carries `final=true` and one of `vad_boundary`, `max_utterance` or `end_of_stream`. See the [complete example](STREAMING_API.md#event-envelope-specification). `segment.speaker_id` and `segment.audio_state` remain null on the stable route.
 
 ### SPEAKER_TURN
 
@@ -300,28 +264,15 @@ Emitted when user speech is detected during TTS playback.
 
 ## Ordering Guarantees
 
-1. **event_id is monotonically increasing** within a stream
-2. **Gaps in event_id indicate dropped PARTIAL events** (backpressure)
-3. **FINALIZED events are never dropped** (delivery guarantee)
-4. **Same segment_id links PARTIAL → FINALIZED** for a segment
-5. **SESSION_STARTED is always event_id=1**
-6. **SESSION_ENDED is always the final event**
+Event IDs increase within the stream. Partials may be coalesced. Finalized revisions share the segment ID of any prior partials and remain immutable. On explicit end the final revisions precede `SESSION_ENDED`. On reconnect the server replays missed events before a fresh `SESSION_STARTED` with a higher epoch.
 
 ## Backpressure Handling
 
-When the server's event queue fills:
-1. PARTIAL events may be dropped (client sees event_id gaps)
-2. FINALIZED events are always delivered
-3. BUFFER_OVERFLOW error is emitted to notify client
-4. Client should adjust processing rate or buffer size
+The [writer](WEBSOCKET_TRANSPORT_CONTRACT.md) pauses reads and may coalesce partial revisions. Durable overflow fails explicitly. Private controls and pongs are excluded from replay.
 
 ## Resume Protocol
 
-Clients can resume from disconnection:
-1. Send `RESUME_SESSION` with `last_event_id`
-2. Server replays events from replay buffer (if available)
-3. If gap too large, `RESUME_GAP` error is sent
-4. Client must restart session on unrecoverable gap
+Use the [authenticated attachment protocol](STREAMING_API.md#resume-protocol) with the current attach token, session ID and last accepted event ID. A gap in durable history returns a terminal `RESUME_GAP`.
 
 ## Version Compatibility
 
