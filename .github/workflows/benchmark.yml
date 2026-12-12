@@ -75,7 +75,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: '3.12'
@@ -108,7 +108,7 @@ jobs:
       - name: Upload results, comparisons and candidate baselines
         id: upload
         if: ${{ !cancelled() && hashFiles('benchmark-results/SUMMARY.md') != '' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.gate_mode && 'benchmark-gate-results' || 'benchmark-results' }}
           path: benchmark-results/
@@ -119,8 +119,9 @@ jobs:
         id: download
         if: ${{ !cancelled() && steps.upload.outcome == 'success' && steps.upload.outputs.artifact-id != '' }}
         continue-on-error: true
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           artifact-ids: ${{ steps.upload.outputs.artifact-id }}
           merge-multiple: true
           path: downloaded-report
@@ -134,8 +135,9 @@ jobs:
       - name: Retry the same artifact ID in a clean directory
         id: retry
         if: ${{ !cancelled() && steps.download.outcome == 'failure' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           artifact-ids: ${{ steps.upload.outputs.artifact-id }}
           merge-multiple: true
           path: retried-report

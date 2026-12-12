@@ -47,11 +47,12 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           name: ${{ needs.candidate.outputs.artifact-name }}
           path: dist
       - name: Check external version occupancy and stage only verified distributions
@@ -91,11 +92,12 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           name: ${{ needs.candidate.outputs.artifact-name }}
           path: dist
       - name: Recheck exact version and bytes at the final publication boundary
@@ -138,22 +140,25 @@ jobs:
       matrix:
         variant: [cpu-base, cpu, api, api-full, gpu-base, gpu]
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Make space for the CUDA archive on the hosted runner
         if: startsWith(matrix.variant, 'gpu')
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           name: ${{ needs.candidate.outputs.artifact-name }}
           path: dist
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           name: image-${{ matrix.variant }}-${{ needs.candidate.outputs.artifact-name }}
           path: images
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           name: layers-${{ matrix.variant }}-${{ needs.candidate.outputs.artifact-name }}
           path: layers
       - name: Restore the exact tested image
@@ -167,7 +172,7 @@ jobs:
           zstd -dc layers/image.tar.zst | docker image load
           test "$(docker image inspect --format '{{.Id}}' "$id")" = "$id"
           echo "IMAGE_ID=$id" >> "$GITHUB_ENV"
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -196,12 +201,14 @@ jobs:
             "images/$VARIANT.json" > "published/$VARIANT.json"
           echo "repository=$repository" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.registry.outputs.repository }}
           subject-digest: ${{ steps.registry.outputs.digest }}
           push-to-registry: true
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+          # Registry provenance only. Storage records require artifact-metadata write access.
+          create-storage-record: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: registry-${{ matrix.variant }}-${{ needs.candidate.outputs.artifact-name }}
           path: published/*.json
@@ -216,15 +223,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           name: ${{ needs.candidate.outputs.artifact-name }}
           path: dist
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          digest-mismatch: error
           pattern: registry-*-${{ needs.candidate.outputs.artifact-name }}
           path: images
           merge-multiple: true
@@ -238,7 +247,7 @@ jobs:
             --assemble "ghcr.io/${GITHUB_REPOSITORY,,}"
           python scripts/github_release.py --commit "$GITHUB_SHA" --sha256 "$MANIFEST_SHA256" \
             --tag "$GITHUB_REF_NAME" > verified-release.json
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verified-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: verified-release.json

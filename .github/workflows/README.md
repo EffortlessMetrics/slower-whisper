@@ -91,11 +91,15 @@ A manual run defaults to a dry rehearsal. It derives a unique RC version from th
 
 A matching final tag `vX.Y.Z` starts the final path. The tag must agree with the committed project version. The workflow verifies the same files on TestPyPI and PyPI, pushes the accepted image archives and verifies GitHub Release assets. See the [release playbook](../../docs/releases/RELEASE.md) for approvals, checks and recovery.
 
+The upload and download steps exchange archives. Keep the default directory layout and fail downloads on a digest mismatch. Transport verification covers the GitHub archive. The manifest and image receipts separately verify the files inside it. Registry attestations use the pushed image digest. The workflow disables optional organization storage records so the job can keep its existing permissions.
+
 ### 🤖 `dependabot.yml` - Automated Dependency Updates
 
 Dependabot checks GitHub Actions and the uv project each Monday with a 14-day cooldown. The Python updater groups related audio, development and ML dependencies. It leaves the four generated pip snapshots to the [reviewed export step](../../docs/DEV_ENV_NIX.md#review-a-dependency-proposal). Major Torch, TorchAudio and Transformers changes still require separate review.
 
 Check the proposed lock, regenerate the pip exports and review the diff before merging. Both local and hosted CI check that the pip profiles agree with the lock.
+
+Update checkout and artifact actions across the workflows together. Use the full commit SHA and keep the release version in the adjacent comment. Run `actionlint` and `uv run --locked pytest tests/test_workflow_artifacts.py tests/test_release_transaction.py`. A manual dry rehearsal exercises artifact handoffs with the candidate wheel and sdist. It skips registry login and publishing.
 
 ## Running Tests Locally
 
