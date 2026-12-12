@@ -308,20 +308,9 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
         # 1. Run diarization
         with self._with_mode_override():
             turns = self.diarizer.run(sample.audio_path)
-        if self.diarizer._pipeline_is_stub:
-            self.runtime["backend"] = "stub"
-        else:
-            self.runtime.update(
-                backend="pyannote.audio",
-                model=os.environ.get(
-                    "SLOWER_WHISPER_PYANNOTE_MODEL", "pyannote/speaker-diarization-3.1"
-                ),
-            )
-            device = getattr(self.diarizer._pipeline, "device", None)
-            if device is not None:
-                self.runtime["device"] = str(device)
+        from .benchmark.recordings import diarization_runtime, speaker_annotation
 
-        from .benchmark.recordings import speaker_annotation
+        self.runtime = diarization_runtime(self.diarizer)
         from .benchmark.timing import duration_seconds
 
         ref = speaker_annotation(

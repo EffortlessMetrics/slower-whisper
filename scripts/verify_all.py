@@ -174,12 +174,12 @@ def eval_diarization_real() -> None:
     print("3.9️⃣  Diarization evaluation (real backend, optional)")
     print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 
-    has_hf_token = bool(os.getenv("HF_TOKEN"))
+    has_hf_token = bool(os.getenv("HF_TOKEN", "").strip())
     has_pyannote = _has_pyannote_audio()
     dataset = ROOT / "benchmarks/data/diarization"
     manifest = dataset / "manifest.jsonl"
-    output_md = ROOT / "benchmarks/DIARIZATION_REPORT_REAL.md"
-    output_json = ROOT / "benchmarks/DIARIZATION_REPORT_REAL.json"
+    output_md = ROOT / "benchmarks/results/diarization-real.md"
+    output_json = ROOT / "benchmarks/results/diarization-real.json"
 
     if not has_pyannote:
         print("⚠️  pyannote.audio not installed; skipping real diarization eval")
@@ -191,19 +191,21 @@ def eval_diarization_real() -> None:
         print(f"⚠️  Missing diarization fixtures at {dataset}; skipping")
         return
 
-    previous: dict[str, float] | None = None
-    if output_json.exists():
-        try:
-            import json
+    if os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto").lower() != "auto":
+        print("Skipping real diarization because the selected backend is disabled or simulated.")
+        return
 
-            prev_data = json.loads(output_json.read_text())
-            previous = prev_data.get("aggregate") or {}  # type: ignore[assignment]
-        except Exception as exc:  # noqa: BLE001
-            print(f"⚠️  Unable to read previous DIARIZATION_REPORT_REAL.json: {exc}")
+    from transcription.benchmark.diagnostics import read_diarization_report
+
+    previous = None
+    if output_json.is_file():
+        try:
+            previous = read_diarization_report(output_json, backend="pyannote.audio")
+        except (KeyError, OSError, TypeError, ValueError, AttributeError):
+            print("Skipping an incomplete or legacy diarization comparison.")
 
     env = os.environ.copy()
-    env.setdefault("SLOWER_WHISPER_PYANNOTE_MODE", "auto")
-
+    env["SLOWER_WHISPER_PYANNOTE_MODE"] = "auto"
     rc = run(
         [
             "uv",
@@ -234,28 +236,31 @@ def eval_diarization_real() -> None:
         return
 
     try:
-        import json
-
-        data = json.loads(output_json.read_text())
-        aggregate = data.get("aggregate") or {}
-    except Exception as exc:  # noqa: BLE001
-        print(f"⚠️  Unable to read DIARIZATION_REPORT_REAL.json: {exc}")
+        result = read_diarization_report(output_json, backend="pyannote.audio")
+    except (KeyError, OSError, TypeError, ValueError, AttributeError):
+        print("No complete real diarization measurement to report.")
         return
-
-    avg_der = aggregate.get("avg_der")
-    speaker_acc = aggregate.get("speaker_count_accuracy")
-    num_samples = aggregate.get("num_samples")
-    manifest_hash = data.get("manifest_hash")
+    scores = {item.name: item.value for item in result.metrics}
+    avg_der = scores["der"]
+    speaker_acc = scores["speaker_count_accuracy"]
+    receipt = result.receipt
+    assert receipt
     print(
         f"Real diarization eval: avg_der={avg_der}, "
-        f"speaker_count_accuracy={speaker_acc}, samples={num_samples}, "
-        f"manifest={manifest_hash}"
+        f"speaker_count_accuracy={speaker_acc}, samples={result.samples_evaluated}, "
+        f"manifest={receipt.manifest_digest}, run={receipt.run_id}"
     )
-
-    if previous:
+    if previous and previous.receipt:
+        if any(
+            getattr(receipt, key) != getattr(previous.receipt, key)
+            for key in ("config_hash", "dataset_digest", "manifest_digest", "split")
+        ):
+            print("Inputs or settings changed. Skipping the score comparison.")
+            return
         try:
-            prev_der = previous.get("avg_der")
-            prev_acc = previous.get("speaker_count_accuracy")
+            old = {item.name: item.value for item in previous.metrics}
+            prev_der = old["der"]
+            prev_acc = old["speaker_count_accuracy"]
             delta_der = (
                 float(avg_der) - float(prev_der)
                 if avg_der is not None and prev_der is not None
@@ -267,7 +272,7 @@ def eval_diarization_real() -> None:
                 else None
             )
             if delta_der is not None or delta_acc is not None:
-                print("Diff vs previous DIARIZATION_REPORT_REAL.json:")
+                print("Change from the previous matching diarization run")
                 if delta_der is not None:
                     print(f"  • avg_der: {prev_der} -> {avg_der} (Δ {delta_der:+.4f})")
                 if delta_acc is not None:
@@ -431,7 +436,7 @@ def feature_summary() -> None:
     trans_cfg = TranscriptionConfig.from_env()
     diar_requested = bool(trans_cfg.enable_diarization)
     has_pyannote = _has_pyannote_audio()
-    has_hf_token = bool(os.getenv("HF_TOKEN"))
+    has_hf_token = bool(os.getenv("HF_TOKEN", "").strip())
     if not diar_requested:
         diar_status = "disabled"
     elif has_pyannote and has_hf_token:

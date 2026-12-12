@@ -1,22 +1,15 @@
 from __future__ import annotations
 
-import json
-import math
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-DATASET_PATH = Path("benchmarks/data/diarization")
+from transcription.benchmark.diagnostics import read_diarization_report
+from transcription.benchmark.inputs import file_digest
+
+DATASET_PATH = Path(__file__).resolve().parent / "data/diarization"
 MANIFEST_PATH = DATASET_PATH / "manifest.jsonl"
-
-
-def _is_finite(value: object) -> bool:
-    try:
-        number = float(value)  # type: ignore[arg-type]
-    except Exception:
-        return False
-    return math.isfinite(number)
 
 
 def main() -> int:
@@ -31,7 +24,7 @@ def main() -> int:
         output_md = Path(tmp) / "diarization_stub_eval.md"
         cmd = [
             sys.executable,
-            "benchmarks/eval_diarization.py",
+            str(Path(__file__).with_name("eval_diarization.py")),
             "--dataset",
             str(DATASET_PATH),
             "--manifest",
@@ -59,43 +52,29 @@ def main() -> int:
             print("[check_diarization_stub] eval_diarization did not produce output JSON")
             return 1
 
-        data = json.loads(output_json.read_text())
-
-    aggregate = data.get("aggregate") or {}
-    config = data.get("config") or {}
-
-    avg_der = aggregate.get("avg_der")
-    speaker_acc = aggregate.get("speaker_count_accuracy")
-    num_samples = aggregate.get("num_samples")
-    pyannote_mode = config.get("pyannote_mode")
-
-    errors: list[str] = []
-
-    if not _is_finite(avg_der) or not (0.0 <= float(avg_der) <= 1.5):
-        errors.append(f"avg_der out of range: {avg_der}")
-
-    if not _is_finite(speaker_acc):
-        errors.append(f"speaker_count_accuracy not finite: {speaker_acc}")
-    elif float(speaker_acc) < 1.0:
-        errors.append(f"speaker_count_accuracy dropped: {speaker_acc}")
-
-    if not _is_finite(num_samples) or float(num_samples) < 1.0:
-        errors.append(f"num_samples invalid: {num_samples}")
-
-    if pyannote_mode != "stub":
-        errors.append(f"unexpected pyannote_mode: {pyannote_mode}")
-
-    if errors:
-        for err in errors:
-            print(f"[check_diarization_stub] {err}")
+        try:
+            result = read_diarization_report(output_json, backend="stub")
+        except (KeyError, OSError, ValueError, TypeError, AttributeError) as exc:
+            print(f"[check_diarization_stub] Invalid smoke report ({type(exc).__name__})")
+            return 1
+    receipt = result.receipt
+    assert receipt is not None
+    if receipt.manifest_digest != file_digest(MANIFEST_PATH):
+        print("[check_diarization_stub] The manifest does not match the selected fixtures")
         return 1
-
-    manifest_hash = data.get("manifest_hash")
-    mode_note = f", pyannote_mode={pyannote_mode}" if pyannote_mode else ""
+    scores = {m.name: m.value for m in result.metrics}
+    avg_der = scores["der"]
+    speaker_acc = scores["speaker_count_accuracy"]
+    if avg_der is None or not 0 <= avg_der <= 1.5:
+        print(f"[check_diarization_stub] avg_der out of range: {avg_der}")
+        return 1
+    if speaker_acc != 1.0:
+        print(f"[check_diarization_stub] speaker_count_accuracy invalid: {speaker_acc}")
+        return 1
     print(
         "[check_diarization_stub] OK "
-        f"(avg_der={float(avg_der):.4f}, speaker_count_accuracy={float(speaker_acc):.3f}, "
-        f"manifest={manifest_hash}{mode_note})"
+        f"(avg_der={avg_der:.4f}, speaker_count_accuracy={speaker_acc:.3f}, "
+        f"manifest={receipt.manifest_digest}, pyannote_mode={receipt.backend}, run={receipt.run_id})"
     )
     return 0
 

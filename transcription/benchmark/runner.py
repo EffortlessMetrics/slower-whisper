@@ -121,17 +121,6 @@ class BenchmarkRunner:
 
         metrics = self.aggregate_metrics(sample_results)
         config = self._configuration(limit)
-        receipt = build_benchmark_receipt(
-            self.track,
-            self.dataset,
-            self.split,
-            config,
-            metrics=metrics,
-            evaluated=len(sample_results),
-            failed=len(errors),
-            dataset_digest=dataset_digest,
-            manifest_digest=manifest_digest,
-        )
         return BenchmarkResult(
             track=self.track,
             dataset=self.dataset,
@@ -142,7 +131,8 @@ class BenchmarkRunner:
             config=config,
             errors=errors,
             system_info=self._get_system_info(),
-            receipt=receipt,
+            dataset_digest=dataset_digest,
+            manifest_digest=manifest_digest,
         )
 
     def _generate_receipt(self) -> BenchmarkReceipt:
