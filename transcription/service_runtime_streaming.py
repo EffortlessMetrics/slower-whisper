@@ -213,6 +213,7 @@ def _session_config(payload: dict[str, Any]) -> tuple[WebSocketSessionConfig, di
         "audio_format",
         "channels",
         "max_gap_sec",
+        "partial_results",
         "enable_diarization",
         "enable_prosody",
         "enable_emotion",
@@ -229,6 +230,7 @@ def _session_config(payload: dict[str, Any]) -> tuple[WebSocketSessionConfig, di
         elif name in config and type(value) is not int:
             mismatches[name] = "integer_required"
     for name in (
+        "partial_results",
         "enable_diarization",
         "enable_emotion",
         "enable_categorical_emotion",
@@ -714,16 +716,7 @@ async def get_stream_config(request: Request) -> JSONResponse:
     return JSONResponse(
         status_code=200,
         content={
-            "default_config": {
-                "max_gap_sec": 1.0,
-                "enable_diarization": False,
-                "enable_emotion": False,
-                "enable_prosody": False,
-                "enable_categorical_emotion": False,
-                "sample_rate": 16_000,
-                "channels": 1,
-                "audio_format": "pcm_s16le",
-            },
+            "default_config": WebSocketSessionConfig().stable_config(),
             "server_limits": {
                 "max_decoded_audio_message_bytes": (limits.max_decoded_audio_message_bytes),
                 "max_message_bytes": limits.max_message_bytes,

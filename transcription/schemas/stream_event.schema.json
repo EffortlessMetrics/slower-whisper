@@ -203,6 +203,7 @@
         "audio_format": {"const": "pcm_s16le"},
         "channels": {"const": 1},
         "max_gap_sec": {"type": "number", "minimum": 0.1, "maximum": 10, "default": 1.0},
+        "partial_results": {"type": "boolean", "default": true, "description": "Decode interim hypotheses. When false, decode only at final boundaries."},
         "enable_diarization": {"const": false},
         "enable_prosody": {"const": false},
         "enable_emotion": {"const": false},

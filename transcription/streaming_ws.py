@@ -266,6 +266,7 @@ class WebSocketSessionConfig:
         enable_correction_detection: Enable detection of speaker corrections (default: False)
         enable_commitment_tracking: Enable tracking of speaker commitments (default: False)
         correction_similarity_threshold: Similarity threshold for correction detection (default: 0.7)
+        partial_results: Decode interim hypotheses before each final segment (default: True).
     """
 
     max_gap_sec: float = 1.0
@@ -287,19 +288,39 @@ class WebSocketSessionConfig:
     enable_correction_detection: bool = False
     enable_commitment_tracking: bool = False
     correction_similarity_threshold: float = 0.7
+    partial_results: bool = True
+
+    def __post_init__(self) -> None:
+        if type(self.partial_results) is not bool:
+            raise ValueError("partial_results must be a boolean")
+
+    def stable_config(self) -> dict[str, Any]:
+        """Return the fields shared by the stable WebSocket and REST interfaces."""
+        return {
+            "max_gap_sec": self.max_gap_sec,
+            "partial_results": self.partial_results,
+            "sample_rate": self.sample_rate,
+            "channels": 1,
+            "audio_format": self.audio_format,
+            "enable_diarization": self.enable_diarization,
+            "enable_prosody": self.enable_prosody,
+            "enable_emotion": self.enable_emotion,
+            "enable_categorical_emotion": self.enable_categorical_emotion,
+        }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WebSocketSessionConfig:
         """Create config from dictionary (e.g., from client message).
 
         Raises:
-            ValueError: If sample_rate is not a positive integer.
+            ValueError: For invalid sample rates or non-boolean partial_results.
         """
         sample_rate = int(data.get("sample_rate", 16000))
         if sample_rate <= 0:
             raise ValueError(f"sample_rate must be positive, got {sample_rate}")
         return cls(
             max_gap_sec=float(data.get("max_gap_sec", 1.0)),
+            partial_results=data.get("partial_results", True),
             enable_prosody=bool(data.get("enable_prosody", False)),
             enable_emotion=bool(data.get("enable_emotion", False)),
             enable_categorical_emotion=bool(data.get("enable_categorical_emotion", False)),

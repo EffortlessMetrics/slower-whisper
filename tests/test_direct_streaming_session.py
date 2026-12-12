@@ -167,3 +167,22 @@ async def test_direct_model_requires_16khz_pcm(options):
     with pytest.raises(ValueError, match="16 kHz"):
         await session.start()
     assert session.state is SessionState.CREATED
+
+
+@pytest.mark.asyncio
+async def test_final_results_direct_session_skips_interim_inference():
+    model = PrefixModel()
+    session = WebSocketStreamingSession(
+        config=WebSocketSessionConfig.from_dict({"partial_results": False}),
+        asr_model=model,
+        asr_config=StreamingASRConfig(min_chunk_duration_sec=0.5, vad_silence_duration_sec=0.1),
+    )
+    await session.start()
+    assert await session.process_audio_chunk(pcm(16000), 1) == []
+    assert model.calls == []
+    events = await session.process_audio_chunk(pcm(1600, 0) + pcm(4000), 2)
+    events.extend(await session.end())
+    assert [e.type for e in events] == ["FINALIZED", "FINALIZED", "SESSION_ENDED"]
+    assert [e.payload["text"] for e in events[:-1]] == ["one two", "three"]
+    assert [n for n, _ in model.calls] == [16000, 4000]
+    assert session.stats.segments_partial == 0

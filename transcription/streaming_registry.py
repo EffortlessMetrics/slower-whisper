@@ -144,16 +144,7 @@ class ManagedStream:
         }
 
     def public_config(self) -> dict[str, Any]:
-        return {
-            "max_gap_sec": self.session.config.max_gap_sec,
-            "sample_rate": 16000,
-            "channels": 1,
-            "audio_format": "pcm_s16le",
-            "enable_diarization": False,
-            "enable_prosody": False,
-            "enable_emotion": False,
-            "enable_categorical_emotion": False,
-        }
+        return self.session.config.stable_config()
 
 
 class StreamingSessionRegistry:

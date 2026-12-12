@@ -176,6 +176,11 @@ def exercise(
                 "test_websocket_streaming.py",
                 "test_websocket_real_asr_source_policy.py",
             ]
+            if real:
+                tests.append("test_smoke_live_stream.py")
+                audio = Path("benchmarks/data/asr/audio/status_update_clean.wav")
+                (work / audio).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / audio, work / audio)
             options = ["-p", "pytest_asyncio.plugin"]
         elif profile in ("emotion", "full", "enrich"):
             tests = ["test_emotion_checkpoints.py"]
