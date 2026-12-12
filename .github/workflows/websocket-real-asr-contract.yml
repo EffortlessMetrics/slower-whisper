@@ -46,6 +46,10 @@ jobs:
             transcription/incremental_asr.py \
             transcription/service.py \
             transcription/service_runtime_streaming.py \
+            transcription/service_stream_sessions.py \
+            transcription/streaming_registry.py \
+            transcription/streaming_client.py \
+            transcription/_streaming_dispatch.py \
             transcription/streaming_transport.py \
             transcription/streaming_pcm.py \
             transcription/streaming_revision_controller.py \
@@ -53,6 +57,11 @@ jobs:
             tests/test_incremental_asr.py \
             tests/test_public_streaming_real_asr.py \
             tests/test_streaming_transport.py \
+            tests/test_streaming_reconnect.py \
+            tests/test_streaming_delivery_edges.py \
+            tests/test_websocket_demo.py \
+            tests/test_streaming_rest.py \
+            tests/test_streaming_client.py \
             tests/test_streaming_pcm.py \
             tests/test_streaming_packetization.py \
             tests/test_streaming_revision_controller.py \
@@ -65,6 +74,10 @@ jobs:
             transcription/incremental_asr.py \
             transcription/service.py \
             transcription/service_runtime_streaming.py \
+            transcription/service_stream_sessions.py \
+            transcription/streaming_registry.py \
+            transcription/streaming_client.py \
+            transcription/_streaming_dispatch.py \
             transcription/streaming_transport.py \
             transcription/streaming_pcm.py \
             transcription/streaming_revision_controller.py \
@@ -72,6 +85,11 @@ jobs:
             tests/test_incremental_asr.py \
             tests/test_public_streaming_real_asr.py \
             tests/test_streaming_transport.py \
+            tests/test_streaming_reconnect.py \
+            tests/test_streaming_delivery_edges.py \
+            tests/test_websocket_demo.py \
+            tests/test_streaming_rest.py \
+            tests/test_streaming_client.py \
             tests/test_streaming_pcm.py \
             tests/test_streaming_packetization.py \
             tests/test_streaming_revision_controller.py \
@@ -81,6 +99,10 @@ jobs:
             tests/test_websocket_streaming.py
           uv run mypy \
             transcription/service_runtime_streaming.py \
+            transcription/service_stream_sessions.py \
+            transcription/streaming_registry.py \
+            transcription/streaming_client.py \
+            transcription/_streaming_dispatch.py \
             transcription/streaming_transport.py \
             transcription/streaming_pcm.py \
             transcription/streaming_revision_controller.py \
@@ -93,6 +115,11 @@ jobs:
             tests/test_incremental_asr.py \
             tests/test_public_streaming_real_asr.py \
             tests/test_streaming_transport.py \
+            tests/test_streaming_reconnect.py \
+            tests/test_streaming_delivery_edges.py \
+            tests/test_websocket_demo.py \
+            tests/test_streaming_rest.py \
+            tests/test_streaming_client.py \
             tests/test_streaming_pcm.py \
             tests/test_streaming_packetization.py \
             tests/test_streaming_revision_controller.py \
@@ -189,12 +216,14 @@ jobs:
           set -euo pipefail
           TEST_ROOT="$RUNNER_TEMP/websocket-real-asr-tests-${{ matrix.python-version }}"
           mkdir -p "$TEST_ROOT"
-          cp tests/test_public_streaming_real_asr.py "$TEST_ROOT/"
+          cp tests/test_public_streaming_real_asr.py tests/test_streaming_reconnect.py tests/test_streaming_delivery_edges.py "$TEST_ROOT/"
+          cp tests/test_streaming_rest.py tests/test_streaming_client.py "$TEST_ROOT/"
           cp tests/test_streaming_transport.py tests/test_websocket_streaming.py "$TEST_ROOT/"
           cp tests/test_websocket_real_asr_source_policy.py "$TEST_ROOT/"
           cd "$TEST_ROOT"
           unset PYTHONPATH
           "$REAL_ASR_VENV/bin/python" -m pytest -q \
-            test_public_streaming_real_asr.py \
+            test_public_streaming_real_asr.py test_streaming_reconnect.py test_streaming_delivery_edges.py \
+            test_streaming_rest.py test_streaming_client.py \
             test_streaming_transport.py test_websocket_streaming.py \
             test_websocket_real_asr_source_policy.py

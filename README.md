@@ -96,7 +96,7 @@ uv run slower-whisper benchmark compare --track asr --dataset smoke --gate
 - **Local-first** — all processing on your hardware. No accounts, no rate limits, no per-minute billing.
 - **Beyond words** — speaker diarization, prosody, emotion, semantic annotation as opt-in layers.
 - **Stable contracts** — JSON schema v2 with `schema_version`, `receipt`, and `run_id`. Same input + config = same output.
-- **Streaming** — WebSocket/SSE with event envelopes, resume protocol, and backpressure.
+- **[Streaming](docs/STREAMING_API.md)** — Live mono PCM with bounded delivery and authenticated, process-local resume. Use file-based transcription for speaker attribution or SSE progress.
 - **Post-processing** — topic segmentation (TF-IDF), turn-taking policies, domain presets for call centers and meetings.
 - **Benchmarks** — ASR WER, diarization DER, emotion, streaming latency — with baseline gating in CI.
 - **`faster-whisper` compatible** — change one import line.

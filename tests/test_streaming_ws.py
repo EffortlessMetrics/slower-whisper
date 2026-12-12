@@ -827,73 +827,27 @@ class TestWebSocketEndpoint:
     """Integration tests for the /stream WebSocket endpoint."""
 
     @pytest.fixture
-    def client(self) -> TestClient:
-        """Create FastAPI test client."""
-        from transcription.service import app
+    def client(self):
+        from test_public_streaming_real_asr import DeterministicEngine, app_with_engine
 
-        return TestClient(app)
+        app, _ = app_with_engine(DeterministicEngine)
+        with TestClient(app) as test_client:
+            yield test_client
 
     def test_websocket_full_session(self, client: TestClient) -> None:
-        """Test complete WebSocket session lifecycle."""
+        """Pure silence must not create a transcript or stall END_SESSION."""
         with client.websocket_connect("/stream") as websocket:
-            # Send START_SESSION
-            websocket.send_json(
-                {
-                    "type": "START_SESSION",
-                    "config": {"max_gap_sec": 1.0},
-                }
-            )
-
-            # Receive SESSION_STARTED
-            msg = websocket.receive_json()
-            assert msg["type"] == "SESSION_STARTED"
-            assert "session_id" in msg["payload"]
-            assert msg["stream_id"].startswith("str-")
-
-            # Send audio chunk
-            audio_data = base64.b64encode(b"\x00" * 32000).decode()
-            websocket.send_json(
-                {
-                    "type": "AUDIO_CHUNK",
-                    "data": audio_data,
-                    "sequence": 1,
-                }
-            )
-
-            # May receive PARTIAL event(s)
-            # Receive events until we're ready for END_SESSION
-            received_events = []
-            while True:
-                try:
-                    # Use timeout to avoid hanging
-                    msg = websocket.receive_json()
-                    received_events.append(msg)
-                    if msg["type"] in ("PARTIAL", "ERROR"):
-                        break
-                except Exception:
-                    break
-
-            # Send END_SESSION
+            websocket.send_json({"type": "START_SESSION", "config": {"max_gap_sec": 1.0}})
+            started = websocket.receive_json()
+            assert started["type"] == "SESSION_STARTED"
+            assert started["payload"]["session_id"] == started["stream_id"]
+            audio_data = base64.b64encode(bytes(32000)).decode()
+            websocket.send_json({"type": "AUDIO_CHUNK", "data": audio_data, "sequence": 1})
             websocket.send_json({"type": "END_SESSION"})
-
-            # Receive FINALIZED and SESSION_ENDED
-            final_events = []
-            while True:
-                try:
-                    msg = websocket.receive_json()
-                    final_events.append(msg)
-                    if msg["type"] == "SESSION_ENDED":
-                        break
-                except Exception:
-                    break
-
-            # Verify we got SESSION_ENDED
-            assert any(e["type"] == "SESSION_ENDED" for e in final_events)
-
-            # Verify stats in SESSION_ENDED
-            ended_event = next(e for e in final_events if e["type"] == "SESSION_ENDED")
-            assert "stats" in ended_event["payload"]
-            assert ended_event["payload"]["stats"]["chunks_received"] >= 1
+            ended = websocket.receive_json()
+            assert ended["type"] == "SESSION_ENDED"
+            assert ended["event_id"] == started["event_id"] + 1
+            assert ended["payload"]["stats"]["chunks_received"] == 1
 
     def test_websocket_ping_pong(self, client: TestClient) -> None:
         """Test PING/PONG heartbeat."""
@@ -940,6 +894,9 @@ class TestWebSocketEndpoint:
             msg = websocket.receive_json()
             assert msg["type"] == "ERROR"
             assert msg["payload"]["code"] == "invalid_message_type"
+            assert msg["payload"]["recoverable"]
+            websocket.send_json({"type": "END_SESSION"})
+            assert websocket.receive_json()["type"] == "SESSION_ENDED"
 
 
 class TestStreamConfigEndpoint:

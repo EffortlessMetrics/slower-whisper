@@ -14,7 +14,7 @@
     "event_id": {
       "type": "integer",
       "minimum": 1,
-      "description": "Monotonically increasing event ID per stream. Never resets within a session. Starts at 1. Gaps indicate dropped events (PARTIAL under backpressure)."
+      "description": "Monotonically increasing event ID per stream. Never resets within a session. Starts at 1. Partial updates can coalesce. Control messages do not enter replay history."
     },
     "stream_id": {
       "type": "string",
@@ -218,6 +218,15 @@
       "type": "object",
       "required": ["session_id"],
       "properties": {
+        "attach_token": {"type": "string", "minLength": 1, "description": "Private credential for this attachment. Omitted from public client events."},
+        "attachment_epoch": {"type": "integer", "minimum": 1},
+        "last_audio_sequence": {"type": ["integer", "null"], "minimum": 0},
+        "disconnect_ttl_sec": {"type": "number", "exclusiveMinimum": 0},
+        "resumed": {"type": "boolean"},
+        "replayed_events": {"type": "integer", "minimum": 0},
+        "replayed_durable": {"type": "integer", "minimum": 0},
+        "replayed_transient": {"type": "integer", "minimum": 0},
+        "disconnected_seconds": {"type": "number", "minimum": 0},
         "session_id": {
           "type": "string",
           "description": "The stream_id for this session (same as envelope stream_id)."
@@ -308,7 +317,17 @@
     "PartialPayload": {
       "type": "object",
       "required": ["segment"],
+      "dependentRequired": {
+        "revision": ["text", "start_sample", "end_sample", "sample_rate", "final", "final_reason"]
+      },
       "properties": {
+        "revision": {"type": "integer", "minimum": 1},
+        "text": {"type": "string"},
+        "start_sample": {"type": "integer", "minimum": 0},
+        "end_sample": {"type": "integer", "minimum": 1},
+        "sample_rate": {"const": 16000},
+        "final": {"const": false},
+        "final_reason": {"type": "null"},
         "segment": {
           "$ref": "#/$defs/PartialSegment",
           "description": "The in-progress segment data."
@@ -352,7 +371,17 @@
     "FinalizedPayload": {
       "type": "object",
       "required": ["segment"],
+      "dependentRequired": {
+        "revision": ["text", "start_sample", "end_sample", "sample_rate", "final", "final_reason"]
+      },
       "properties": {
+        "revision": {"type": "integer", "minimum": 1},
+        "text": {"type": "string"},
+        "start_sample": {"type": "integer", "minimum": 0},
+        "end_sample": {"type": "integer", "minimum": 1},
+        "sample_rate": {"const": 16000},
+        "final": {"const": true},
+        "final_reason": {"enum": ["vad_boundary", "max_utterance", "end_of_stream"]},
         "segment": {
           "$ref": "#/$defs/FinalizedSegment",
           "description": "The finalized segment data."
@@ -703,6 +732,7 @@
       "type": "object",
       "required": ["code", "message", "recoverable"],
       "properties": {
+        "context": {"type": "object"},
         "code": {
           "type": "string",
           "enum": [
@@ -716,7 +746,26 @@
             "INVALID_MESSAGE",
             "RATE_LIMITED",
             "DIARIZATION_FAILURE",
-            "SESSION_MISMATCH"
+            "SESSION_MISMATCH",
+            "asr_backend_unavailable",
+            "asr_model_load_failed",
+            "asr_inference_failed",
+            "asr_output_invalid",
+            "runtime_not_ready",
+            "runtime_profile_mismatch",
+            "streaming_audio_unsupported",
+            "streaming_transport_failed",
+            "streaming_transport_capacity_exceeded",
+            "streaming_transport_delivery_failed",
+            "streaming_audio_message_too_large",
+            "streaming_session_limit_exceeded",
+            "streaming_pcm_incomplete",
+            "session_unavailable",
+            "invalid_message",
+            "invalid_message_type",
+            "session_already_started",
+            "no_session",
+            "invalid_audio_chunk"
           ],
           "description": "Error code identifier."
         },
@@ -741,6 +790,7 @@
       "type": "object",
       "required": ["timestamp", "server_timestamp"],
       "properties": {
+        "last_audio_sequence": {"type": ["integer", "null"], "minimum": 0},
         "timestamp": {
           "type": "integer",
           "description": "Client timestamp from the original PING message (echo)."

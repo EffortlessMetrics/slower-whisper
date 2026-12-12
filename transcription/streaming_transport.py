@@ -6,7 +6,7 @@ import asyncio
 import base64
 import binascii
 import json
-import math
+import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -24,6 +24,9 @@ from .incremental_asr import IncrementalASRConfig
 from .streaming_ws import EventEnvelope, ServerMessageType, WebSocketStreamingSession
 
 SendCallable = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+MAX_GAP_SEC = 10
 
 
 class EventDurability(str, Enum):
@@ -51,6 +54,9 @@ class StreamingTransportLimits:
     max_decoded_audio_message_bytes: int = IncrementalASRConfig().max_chunk_bytes
     max_session_duration_sec: float = 60.0 * 60.0
     max_active_sessions: int = 32
+    max_disconnected_sessions: int = 32
+    disconnect_ttl_sec: float = 120.0
+    cleanup_interval_sec: float = 5.0
     send_timeout_sec: float = 30.0
     drain_timeout_sec: float = 30.0
 
@@ -62,9 +68,7 @@ class StreamingTransportLimits:
     def asr_config(self) -> IncrementalASRConfig:
         """A stricter wire limit must not change the VAD silence buffer."""
         aligned = self.max_decoded_audio_message_bytes + self.max_decoded_audio_message_bytes % 2
-        return IncrementalASRConfig(
-            max_chunk_bytes=max(IncrementalASRConfig().max_chunk_bytes, aligned)
-        )
+        return IncrementalASRConfig(max_chunk_bytes=max(MAX_GAP_SEC * 16_000 * 2, aligned))
 
     def __post_init__(self) -> None:
         positive = {
@@ -81,6 +85,9 @@ class StreamingTransportLimits:
             "max_decoded_audio_message_bytes": self.max_decoded_audio_message_bytes,
             "max_session_duration_sec": self.max_session_duration_sec,
             "max_active_sessions": self.max_active_sessions,
+            "max_disconnected_sessions": self.max_disconnected_sessions,
+            "disconnect_ttl_sec": self.disconnect_ttl_sec,
+            "cleanup_interval_sec": self.cleanup_interval_sec,
             "send_timeout_sec": self.send_timeout_sec,
             "drain_timeout_sec": self.drain_timeout_sec,
         }
@@ -89,8 +96,7 @@ class StreamingTransportLimits:
             for name, value in positive.items()
             if type(value) not in (int, float)
             or (not name.endswith("_sec") and type(value) is not int)
-            or not math.isfinite(value)
-            or value <= 0
+            or not 0 < value <= sys.maxsize
         ]
         if invalid:
             raise ValueError(f"Streaming transport limits must be positive: {invalid}")
@@ -149,6 +155,7 @@ class DeliveredReplayLedger:
         self._durable_bytes = 0
         self._transient_bytes = 0
         self._durable_evicted_through = 0
+        self.delivered_through = 0
         self.durable_evictions = 0
         self.transient_evictions = 0
 
@@ -165,6 +172,7 @@ class DeliveredReplayLedger:
         self._durable_bytes = 0
         self._transient_bytes = 0
         self._durable_evicted_through = 0
+        self.delivered_through = 0
 
     def record(
         self,
@@ -296,6 +304,7 @@ class OutboundEventController:
         self._writer_task: asyncio.Task[None] | None = None
         self._closing = False
         self._aborted = False
+        self.end_requested = asyncio.Event()
         self._in_flight = False
         self._failure: BaseException | None = None
 
@@ -432,6 +441,10 @@ class OutboundEventController:
                 self.metrics.pressure_seconds += time.monotonic() - wait_start
             self._raise_if_unusable()
 
+    def request_end(self) -> None:
+        """Wake the sole reader for an administrative close or process shutdown."""
+        self.end_requested.set()
+
     async def receive(self, read: Callable[[], Awaitable[str]]) -> Any:
         """Pause reads under pressure and wake a blocked reader on writer loss."""
         await self.start()
@@ -439,8 +452,13 @@ class OutboundEventController:
         writer = self._writer_task
         assert writer is not None
         incoming = asyncio.ensure_future(read())
+        stop = asyncio.create_task(self.end_requested.wait())
         try:
-            done, _ = await asyncio.wait((incoming, writer), return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(
+                (incoming, writer, stop), return_when=asyncio.FIRST_COMPLETED
+            )
+            if stop in done:
+                return None
             if writer in done:
                 self._raise_if_unusable()
                 raise StreamingTransportDeliveryError("WebSocket writer has stopped")
@@ -448,7 +466,8 @@ class OutboundEventController:
         finally:
             if not incoming.done():
                 incoming.cancel()
-            await asyncio.gather(incoming, return_exceptions=True)
+            stop.cancel()
+            await asyncio.gather(incoming, stop, return_exceptions=True)
         limit = self.limits.max_message_bytes
         if len(text) > limit or len(text.encode("utf-8")) > limit:
             raise StreamingInboundLimitError("WebSocket message exceeds the server limit")
@@ -578,6 +597,10 @@ class OutboundEventController:
                     self._in_flight = False
                     self._condition.notify_all()
                 return
+            if item.event.stream_id == self.replay.stream_id:
+                self.replay.delivered_through = max(
+                    self.replay.delivered_through, item.event.event_id
+                )
             if item.replay_eligible:
                 self.replay.record(item.event, item.size, item.durability)
             async with self._condition:
@@ -703,7 +726,7 @@ def session_deadline(
 ) -> float:
     """Return remaining allowed duration or raise a typed limit error."""
 
-    remaining = limits.max_session_duration_sec - (time.monotonic() - started_at)
+    remaining = started_at + limits.max_session_duration_sec - time.monotonic()
     if remaining <= 0:
         raise StreamingSessionLimitError(
             "Streaming session duration limit reached",

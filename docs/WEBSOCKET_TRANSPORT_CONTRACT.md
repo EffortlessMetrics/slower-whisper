@@ -41,7 +41,7 @@ The writer paces replay to fit the live queue even when the history is larger.
 
 Durable and transient histories are bounded separately. Transient partial churn therefore cannot evict finality or error history. If durable history is evicted and a cursor predates it, resume fails with `RESUME_GAP` rather than pretending continuity.
 
-The legacy creation-time replay buffer is disabled on the stable route. Cross-connection attachment remains owned by the registry/reconnect contract; this transport slice makes the replay substrate truthful first.
+The stable route disables the legacy creation-time replay buffer. The application registry owns the delivered history across connections. Credential-bearing acknowledgements and pongs advance the cursor but are excluded from replay. Durable ASR revisions awaiting their first successful write are staged within the same event and byte limits and are never reported as replayed deliveries.
 
 ## Inbound bounds
 
@@ -79,4 +79,4 @@ The WebSocket Real ASR Contract workflow exercises these cases in the source tre
 - explicit writer failure;
 - installed-wheel public route behavior from an unrelated working directory.
 
-This contract establishes bounded same-connection transport. Registry-owned reconnect, attachment epochs/tokens, and the one-reader reference client are accepted separately.
+[Reconnect tests](../tests/test_streaming_reconnect.py) cover the process-local registry, missing first deliveries, token rotation, expiry and one-reader client. [Delivery tests](../tests/test_streaming_delivery_edges.py) also cover lost acknowledgements, cancelled controls and failed terminal writes. See the [wire protocol](STREAMING_API.md#resume-protocol) for attachment order and retry limits.

@@ -17,15 +17,21 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture
+def client():
+    from test_public_streaming_real_asr import DeterministicEngine, app_with_engine
+
+    app, _ = app_with_engine(DeterministicEngine)
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def authorize(client: TestClient, record: dict) -> None:
+    client.headers["Authorization"] = "Bearer " + record["attach_token"]
+
+
 class TestStreamConfigEndpoint:
     """Tests for GET /stream/config endpoint."""
-
-    @pytest.fixture
-    def client(self) -> TestClient:
-        """Create FastAPI test client."""
-        from transcription.service import app
-
-        return TestClient(app)
 
     def test_get_default_config(self, client: TestClient) -> None:
         """Test retrieving default streaming configuration."""
@@ -66,22 +72,6 @@ class TestStreamConfigEndpoint:
 class TestStreamSessionsEndpoints:
     """Tests for REST session management endpoints."""
 
-    @pytest.fixture
-    def client(self) -> TestClient:
-        """Create FastAPI test client."""
-        from transcription.service import app
-
-        return TestClient(app)
-
-    @pytest.fixture(autouse=True)
-    def reset_registry(self) -> None:
-        """Reset session registry before each test."""
-        from transcription.session_registry import SessionRegistry
-
-        SessionRegistry.reset()
-        yield
-        SessionRegistry.reset()
-
     def test_create_session_default_config(self, client: TestClient) -> None:
         """Test creating a session with default configuration."""
         response = client.post("/stream/sessions")
@@ -98,7 +88,10 @@ class TestStreamSessionsEndpoints:
         assert data["session_id"].startswith("str-")
 
         # Verify websocket URL contains session_id
-        assert data["session_id"] in data["websocket_url"]
+        assert data["websocket_url"] == f"/stream?session_id={data['session_id']}"
+        assert data["attach_token"] and data["attach_token"] not in data["websocket_url"]
+        assert data["disconnect_ttl_sec"] > 0 and data["expires_at"] > 0
+        assert response.headers["cache-control"] == "no-store"
 
         # Verify config has default values
         config = data["config"]
@@ -110,27 +103,29 @@ class TestStreamSessionsEndpoints:
 
     def test_create_session_custom_config(self, client: TestClient) -> None:
         """Test creating a session with custom configuration."""
-        response = client.post(
-            "/stream/sessions",
-            params={
-                "max_gap_sec": 0.5,
-                "enable_prosody": True,
-                "enable_emotion": True,
-                "enable_diarization": True,
-                "sample_rate": 8000,
-            },
-        )
-
+        response = client.post("/stream/sessions", params={"max_gap_sec": 0.5, "channels": 1})
         assert response.status_code == 201
-        data = response.json()
+        assert response.json()["config"]["max_gap_sec"] == 0.5
 
-        # Verify custom config values
-        config = data["config"]
-        assert config["max_gap_sec"] == 0.5
-        assert config["enable_prosody"] is True
-        assert config["enable_emotion"] is True
-        assert config["enable_diarization"] is True
-        assert config["sample_rate"] == 8000
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"enable_prosody": True},
+            {"enable_diarization": True},
+            {"enable_emotion": True},
+            {"enable_categorical_emotion": True},
+            {"sample_rate": 8000},
+            {"channels": 2},
+            {"audio_format": "opus"},
+            {"unsupported": True},
+            {"max_queue_events": 5000},
+            {"max_gap_sec": "nan"},
+            {"max_gap_sec": "inf"},
+        ],
+    )
+    def test_unavailable_capabilities_are_rejected(self, client: TestClient, params):
+        assert client.post("/stream/sessions", params=params).status_code == 422
+        assert client.app.state.streaming_registry.detached_count == 0
 
     def test_create_session_validates_max_gap_sec(self, client: TestClient) -> None:
         """Test that max_gap_sec is validated (must be 0.1-10.0)."""
@@ -143,7 +138,7 @@ class TestStreamSessionsEndpoints:
         assert response.status_code == 422
 
     def test_create_session_validates_sample_rate(self, client: TestClient) -> None:
-        """Test that sample_rate is validated (must be 8000-48000)."""
+        """Test that sample_rate is validated (must be 16000)."""
         # Too small
         response = client.post("/stream/sessions", params={"sample_rate": 1000})
         assert response.status_code == 422
@@ -167,17 +162,23 @@ class TestStreamSessionsEndpoints:
 
     def test_list_sessions_with_sessions(self, client: TestClient) -> None:
         """Test listing sessions after creating some."""
-        # Create two sessions
-        client.post("/stream/sessions")
-        client.post("/stream/sessions", params={"enable_prosody": True})
-
+        mine = client.post("/stream/sessions").json()
+        other = client.post("/stream/sessions").json()
+        assert client.get("/stream/sessions").json()["count"] == 0
+        authorize(client, mine)
         response = client.get("/stream/sessions")
-
         assert response.status_code == 200
         data = response.json()
-
-        assert data["count"] == 2
-        assert len(data["sessions"]) == 2
+        assert data["count"] == len(data["sessions"]) == 1
+        assert data["sessions"][0]["session_id"] == mine["session_id"]
+        assert mine["attach_token"] not in response.text
+        assert other["session_id"] not in response.text
+        assert data["registry_stats"]["total_sessions"] == 1
+        path = f"/stream/sessions/{other['session_id']}"
+        assert client.get(path).status_code == 404
+        assert client.delete(path).status_code == 404
+        authorize(client, other)
+        assert client.get(path).status_code == 200
 
         # Verify session info structure
         for session in data["sessions"]:
@@ -194,8 +195,9 @@ class TestStreamSessionsEndpoints:
         # Create a session
         create_response = client.post(
             "/stream/sessions",
-            params={"max_gap_sec": 2.0, "enable_prosody": True},
+            params={"max_gap_sec": 2.0, "enable_prosody": False},
         )
+        authorize(client, create_response.json())
         session_id = create_response.json()["session_id"]
 
         # Get status
@@ -215,7 +217,7 @@ class TestStreamSessionsEndpoints:
 
         # Verify config matches what was requested
         assert data["config"]["max_gap_sec"] == 2.0
-        assert data["config"]["enable_prosody"] is True
+        assert data["config"]["enable_prosody"] is False
 
         # Verify stats structure
         stats = data["stats"]
@@ -234,6 +236,7 @@ class TestStreamSessionsEndpoints:
         """Test closing (deleting) a session."""
         # Create a session
         create_response = client.post("/stream/sessions")
+        authorize(client, create_response.json())
         session_id = create_response.json()["session_id"]
 
         # Verify it exists
@@ -266,11 +269,12 @@ class TestStreamSessionsEndpoints:
             "/stream/sessions",
             params={
                 "max_gap_sec": 1.5,
-                "enable_prosody": True,
+                "enable_prosody": False,
                 "enable_emotion": False,
             },
         )
         assert create_response.status_code == 201
+        authorize(client, create_response.json())
         session_id = create_response.json()["session_id"]
 
         # 2. List sessions - should include our session
@@ -297,7 +301,7 @@ class TestStreamSessionsEndpoints:
     def test_registry_stats_in_list(self, client: TestClient) -> None:
         """Test that registry stats are included in session list response."""
         # Create a session
-        client.post("/stream/sessions")
+        authorize(client, client.post("/stream/sessions").json())
 
         response = client.get("/stream/sessions")
         data = response.json()
@@ -307,10 +311,10 @@ class TestStreamSessionsEndpoints:
         assert "total_sessions" in stats
         assert "by_status" in stats
         assert "connected_count" in stats
-        assert "idle_timeout_sec" in stats
+        assert "max_session_duration_sec" in stats
         assert "disconnected_ttl_sec" in stats
         assert "cleanup_interval_sec" in stats
-        assert "cleanup_task_running" in stats
+        assert stats["cleanup_task_running"] is True
 
         # Verify stats values
         assert stats["total_sessions"] == 1
@@ -319,13 +323,6 @@ class TestStreamSessionsEndpoints:
 
 class TestStreamSessionsOpenAPISchemas:
     """Tests to verify OpenAPI documentation is properly generated."""
-
-    @pytest.fixture
-    def client(self) -> TestClient:
-        """Create FastAPI test client."""
-        from transcription.service import app
-
-        return TestClient(app)
 
     def test_openapi_schema_includes_streaming_endpoints(self, client: TestClient) -> None:
         """Test that OpenAPI schema includes all streaming endpoints."""
@@ -394,22 +391,6 @@ class TestStreamSessionsOpenAPISchemas:
 class TestConcurrentSessions:
     """Tests for multiple concurrent sessions."""
 
-    @pytest.fixture
-    def client(self) -> TestClient:
-        """Create FastAPI test client."""
-        from transcription.service import app
-
-        return TestClient(app)
-
-    @pytest.fixture(autouse=True)
-    def reset_registry(self) -> None:
-        """Reset session registry before each test."""
-        from transcription.session_registry import SessionRegistry
-
-        SessionRegistry.reset()
-        yield
-        SessionRegistry.reset()
-
     def test_create_multiple_sessions(self, client: TestClient) -> None:
         """Test creating multiple concurrent sessions."""
         session_ids = []
@@ -426,9 +407,8 @@ class TestConcurrentSessions:
         # All session IDs should be unique
         assert len(set(session_ids)) == 5
 
-        # List should show all 5 sessions
-        list_response = client.get("/stream/sessions")
-        assert list_response.json()["count"] == 5
+        assert client.app.state.streaming_registry.detached_count == 5
+        assert client.get("/stream/sessions").json()["count"] == 0
 
     def test_close_multiple_sessions(self, client: TestClient) -> None:
         """Test closing multiple sessions in sequence."""
@@ -436,15 +416,33 @@ class TestConcurrentSessions:
         session_ids = []
         for _ in range(3):
             response = client.post("/stream/sessions")
-            session_ids.append(response.json()["session_id"])
+            session_ids.append(response.json())
 
         # Close them one by one
-        for i, session_id in enumerate(session_ids):
-            # Close
+        for i, record in enumerate(session_ids):
+            authorize(client, record)
+            session_id = record["session_id"]
             close_response = client.delete(f"/stream/sessions/{session_id}")
             assert close_response.status_code == 200
 
             # Verify remaining count
             list_response = client.get("/stream/sessions")
             expected_count = len(session_ids) - i - 1
-            assert list_response.json()["count"] == expected_count
+            assert list_response.json()["count"] == 0
+            assert client.app.state.streaming_registry.detached_count == expected_count
+
+
+def test_reservations_are_scoped_to_the_application(client: TestClient):
+    from transcription.service import create_app
+    from transcription.session_registry import get_registry
+
+    data = client.post("/stream/sessions").json()
+    path = f"/stream/sessions/{data['session_id']}"
+    assert get_registry().get_info(data["session_id"]) is None
+    second = TestClient(create_app())
+    authorize(second, data)
+    assert second.get(path).status_code == 404
+    assert second.delete(path).status_code == 404
+    assert second.get("/stream/sessions").json()["count"] == 0
+    authorize(client, data)
+    assert client.get(path).status_code == 200
