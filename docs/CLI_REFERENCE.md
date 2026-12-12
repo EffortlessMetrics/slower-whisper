@@ -156,6 +156,15 @@ slower-whisper enrich --help
 | `--device {auto,cpu,cuda}` | `cpu` | Device for emotion model inference |
 | `--pause-threshold FLOAT` | `None` | Min pause (seconds) to split turns for same speaker |
 
+When every segment reports an audio extraction error and no requested feature
+succeeds, the command counts that file as failed, leaves its JSON unchanged
+and continues with other files. It exits with status 1 for a failed batch
+member. Correct the input or model installation and rerun. The default
+resume behavior also retries older transcripts containing only failed audio
+states. A successful measurement on any segment keeps the partial result
+usable. Inspect `audio_state.extraction_status` for individual failures.
+Use `--no-skip-existing` to refresh partial results.
+
 **Examples**
 
 ```bash

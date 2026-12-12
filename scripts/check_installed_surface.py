@@ -260,7 +260,13 @@ def exercise(
         elif profile in ("emotion", "full", "enrich"):
             tests = ["test_emotion_checkpoints.py"]
         if profile in ("enrich-basic", "enrich-prosody", "full", "enrich"):
-            tests.extend(("test_prosody_frames.py", "test_session_observation.py"))
+            tests.extend(
+                (
+                    "test_prosody_frames.py",
+                    "test_session_observation.py",
+                    "test_enrichment_writes.py",
+                )
+            )
         if profile in ("enrich-prosody", "full", "enrich"):
             tests.extend(("test_enrichment_parallel.py", "test_enrichment_cache.py"))
             tests.append("test_textgrid_roundtrip.py")

@@ -65,6 +65,14 @@ slower-whisper cache --show
 slower-whisper cache --clear enrichment
 ```
 
+`--skip-existing` retries a transcript whose audio states all record failure
+without a single successful feature. File-backed operations retain the
+original JSON on total measurement failure. The directory API returns the
+successful transcripts and raises `EnrichmentError` when all files fail.
+Direct `enrich_transcript` calls still expose the segment-level diagnostics
+in memory for callers to inspect. Partial successes and older records with
+no explicit extraction status remain eligible for reuse.
+
 `--skip-existing` is a separate decision. Its default preserves complete transcript features. When only annotations are missing, the command adds those without an audio pass. In Python use `EnrichmentConfig(use_cache=True, skip_existing=False)` to revisit existing measurements. A dry run never populates the cache.
 
 The cache at `$SLOWER_WHISPER_CACHE_ROOT/enrichment/measurements.sqlite3` (normally `~/.cache/slower-whisper/enrichment/`) contains a digest key, a checksum and the derived prosody and emotion values. It omits recordings, segment text, file paths and rendered annotations. Treat the measurements as sensitive. At most 10,000 recent insertions are retained, each with a payload of up to 32 KiB. Clearing this database leaves the original transcripts and model downloads in place.

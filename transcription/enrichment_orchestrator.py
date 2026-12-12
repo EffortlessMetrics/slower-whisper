@@ -13,7 +13,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
-from ._batch_plan import TurnsHaveMetadataFn, audio_requested, enrichment_action
+from ._batch_plan import (
+    TurnsHaveMetadataFn,
+    audio_requested,
+    check_audio_result,
+    enrichment_action,
+)
 from .config import EnrichmentConfig, Paths
 from .exceptions import EnrichmentError
 from .models import AUDIO_STATE_VERSION, SCHEMA_VERSION, Transcript
@@ -303,6 +308,8 @@ def _enrich_directory_impl(
             enriched = _apply_enrichment(
                 transcript, wav_path, config, action, run_speaker_analytics, run_semantic_annotator
             )
+            if action == "enrich":
+                check_audio_result(enriched)
             write_json(enriched, json_path)
             enriched_transcripts.append(enriched)
 

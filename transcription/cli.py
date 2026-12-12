@@ -861,7 +861,7 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
     # Configure progress logging based on --progress flag
     _setup_progress_logging(args.progress)
 
-    from ._batch_plan import enrichment_action
+    from ._batch_plan import check_audio_result, enrichment_action
     from .writers import load_transcript_from_json, write_json
 
     root = Path(args.root)
@@ -908,6 +908,8 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
                 prepare_emotion_device()
 
             enriched = api_module.enrich_transcript(transcript, wav_path, enrich_cfg)
+            if action == "enrich":
+                check_audio_result(enriched)
             write_json(enriched, json_path)
             enriched_count += 1
             if example is None:
