@@ -89,6 +89,8 @@ class DiagnosticInputs:
         components: dict[str, dict[str, str]] | None = None,
     ) -> BenchmarkResult:
         config: dict[str, Any] = {"evaluator": evaluator, "settings": settings, "runtime": runtime}
+        if track == "semantic" and settings.get("mode") is not None:
+            config["mode"] = settings["mode"]
         if components:
             config["components"] = components
         return BenchmarkResult(

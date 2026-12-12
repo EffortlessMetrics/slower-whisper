@@ -42,7 +42,7 @@ slower-whisper benchmark run --track emotion --dataset iemocap --limit 100
 
 Diarization scoring requires `pyannote.metrics`. The default speech and tone smoke checks use synthetic inputs and simulated turns. Real model runs need the diarization extra and authorized model access. Set `SLOWER_WHISPER_PYANNOTE_MODE=auto` explicitly to use the real pipeline on the smoke selection.
 
-For semantic evaluation, `--mode tags` stays local. Only use `--mode summary` or `--mode both` if sending transcript excerpts and summaries to Anthropic is authorized for these recordings. These modes need the provider library, account access and credentials. Missing inputs or unavailable providers cannot yield a measured summary score. See the [semantic benchmark guide](SEMANTIC_BENCHMARK.md) for gold labels.
+For semantic evaluation, `--mode tags` stays local. Only use `--mode summary` or `--mode both` if sending transcript excerpts and summaries to Anthropic is authorized for these recordings. These modes need the provider library, account access and credentials. The CLI sends up to 8,000 characters of the reference transcript and uses the selected model to judge the candidate against the reference summary. Set `SLOWER_WHISPER_BENCHMARK_SUMMARY_MODEL` to choose a model available to your account. Missing inputs or unavailable providers cannot yield a measured summary score. Use the [focused evaluator](../benchmarks/EVALUATION.md#summary-evaluation-eval_summariespy) for the distinct task of summarizing actual ASR output. See the [semantic benchmark guide](SEMANTIC_BENCHMARK.md) for gold labels.
 
 ## Interpret performance results
 
