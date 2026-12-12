@@ -2,7 +2,7 @@
 
 This document explains how the Nix-based CI works and how to run checks locally.
 
-The goal: **one command to run the same CI locally as in GitHub Actions**.
+Use `nix run .#ci -- full` to reproduce the Nix CI job. The [other workflows](#test-tiers) also check installed packages, Python versions and deployment paths.
 
 ---
 
@@ -12,10 +12,7 @@ The goal: **one command to run the same CI locally as in GitHub Actions**.
 # Enter Nix dev shell
 nix develop
 
-# Install Python dependencies (first time)
-uv sync --extra full --extra diarization --extra dev
-
-# Run full CI suite
+# The CI app syncs its locked Python dependencies before running the tests.
 nix run .#ci
 
 # Run fast checks only (lint, format, typecheck, fast tests)
@@ -62,42 +59,27 @@ nix run .#ci -- full  # or just: nix run .#ci
 
 ## Architecture
 
-CI is defined in two places:
+The [flake](../flake.nix) defines the development shell, pure checks and
+the `ci`, `verify` and `dogfood` apps. The [Nix workflow](../.github/workflows/ci-nix.yml)
+runs two jobs on pull requests and pushes to `main`.
 
-- **`flake.nix`**:
-  - `devShells`: Reproducible dev environment (Python, uv, ffmpeg, etc.)
-  - `checks`: Pure lint + format checks (offline)
-  - `apps.ci`: CI orchestrator script
-  - `apps.dogfood` / `apps.verify`: Convenience wrappers
+- `nix-pure` runs `nix flake check --print-build-logs`.
+- `nix-ci` runs `nix run .#ci -- full`. It syncs the locked development
+  environment, checks that the lock still matches and runs all four fast
+  checks before the integration tests. A failed check fails the job.
 
-- **`.github/workflows/ci-nix.yml`**:
-  - `nix-pure`: Runs `nix flake check` (fast, hermetic)
-  - `nix-ci-fast`: Runs `nix run .#ci -- fast` (~5-10 minutes)
-  - `nix-ci-full`: Runs `nix run .#ci -- full` (~30-60 minutes)
+## CI modes
 
-The CI script:
-1. Checks if `.venv` exists (runs `uv sync` if not)
-2. Runs each check in sequence
-3. Tracks failures and emits a summary
-4. Returns exit code 0 (all passed) or 1 (any failed)
-
----
-
-## CI Modes
-
-| Mode   | What it runs                                         | Duration | When to use                     |
-| ------ | ---------------------------------------------------- | -------- | ------------------------------- |
-| `fast` | Lint, format, typecheck, fast tests                  | ~5 min   | During development, pre-commit  |
-| `full` | Fast mode + integration, BDD, verify, dogfood        | ~30 min  | Before PR, before release       |
-| `api`  | FastAPI unit/integration + API BDD (no Docker/K8s)   | ~10 min  | Nightly/manual coverage of API  |
+Use `fast` locally for shorter feedback. For a hosted run, open
+**Actions → CI (Nix) → Run workflow** and select `fast`. The default is
+`full`. The separate API verifier uses `--api` in the verification workflow.
 
 ### Verify workflow split
 
-- PRs run `.github/workflows/verify.yml` in quick mode via `nix develop --command uv run slower-whisper-verify --quick`.
-- Nightly schedule/manual dispatch runs the same workflow in full mode (`uv run slower-whisper-verify`), which includes Docker + K8s checks and benefits from `HF_TOKEN` when running real pyannote.
-- A separate `verify-api` job (schedule/manual) installs `--extra api` and runs `uv run slower-whisper-verify --api` to exercise FastAPI/LLM surfaces without slowing PRs.
+- Pull requests and pushes to `main` run [quick verification](../.github/workflows/verify.yml) via `nix run .#verify -- --quick`.
+- The nightly and manual runs use `nix develop` with the full and diarization extras for `scripts/verify_all.py` and run the API verifier in a separate job.
 - Both quick/full verify invoke `benchmarks/check_diarization_stub.py` to run a fresh stub-mode diarization eval on committed smoke fixtures (no HF_TOKEN required).
-- Both paths share the Nix dev shell, so local runs match CI output.
+- The flake provides the same uv version to the apps and development shell.
 
 ### API Mode
 
@@ -119,10 +101,10 @@ nix run .#ci -- fast
 Runs:
 1. **Lint** (ruff check)
 2. **Format** (ruff format --check)
-3. **Type-check** (mypy, warnings allowed)
+3. **Type-check** (mypy)
 4. **Fast tests** (pytest -m "not slow and not heavy")
 
-Skips: integration tests, BDD, verify, dogfood.
+Fast mode ends here. Some tests also appear in the dedicated suites below.
 
 ### Full Mode
 
@@ -130,12 +112,13 @@ Skips: integration tests, BDD, verify, dogfood.
 nix run .#ci  # or: nix run .#ci -- full
 ```
 
-Runs everything in fast mode, plus:
-5. **Integration tests** (pytest *integration*.py)
-6. **BDD library** (pytest tests/steps/)
-7. **BDD API** (pytest features/)
-8. **Verify** (slower-whisper-verify --quick, requires HF_TOKEN)
-9. **Dogfood smoke** (synthetic audio, no LLM)
+Full mode then runs the following checks.
+
+1. Integration tests in `tests/test_*integration*.py`
+2. Library scenarios in `tests/steps/` excluding slow and GPU-only cases
+3. API smoke scenarios when `features/` exists
+4. `scripts/verify_all.py --quick` when `HF_TOKEN` is available
+5. Synthetic audio through `slower-whisper-dogfood --sample synthetic --skip-llm`
 
 ---
 
@@ -303,10 +286,16 @@ Without `HF_TOKEN`, the verify check is skipped (other checks still run).
 
 ### CI (GitHub Actions)
 
-The workflow uses the `HF_TOKEN` secret from GitHub repository settings. It also caches:
-- `~/.cache/huggingface` (model downloads)
-- `.venv` (Python packages)
-- `.cache/uv` (uv cache)
+The Nix job reads the repository's `HF_TOKEN` when available. Its synthetic
+audio check still runs without a token. Only the extra quick verification
+inside the full CI app depends on the token. The independent quick verifier
+runs on every pull request and push to `main`.
+
+The Nix store cache is shared across runs. The flake sets
+`UV_CACHE_DIR="$PWD/.cache/uv"` and uses `.venv` in the checkout. Both are
+local to the runner. The scheduled and manual full verifier retains its
+Hugging Face cache. The [benchmark workflow](#benchmark-ci-integration)
+manages a separate pinned model snapshot.
 
 ---
 
@@ -400,7 +389,7 @@ uv sync --extra dev
 
 ### "HF_TOKEN not set" (verify skipped)
 
-This is expected if you don't have a HuggingFace token. The verify check is optional in fast mode. To enable it:
+Full mode skips the extra verification step when no token is available. To include it, set the token and rerun full mode.
 
 1. Get a token from https://huggingface.co/settings/tokens
 2. Accept pyannote model terms
@@ -421,7 +410,7 @@ Some tests may fail due to missing dependencies or environment issues. Check:
 
 ### Nix flake check fails but uv ruff passes
 
-The pure checks use ruff from nixpkgs (0.7.x), which may have different defaults than uv's ruff. For consistency, use `nix run .#ci -- fast` which uses the same ruff as CI.
+The pure checks use the Ruff version selected by the flake. Compare `nix flake check --print-build-logs` with `nix run .#ci -- fast`, which uses the version in `uv.lock`.
 
 ---
 
@@ -439,10 +428,10 @@ uv run pytest -m "not slow"
 ```
 
 **Q: Why is CI split into fast/full modes?**
-**A:** Fast mode (~5 min) catches most issues during development. Full mode (~30 min) runs expensive checks (model downloads, integration tests) that are only needed before PR/release.
+**A:** Fast mode stops after the first four checks. Full mode continues with the integration and behavior tests, conditional verification and a synthetic recording.
 
 **Q: Does nix run .#ci download models every time?**
-**A:** No. Models are cached in `~/.cache/huggingface`. Only the first run downloads them (~3-5GB).
+**A:** Local runs can reuse a compatible model in the configured cache. A fresh runner or a different model revision may need to download it.
 
 **Q: Can I skip specific checks?**
 **A:** Not currently. The CI script runs all checks in the selected mode. You can run checks manually via `uv run` if needed.
@@ -460,6 +449,6 @@ uv run pytest -m "not slow"
 | `nix run .#dogfood`           | Run dogfood workflow                  | Testing with real audio  |
 | `./scripts/ci-benchmarks.sh`  | Run benchmark regression checks       | Before PR, perf changes  |
 
-**Bottom line**: `nix run .#ci -- fast` is your main local CI button. It mirrors what GitHub Actions runs, ensuring "if it passes locally, it'll pass in CI."
+Use `nix run .#ci -- fast` for local feedback and `nix run .#ci -- full` to match the default hosted Nix job.
 
 For performance-related changes, also run `./scripts/ci-benchmarks.sh` to verify no regressions.

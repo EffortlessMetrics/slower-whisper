@@ -32,7 +32,7 @@ The following commands assume a regular terminal outside `nix develop`.
 | `nix run .#verify -- --quick` | Run the repository verification script directly. The equivalent Python invocation is `uv run --locked --extra dev python scripts/verify_all.py --quick`. |
 | `nix run .#dogfood -- --sample synthetic --skip-llm` | Run the synthetic recording through the dogfood workflow without sending it to an LLM. |
 
-The [Nix workflow](../.github/workflows/ci-nix.yml) runs the flake checks and both CI modes. Python tests, model downloads and installed distribution acceptance use separate jobs. A pure flake check alone cannot establish that model inference works.
+The [Nix workflow](../.github/workflows/ci-nix.yml) runs the flake checks and the full suite on pull requests and pushes to `main`. The full suite starts with every fast check. For a shorter run, use `nix run .#ci -- fast` locally or choose `fast` under **Run workflow**. Python tests, model downloads and installed distribution acceptance use separate jobs. A pure flake check alone cannot establish that model inference works.
 
 ## Update the Python lock
 
