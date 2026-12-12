@@ -36,7 +36,7 @@ The [Nix workflow](../.github/workflows/ci-nix.yml) runs the flake checks and bo
 
 ## Update the Python lock
 
-The project sets `exclude-newer = "14 days"` in [pyproject.toml](../pyproject.toml). Each new resolution excludes files uploaded during the preceding 14 days. Ordinary installation uses the committed graph. [Dependabot](../.github/dependabot.yml) also delays routine pip and GitHub Actions version updates by 14 days.
+The project sets `exclude-newer = "14 days"` in [pyproject.toml](../pyproject.toml). Each new resolution excludes files uploaded during the preceding 14 days. Ordinary installation uses the committed graph. [Dependabot](../.github/dependabot.yml) also delays routine uv and GitHub Actions version updates by 14 days. Its Python updater reads the project and lock together. The four pip snapshots are generated outputs.
 
 For a targeted update, replace `PACKAGE` with one dependency. Use a deliberate, reviewed update for each package that needs to move.
 
@@ -49,7 +49,23 @@ git diff --text -- uv.lock
 
 For a metadata change without a version update, use `nix run .#uv -- lock`. Without Nix, use `uvx --from uv==0.9.17 uv lock` with the same arguments. Review the resulting versions, platform markers, hashes and generated requirements. Some newer uv releases write a placeholder date for relative spans. Use the pinned lock writer to retain the actual UTC cutoff as well as `P14D` and the upload times. Never replace the rolling project setting with a fixed calendar date.
 
-Check an existing graph without rewriting the generated files.
+### Review a dependency proposal
+
+Inspect changes to `pyproject.toml` and `uv.lock` together. On the proposed branch, regenerate the pip files and review the difference before merging. The usual command is `./scripts/regenerate-requirements.sh`. If the writer used the year-one placeholder, run the following instead.
+
+```bash
+./scripts/regenerate-requirements.sh --refresh-lock
+git diff --text -- uv.lock requirements-base.txt requirements-enrich.txt requirements.txt requirements-dev.txt
+./scripts/ci-local.sh fast
+```
+
+This explicit refresh may need network access. It uses uv 0.9.17, fetching an isolated copy if necessary. It compares frozen pins, markers and hashes for all extras and groups combined and each of the four export profiles. A changed install graph stops the refresh before it writes to the working files. Resolve the individual packages with the pinned writer and review changed selections separately. Regenerate the snapshots after the lock passes the age check.
+
+Older proposals that edit only `requirements*.txt` may select incompatible packages. Start from the current project lock and resolve their requested versions using `--upgrade-package 'PACKAGE==VERSION'`. Check versions across all extras before committing a replacement.
+
+### Check an existing graph
+
+Run these checks without rewriting the generated files.
 
 ```bash
 ./scripts/regenerate-requirements.sh --check

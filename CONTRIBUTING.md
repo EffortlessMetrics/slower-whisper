@@ -1248,7 +1248,7 @@ nix run .#uv -- lock --upgrade-package PACKAGE
 ./scripts/regenerate-requirements.sh --check
 ```
 
-Replace `PACKAGE` with the normalized distribution name. Inside the Nix shell use `nix-clean` in place of `nix`. The last command checks the project, locked upload times and pip exports without writing files. Commit the generated changes with the dependency update.
+Replace `PACKAGE` with the normalized distribution name. Inside the Nix shell use `nix-clean` in place of `nix`. The last command checks the project, locked upload times and pip exports without writing files. Commit the generated changes with the dependency update. For an updater PR, follow [the proposal review steps](docs/DEV_ENV_NIX.md#review-a-dependency-proposal) to refresh a provisional lock without silently changing package selections.
 
 **Clean up environment:**
 

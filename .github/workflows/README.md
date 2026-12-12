@@ -93,23 +93,9 @@ A matching final tag `vX.Y.Z` starts the final path. The tag must agree with the
 
 ### 🤖 `dependabot.yml` - Automated Dependency Updates
 
-Dependabot automatically creates PRs for dependency updates.
+Dependabot checks GitHub Actions and the uv project each Monday with a 14-day cooldown. The Python updater groups related audio, development and ML dependencies. It leaves the four generated pip snapshots to the [reviewed export step](../../docs/DEV_ENV_NIX.md#review-a-dependency-proposal). Major Torch, TorchAudio and Transformers changes still require separate review.
 
-**Update Schedule:**
-- **Weekly** (Monday) for all ecosystems
-- GitHub Actions updates
-- Python package updates (grouped by category)
-
-**Dependency Groups:**
-- `dev-dependencies`: pytest, ruff, mypy, coverage
-- `audio-dependencies`: librosa, soundfile, numpy, parselmouth
-- `ml-dependencies`: torch, torchaudio, transformers
-
-**Configuration:**
-```yaml
-# Ignores major version updates for ML packages
-# to prevent breaking changes
-```
+Check the proposed lock, regenerate the pip exports and review the diff before merging. Both local and hosted CI check that the pip profiles agree with the lock.
 
 ## Running Tests Locally
 
