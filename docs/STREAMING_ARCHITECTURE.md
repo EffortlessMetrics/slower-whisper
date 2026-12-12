@@ -34,13 +34,15 @@ The [public streaming API](STREAMING_API.md) accepts raw mono PCM and returns tr
 
 ## Overview
 
-The streaming architecture enables real-time transcription and enrichment of audio conversations. It is designed around three core principles:
+The [mounted WebSocket path](#websocket-protocol-v200) owns an audio stream and a revision controller. The architecture diagram below describes a separate extension path for applications with a source of already transcribed text chunks. Those components follow three design goals.
 
 1. **Event-Driven**: All state changes emit typed events that downstream consumers can process
 2. **Layered Processing**: Each layer (ASR, enrichment, semantic) operates independently
 3. **Graceful Degradation**: Failures in enrichment do not block transcription
 
 ### Architecture Diagram
+
+Direct Python components after speech recognition are shown below. The API does not mount the enrichment and semantic sessions.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -275,7 +277,10 @@ StreamEvent(
         speaker_id="spk_1"
     ),
     semantic=SemanticUpdatePayload(
-        turn=Turn(id="turn_0", speaker_id="spk_1", ...),
+        turn=Turn(
+            id="turn_0", speaker_id="spk_1", segment_ids=[0], start=0.0, end=12.5,
+            text="Can you send me the proposal by Friday?",
+        ),
         keywords=["proposal", "deadline"],
         risk_tags=[],
         actions=[{"text": "send proposal", "pattern": "imperative"}],
@@ -292,13 +297,9 @@ StreamEvent(
 - semantic field contains SemanticUpdatePayload
 - Context window reflects recent conversation history
 
-#### Future Event Types (v2.0.0)
+#### WebSocket event names
 
-| Event Type | Description |
-|------------|-------------|
-| `SPEAKER_TURN` | Explicit speaker change notification |
-| `ERROR` | Processing error with recovery information |
-| `HEARTBEAT` | Connection keep-alive (WebSocket only) |
+The mounted service uses `PARTIAL` and `FINALIZED`, plus `SESSION_STARTED`, `PONG`, `ERROR` and `SESSION_ENDED`. The [schema catalog](EVENT_ENVELOPE_SPEC.md) also describes experimental events from direct Python components.
 
 ---
 
@@ -349,6 +350,7 @@ final_events = session.end_of_stream()
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `max_gap_sec` | float | 1.0 | Gap threshold to start new segment |
+| `emit_ids` | bool | False | Emit stream, segment and event IDs for this local session |
 
 #### StreamChunk (Input)
 
@@ -357,7 +359,7 @@ final_events = session.end_of_stream()
 | `start` | float | Yes | Start time in seconds |
 | `end` | float | Yes | End time in seconds |
 | `text` | str | Yes | Transcribed text |
-| `speaker_id` | str \| None | No | Speaker identifier |
+| `speaker_id` | str \| None | Yes | Use `None` for unknown speakers |
 
 #### StreamSegment (State/Output)
 
@@ -380,7 +382,7 @@ restarts its event and segment counters; it does not restore a persisted session
 
 ### StreamingEnrichmentSession
 
-Extends base session with real-time audio feature extraction.
+Extends a direct Python session with feature extraction against a local recording.
 
 ```python
 from pathlib import Path
@@ -1094,53 +1096,9 @@ The [streaming API reference](STREAMING_API.md) describes every request, error, 
 
 ## Performance Characteristics
 
-### Latency Targets
+The [performance guide](PERFORMANCE.md) explains how to collect latency, throughput and memory measurements. The [transport limits](WEBSOCKET_TRANSPORT_CONTRACT.md) bound delivery queues, replay history and decoded audio. Queue depth and attachment limits are configuration values. Select a concurrency target only after measuring representative traffic on the target hardware.
 
-| Operation | Target (P50) | Target (P95) | Current (v1.8) |
-|-----------|--------------|--------------|----------------|
-| Chunk ingestion | < 1ms | < 5ms | ~0.5ms |
-| Prosody extraction | < 10ms | < 30ms | ~15ms |
-| Emotion extraction | < 100ms | < 200ms | ~150ms |
-| Full enrichment | < 120ms | < 250ms | ~170ms |
-| Semantic annotation | < 20ms | < 50ms | ~25ms |
-| End-to-end (with enrichment) | < 150ms | < 300ms | ~200ms |
-
-### Memory Usage
-
-| Component | Per-Session | Notes |
-|-----------|-------------|-------|
-| StreamingSession | ~10 KB | Base state machine |
-| StreamingEnrichmentSession | ~50 MB | Audio extractor + models |
-| LiveSemanticSession | ~5 KB + context | Context window scales with turns |
-| Emotion model (loaded) | ~2 GB | Shared across sessions |
-
-### Throughput
-
-| Metric | Target | Current (v1.8) |
-|--------|--------|----------------|
-| Concurrent sessions (GPU) | > 10 | ~8 |
-| Concurrent sessions (CPU) | > 3 | ~3 |
-| Chunks per second per session | > 10 | ~20 |
-| Audio real-time factor | < 0.3x | ~0.25x |
-
-### Scaling Recommendations
-
-**Horizontal Scaling:**
-- One session per audio stream
-- Use message queue (Redis Streams, Kafka) for distribution
-- Stateless design enables load balancing
-
-**Vertical Scaling:**
-- GPU-accelerated ASR and emotion (CUDA)
-- CPU-only prosody extraction
-- Separate GPU instances for high-throughput LLM
-
-**Memory Management:**
-- Use `context_window_turns` to bound context memory
-- Call `session.reset()` between streams for same audio file
-- Lazy model loading reduces cold start memory
-
----
+Keep a single worker per registry. With multiple workers, a session can only resume on the process that owns its state. A worker restart discards that state. Record model and device selection, speech duration, packet sizes, callback time, slow-consumer behavior and reconnect outcomes with any measurements.
 
 ## Examples
 
@@ -1192,7 +1150,7 @@ Output:
 ### Example 2: Streaming with Audio Enrichment
 
 ```python
-"""Streaming with real-time prosody and emotion extraction."""
+"""Process text chunks with prosody and emotion from a local recording."""
 
 from pathlib import Path
 from transcription.streaming_enrich import (
@@ -1579,14 +1537,9 @@ print(metrics.report())
 
 ### Key Metrics to Track
 
-| Metric | Description | Alert Threshold |
-|--------|-------------|-----------------|
-| `stream.chunk_rate` | Chunks ingested per second | < 5/s (stalled) |
-| `stream.latency_p95` | End-to-end latency (P95) | > 500ms |
-| `stream.error_rate` | Errors per chunk | > 1% |
-| `stream.context_size` | Context window turns | > 50 (memory) |
-| `enrichment.duration_ms` | Enrichment time per segment | > 300ms |
-| `semantic.turn_rate` | Turns finalized per minute | N/A (informational) |
+Record the number of processed audio chunks, distinct finalized segments, revisions per segment, disconnected time, reconnect attempts, replay gaps, and queue high-water marks in bytes and events. Check final transcript text as well as counts. Queue coalescing intentionally removes some intermediate revisions.
+
+The following Prometheus example is instrumentation for a consumer. The service's `/metrics` endpoint and the reference client's counters are separate sources. Establish alert thresholds on the actual deployment.
 
 ### Prometheus Metrics Example
 
@@ -1680,15 +1633,15 @@ The [transport controller](WEBSOCKET_TRANSPORT_CONTRACT.md) bounds pending messa
 
 ### Resume contract
 
-The [resume protocol](STREAMING_API.md#resume-protocol) carries the current token, session ID and accepted cursor. An arriving writer sends eligible replay, then any outstanding first deliveries, then a credential-bearing acknowledgement. The reference client has one reader and independent control futures. Cancellation of a ping leaves the reader and public stream intact. Client PCM awaiting confirmation is bounded and replayed only above the server's audio cursor.
+The [resume protocol](STREAMING_API.md#resume-protocol) carries the current token, session ID and accepted cursor. A returning writer sends eligible replay, then any outstanding first deliveries, then a credential-bearing acknowledgement. The reference client has one reader and independent control futures. Cancellation of a ping leaves the reader and public stream intact. Client PCM awaiting confirmation is bounded and replayed only above the server's audio cursor.
 
 ### Security posture
 
-The server stores a digest of the current opaque token. Each successful attachment rotates it. No token appears in the WebSocket URL, replay or public client callbacks. REST status and close require the current bearer. Requests need transport encryption, access control and rate limiting at the deployment boundary. Anonymous callers can otherwise create reservations.
+The server stores a digest of the current opaque token. When a session can accept more audio, the attachment acknowledgement rotates the token. A detached retry with the previous credential is possible until the first subsequent input. Final delivery after a failed terminal write has no new acknowledgement. No token appears in the WebSocket URL, replay or public client callbacks. REST status and close require the current bearer. Requests need transport encryption, access control and rate limiting at the deployment boundary. Anonymous callers can otherwise create reservations.
 
 ### JSON schema reference
 
-The service includes `schema_version` in the envelope. [Wire integration tests](../tests/test_streaming_reconnect.py) validate actual messages against the schema installed with the wheel.
+Validate `#StableWebSocketEvent` and `#StableWebSocketConfig` for the mounted subset. The service includes `schema_version` in the envelope. [Wire integration tests](../tests/test_streaming_reconnect.py) validate actual messages against the schema installed with the wheel.
 
 ## Incremental Diarization (v2.0.0)
 
@@ -1896,12 +1849,7 @@ The diarization hook follows the codebase invariant "Callbacks never crash pipel
 
 ### Performance Characteristics
 
-| Hook Type | Latency (P50) | Memory | Notes |
-|-----------|---------------|--------|-------|
-| PyAnnote (GPU) | ~2s per 30s audio | ~2 GB | Full re-diarization |
-| PyAnnote (CPU) | ~8s per 30s audio | ~1 GB | Slower but functional |
-| EnergyVAD | <10ms | <1 MB | No speaker identification |
-| Mock | <1ms | <1 KB | Testing only |
+Measure the chosen hook on the target audio. A mock hook verifies control flow only. Test speaker assignment against reference annotations separately from the ASR text metrics.
 
 ### Sliding Window Mode
 

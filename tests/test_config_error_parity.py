@@ -143,7 +143,8 @@ def test_valid_sse_config_reaches_stream_and_cleans_up(
     paths: list[Path] = []
     configs: list[TranscriptionConfig] = []
 
-    async def events(path, config, include_words):
+    async def events(path, config, include_words, *, source_name):
+        assert source_name == "synthetic.wav"
         paths.append(path)
         configs.append(config)
         assert path.exists()

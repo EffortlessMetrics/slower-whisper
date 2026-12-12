@@ -11,7 +11,7 @@ Process podcast episodes to create:
 
 Usage:
     python podcast_processing.py --audio episode_042.mp3 --title "Episode 42: AI Future"
-    python podcast_processing.py --config configs/podcast_config.json --audio episode.mp3
+    python podcast_processing.py --config configs/podcast_template.json --audio episode.mp3
     python podcast_processing.py --highlights-only --audio episode.mp3
 """
 
@@ -28,8 +28,13 @@ from typing import Any
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from examples.workflows._transcript import (
+    PREREQUISITES,
+    feature_groups,
+    read_workflow_transcript,
+    transcript_extent,
+)
 from transcription.models import Segment, Transcript
-from transcription.writers import load_transcript_from_json
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -95,13 +100,10 @@ class PodcastAnalyzer:
         current_highlight = None
 
         for i, segment in enumerate(self.transcript.segments):
-            if not segment.audio_state:
-                continue
-
             # Calculate engagement score
             engagement_score = self._calculate_engagement_score(segment)
 
-            if engagement_score >= engagement_threshold:
+            if engagement_score > 0 and engagement_score >= engagement_threshold:
                 if current_highlight is None:
                     # Start new highlight
                     current_highlight = {
@@ -141,34 +143,34 @@ class PodcastAnalyzer:
 
     def _calculate_engagement_score(self, segment: Segment) -> float:
         """Calculate engagement score for a segment (0-1)."""
-        if not segment.audio_state:
+        if not (features := feature_groups(segment)):
             return 0.0
 
         score = 0.0
         weights = {"arousal": 0.4, "energy": 0.3, "rate": 0.2, "pitch_var": 0.1}
 
         # Arousal score
-        emotion = segment.audio_state.get("emotion", {})
+        emotion = features.get("emotion", {})
         arousal = emotion.get("dimensional", {}).get("arousal", {}).get("score")
         if arousal is not None:
             score += arousal * weights["arousal"]
 
         # Energy score (normalize -40 to 0 dB)
-        energy = segment.audio_state.get("energy", {})
+        energy = features.get("energy", {})
         db_rms = energy.get("db_rms")
         if db_rms is not None:
             energy_normalized = max(0, (db_rms + 40) / 40)
             score += energy_normalized * weights["energy"]
 
         # Speech rate score (normalize 2-8 syl/sec)
-        rate = segment.audio_state.get("rate", {})
+        rate = features.get("rate", {})
         syl_per_sec = rate.get("syllables_per_sec")
         if syl_per_sec is not None:
             rate_normalized = max(0, min(1, (syl_per_sec - 2) / 6))
             score += rate_normalized * weights["rate"]
 
         # Pitch variation (rising/falling contours are more engaging)
-        pitch = segment.audio_state.get("pitch", {})
+        pitch = features.get("pitch", {})
         contour = pitch.get("contour", "flat")
         if contour in ["rising", "falling", "varied"]:
             score += weights["pitch_var"]
@@ -188,12 +190,12 @@ class PodcastAnalyzer:
         # Collect emotions
         emotions = []
         for seg in segments:
-            if seg.audio_state and "emotion" in seg.audio_state:
-                emotion = seg.audio_state["emotion"]
+            if "emotion" in (features := feature_groups(seg)):
+                emotion = features["emotion"]
                 if "categorical" in emotion:
-                    emotions.append(emotion["categorical"].get("primary", "neutral"))
+                    emotions.append(emotion["categorical"].get("primary", "unknown"))
 
-        primary_emotion = Counter(emotions).most_common(1)[0][0] if emotions else "engaging"
+        primary_emotion = Counter(emotions).most_common(1)[0][0] if emotions else "unclassified"
 
         return {
             "start_time": start_time,
@@ -226,15 +228,15 @@ class PodcastAnalyzer:
                 continue
 
             # Check for complete sentence
-            if text[-1] not in ".!?":
+            if not text or text[-1] not in ".!?":
                 continue
 
             # Calculate "quotability" score
             quotability = 0.0
 
-            if segment.audio_state:
+            if features := feature_groups(segment):
                 # High valence (positive or negative extremes are quotable)
-                emotion = segment.audio_state.get("emotion", {})
+                emotion = features.get("emotion", {})
                 valence = emotion.get("dimensional", {}).get("valence", {}).get("score")
                 if valence is not None:
                     # Distance from neutral (0.5)
@@ -248,12 +250,12 @@ class PodcastAnalyzer:
                         quotability += 0.3
 
                 # Clear, confident delivery
-                pitch = segment.audio_state.get("pitch", {})
+                pitch = features.get("pitch", {})
                 if pitch.get("contour") in ["rising", "falling"]:  # Declarative or questioning
                     quotability += 0.2
 
-                energy = segment.audio_state.get("energy", {})
-                if energy.get("level") in ["moderate", "loud"]:  # Not too quiet
+                energy = features.get("energy", {})
+                if energy.get("level") in ["medium", "high", "moderate", "loud"]:  # Not too quiet
                     quotability += 0.1
 
             if quotability >= 0.5:  # Threshold for quotability
@@ -263,11 +265,11 @@ class PodcastAnalyzer:
                         "text": text,
                         "quotability_score": quotability,
                         "word_count": word_count,
-                        "emotion": segment.audio_state.get("emotion", {})
+                        "emotion": features.get("emotion", {})
                         .get("categorical", {})
-                        .get("primary", "neutral")
-                        if segment.audio_state
-                        else "neutral",
+                        .get("primary", "unknown")
+                        if features
+                        else "unknown",
                     }
                 )
 
@@ -326,7 +328,7 @@ class PodcastAnalyzer:
                 last_chapter_time = segment.start
 
         # Final chapter
-        if last_chapter_time < self.transcript.segments[-1].end:
+        if last_chapter_time < transcript_extent(self.transcript):
             final_segments = [s for s in self.transcript.segments if s.start >= last_chapter_time][
                 :3
             ]
@@ -338,7 +340,7 @@ class PodcastAnalyzer:
                 {
                     "start_time": last_chapter_time,
                     "title": title,
-                    "duration": self.transcript.segments[-1].end - last_chapter_time,
+                    "duration": transcript_extent(self.transcript) - last_chapter_time,
                 }
             )
 
@@ -366,10 +368,10 @@ class PodcastAnalyzer:
         lines.append("")
 
         # Duration
-        total_duration = self.transcript.segments[-1].end
+        total_duration = transcript_extent(self.transcript)
         minutes = int(total_duration // 60)
         seconds = int(total_duration % 60)
-        lines.append(f"**Duration:** {minutes}:{seconds:02d}")
+        lines.append(f"**Transcript extent:** {minutes}:{seconds:02d}")
         lines.append("")
 
         # Highlights
@@ -476,25 +478,8 @@ def process_podcast(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     base_name = audio_path.stem
-    json_path = output_dir / f"{base_name}.json"
-
-    # Check if we need to look in whisper_json directory
-    if not json_path.exists():
-        alt_json_path = Path("whisper_json") / f"{base_name}.json"
-        if alt_json_path.exists():
-            json_path = alt_json_path
-
-    logger.info(f"Processing podcast: {audio_path.name}")
-
-    # Load transcript
-    if json_path.exists():
-        logger.info("Loading existing transcript...")
-        transcript = load_transcript_from_json(json_path)
-    else:
-        logger.error("Transcript not found. Please run transcription and enrichment first:")
-        logger.error("  1. python transcribe_pipeline.py")
-        logger.error("  2. python audio_enrich.py")
-        return
+    logger.info("Processing %s", audio_path.name)
+    transcript = read_workflow_transcript(audio_path, output_dir)
 
     # Analyze podcast
     analyzer = PodcastAnalyzer(transcript, title)
@@ -584,19 +569,21 @@ def main():
     parser = argparse.ArgumentParser(
         description="Podcast Processing Workflow",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
+        epilog=f"""
 Examples:
   # Process podcast with title
   python podcast_processing.py --audio episode_042.mp3 --title "Episode 42: AI Future"
 
   # Use configuration file
-  python podcast_processing.py --config configs/podcast_config.json --audio episode.mp3
+  python podcast_processing.py --config configs/podcast_template.json --audio episode.mp3
 
   # Generate highlights only (quick)
   python podcast_processing.py --audio episode.mp3 --highlights-only
 
   # Specify output directory
   python podcast_processing.py --audio episode.mp3 --output outputs/podcasts
+
+{PREREQUISITES}
         """,
     )
 
@@ -636,7 +623,10 @@ Examples:
             config.min_highlight_duration = args.min_duration
         logger.info("Using default configuration")
 
-    process_podcast(args.audio, args.output, config, args.title, args.highlights_only)
+    try:
+        process_podcast(args.audio, args.output, config, args.title, args.highlights_only)
+    except FileNotFoundError as exc:
+        parser.exit(1, f"{exc}\n")
 
 
 if __name__ == "__main__":

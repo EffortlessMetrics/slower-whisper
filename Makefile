@@ -19,7 +19,7 @@ help:
 
 # Installation
 install:
-	uv sync --extra dev
+	uv sync --locked --extra dev
 
 # Quick verification (REQUIRED before pushing)
 verify-quick:

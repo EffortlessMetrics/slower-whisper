@@ -97,6 +97,14 @@ def exercise(
                 audio = Path("benchmarks/data/asr/audio/call_center_narrowband.wav")
                 (work / audio.parent).mkdir(parents=True)
                 shutil.copy(ROOT / audio, work / audio)
+        elif profile == "api":
+            install("pytest-asyncio")
+            tests = [
+                "test_public_streaming_real_asr.py",
+                "test_streaming_reconnect.py",
+                "test_sse_batch_contract.py",
+            ]
+            options = ["-p", "pytest_asyncio.plugin"]
         elif profile in ("emotion", "full", "enrich"):
             tests = ["test_emotion_checkpoints.py"]
         if tests:
@@ -120,7 +128,9 @@ def exercise(
                 "-p",
                 "no:cacheprovider",
                 "--confcutdir=.",
-                "--import-mode=importlib",
+                # The API tests share fixtures in adjacent test modules. Only
+                # this isolated test directory is added to the import path.
+                "--import-mode=prepend" if profile == "api" else "--import-mode=importlib",
                 "--junitxml",
                 results / f"{label}.xml",
                 *options,

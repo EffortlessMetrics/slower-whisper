@@ -10,7 +10,7 @@ This workflow processes meeting recordings (Zoom, Teams, etc.) to create:
 
 Usage:
     python meeting_transcription.py --audio raw_audio/team_meeting.mp3
-    python meeting_transcription.py --config configs/meeting_config.json --audio meeting.mp3
+    python meeting_transcription.py --config configs/meeting_template.json --audio meeting.mp3
     python meeting_transcription.py --batch raw_audio/*.mp3
 """
 
@@ -27,8 +27,14 @@ from typing import Any
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from examples.workflows._transcript import (
+    PREREQUISITES,
+    feature_groups,
+    read_workflow_transcript,
+    transcript_extent,
+)
 from transcription.models import Transcript
-from transcription.writers import load_transcript_from_json, write_txt
+from transcription.writers import write_txt
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -135,7 +141,7 @@ class MeetingAnalyzer:
         key_moments = []
 
         for segment in self.transcript.segments:
-            if not segment.audio_state:
+            if not (features := feature_groups(segment)):
                 continue
 
             moment_type = None
@@ -143,23 +149,23 @@ class MeetingAnalyzer:
             indicators = []
 
             # Extract features
-            emotion = segment.audio_state.get("emotion", {})
-            prosody_pitch = segment.audio_state.get("pitch", {})
-            prosody_energy = segment.audio_state.get("energy", {})
-            prosody_rate = segment.audio_state.get("rate", {})
+            emotion = features.get("emotion", {})
+            prosody_pitch = features.get("pitch", {})
+            prosody_energy = features.get("energy", {})
+            prosody_rate = features.get("rate", {})
 
             # High excitement (high energy + high pitch + fast rate)
             if (
-                prosody_energy.get("level") == "loud"
-                and prosody_pitch.get("level") == "high"
-                and prosody_rate.get("level") == "fast"
+                prosody_energy.get("level") in {"high", "loud", "very_loud"}
+                and prosody_pitch.get("level") in {"high", "very_high"}
+                and prosody_rate.get("level") in {"high", "fast", "very_fast"}
             ):
                 moment_type = "high_excitement"
                 confidence = 0.85
                 indicators = ["loud voice", "high pitch", "fast speech"]
 
             # Heated discussion (high arousal + varied pitch)
-            elif emotion.get("dimensional", {}).get("arousal", {}).get("score", 0) > 0.7:
+            elif (emotion.get("dimensional", {}).get("arousal", {}).get("score") or 0) > 0.7:
                 if prosody_pitch.get("contour") in ["rising", "varied"]:
                     moment_type = "heated_discussion"
                     confidence = 0.78
@@ -167,6 +173,8 @@ class MeetingAnalyzer:
 
             # Decision point (declarative + confident)
             elif prosody_pitch.get("contour") == "falling" and prosody_energy.get("level") in [
+                "medium",
+                "high",
                 "moderate",
                 "loud",
             ]:
@@ -204,9 +212,9 @@ class MeetingAnalyzer:
                     indicators = ["action language", "rising intonation"]
 
             # Agreement (positive emotion + low energy)
-            elif emotion.get("dimensional", {}).get("valence", {}).get(
-                "score", 0
-            ) > 0.65 and prosody_energy.get("level") in ["quiet", "moderate"]:
+            elif (
+                emotion.get("dimensional", {}).get("valence", {}).get("score") or 0
+            ) > 0.65 and prosody_energy.get("level") in ["low", "medium", "quiet", "moderate"]:
                 agreement_keywords = [
                     "agree",
                     "yes",
@@ -248,7 +256,9 @@ class MeetingAnalyzer:
         """
         timeline = []
 
-        for i in range(0, len(self.transcript.segments), window_size // 2):
+        if window_size <= 0:
+            raise ValueError("window_size must be positive")
+        for i in range(0, len(self.transcript.segments), max(1, window_size // 2)):
             window = self.transcript.segments[i : i + window_size]
 
             if not window:
@@ -260,19 +270,22 @@ class MeetingAnalyzer:
             rate_levels = []
 
             for seg in window:
-                if seg.audio_state:
-                    emotion = seg.audio_state.get("emotion", {})
+                if features := feature_groups(seg):
+                    emotion = features.get("emotion", {})
                     arousal = emotion.get("dimensional", {}).get("arousal", {}).get("score")
                     if arousal is not None:
                         arousal_scores.append(arousal)
 
-                    energy = seg.audio_state.get("energy", {})
-                    if energy.get("db_rms"):
+                    energy = features.get("energy", {})
+                    if energy.get("db_rms") is not None:
                         energy_levels.append(energy["db_rms"])
 
-                    rate = seg.audio_state.get("rate", {})
-                    if rate.get("syllables_per_sec"):
+                    rate = features.get("rate", {})
+                    if rate.get("syllables_per_sec") is not None:
                         rate_levels.append(rate["syllables_per_sec"])
+
+            if not (arousal_scores or energy_levels or rate_levels):
+                continue
 
             # Calculate engagement score (0-1)
             engagement_score = 0.0
@@ -289,6 +302,7 @@ class MeetingAnalyzer:
                 normalized_rate = [(r - 2) / 6 for r in rate_levels]
                 engagement_score += (sum(normalized_rate) / len(normalized_rate)) * 0.2
 
+            engagement_score = min(1.0, max(0.0, engagement_score))
             engagement_level = "low"
             if engagement_score > 0.7:
                 engagement_level = "high"
@@ -317,7 +331,10 @@ class MeetingAnalyzer:
         # Meeting metadata
         lines.append(f"Meeting Recording: {self.transcript.file_name}")
         lines.append(f"Language: {self.transcript.language}")
-        lines.append(f"Duration: {self.transcript.segments[-1].end / 60:.1f} minutes")
+        lines.append(f"Transcript extent: {transcript_extent(self.transcript) / 60:.1f} minutes")
+        lines.append(
+            "Engagement and key moments use illustrative heuristics. Review against the recording."
+        )
         lines.append(f"Total Segments: {len(self.transcript.segments)}")
         lines.append("")
 
@@ -391,7 +408,7 @@ def create_annotated_transcript(transcript: Transcript, output_path: Path):
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(f"# Meeting Transcript: {transcript.file_name}\n")
         f.write(f"# Language: {transcript.language}\n")
-        f.write(f"# Duration: {transcript.segments[-1].end / 60:.1f} minutes\n")
+        f.write(f"# Transcript extent: {transcript_extent(transcript) / 60:.1f} minutes\n")
         f.write(f"# Generated: {datetime.now().isoformat()}\n\n")
         f.write("=" * 80 + "\n\n")
 
@@ -406,27 +423,27 @@ def create_annotated_transcript(transcript: Transcript, output_path: Path):
             f.write(f"{segment.text}\n")
 
             # Add audio state annotations
-            if segment.audio_state:
+            if features := feature_groups(segment):
                 annotations = []
 
                 # Prosody
-                if "pitch" in segment.audio_state:
-                    pitch = segment.audio_state["pitch"]
+                if "pitch" in features:
+                    pitch = features["pitch"]
                     annotations.append(
                         f"Pitch: {pitch.get('level', 'unknown')} ({pitch.get('contour', 'flat')})"
                     )
 
-                if "energy" in segment.audio_state:
-                    energy = segment.audio_state["energy"]
+                if "energy" in features:
+                    energy = features["energy"]
                     annotations.append(f"Energy: {energy.get('level', 'unknown')}")
 
-                if "rate" in segment.audio_state:
-                    rate = segment.audio_state["rate"]
+                if "rate" in features:
+                    rate = features["rate"]
                     annotations.append(f"Speech: {rate.get('level', 'unknown')} pace")
 
                 # Emotion
-                if "emotion" in segment.audio_state:
-                    emotion = segment.audio_state["emotion"]
+                if "emotion" in features:
+                    emotion = features["emotion"]
                     if "categorical" in emotion:
                         cat = emotion["categorical"]
                         annotations.append(
@@ -439,8 +456,8 @@ def create_annotated_transcript(transcript: Transcript, output_path: Path):
                         annotations.append(f"Sentiment: {valence}, Energy: {arousal}")
 
                 # Pauses
-                if "pauses" in segment.audio_state:
-                    pause_count = segment.audio_state["pauses"].get("count", 0)
+                if "pauses" in features:
+                    pause_count = features["pauses"].get("count", 0)
                     if pause_count > 0:
                         annotations.append(f"Pauses: {pause_count}")
 
@@ -504,21 +521,21 @@ def export_to_csv(
             }
 
             # Extract audio features
-            if segment.audio_state:
-                pitch = segment.audio_state.get("pitch", {})
+            if features := feature_groups(segment):
+                pitch = features.get("pitch", {})
                 row["pitch_level"] = pitch.get("level", "")
                 row["pitch_contour"] = pitch.get("contour", "")
 
-                energy = segment.audio_state.get("energy", {})
+                energy = features.get("energy", {})
                 row["energy_level"] = energy.get("level", "")
 
-                rate = segment.audio_state.get("rate", {})
+                rate = features.get("rate", {})
                 row["speech_rate_level"] = rate.get("level", "")
 
-                pauses = segment.audio_state.get("pauses", {})
+                pauses = features.get("pauses", {})
                 row["pause_count"] = pauses.get("count", 0)
 
-                emotion = segment.audio_state.get("emotion", {})
+                emotion = features.get("emotion", {})
                 if "categorical" in emotion:
                     cat = emotion["categorical"]
                     row["emotion_category"] = cat.get("primary", "")
@@ -559,20 +576,8 @@ def process_meeting(audio_path: Path, output_dir: Path, config: MeetingConfig):
     output_dir.mkdir(parents=True, exist_ok=True)
 
     base_name = audio_path.stem
-    json_path = output_dir / f"{base_name}.json"
-
-    logger.info(f"Processing meeting: {audio_path.name}")
-
-    # Step 1: Check if transcript exists
-    if json_path.exists():
-        logger.info("Loading existing transcript...")
-        transcript = load_transcript_from_json(json_path)
-    else:
-        logger.error("Transcript not found. Please run transcription pipeline first:")
-        logger.error(f"  python transcribe_pipeline.py --audio {audio_path}")
-        logger.error("Then run enrichment:")
-        logger.error(f"  python audio_enrich.py --file {json_path}")
-        return
+    logger.info("Processing %s", audio_path.name)
+    transcript = read_workflow_transcript(audio_path, output_dir)
 
     # Step 2: Analyze meeting
     logger.info("Analyzing meeting content...")
@@ -619,15 +624,14 @@ def process_meeting(audio_path: Path, output_dir: Path, config: MeetingConfig):
         f.write(summary)
     outputs_generated.append(analysis_path)
 
-    # Save key moments JSON
-    if key_moments:
+    # An enabled analysis always replaces its own report, even if no items remain.
+    if config.detect_key_moments:
         moments_path = output_dir / f"{base_name}_key_moments.json"
         with open(moments_path, "w", encoding="utf-8") as f:
             json.dump(key_moments, f, indent=2)
         outputs_generated.append(moments_path)
 
-    # Save engagement timeline JSON
-    if engagement_timeline:
+    if config.engagement_tracking:
         timeline_path = output_dir / f"{base_name}_engagement.json"
         with open(timeline_path, "w", encoding="utf-8") as f:
             json.dump(engagement_timeline, f, indent=2)
@@ -645,21 +649,18 @@ def main():
     parser = argparse.ArgumentParser(
         description="Meeting Transcription and Analysis Workflow",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
+        epilog=f"""
 Examples:
   # Process single meeting
   python meeting_transcription.py --audio raw_audio/team_meeting.mp3
 
   # Use configuration file
-  python meeting_transcription.py --config configs/meeting_config.json --audio meeting.mp3
+  python meeting_transcription.py --config configs/meeting_template.json --audio meeting.mp3
 
   # Specify output directory
   python meeting_transcription.py --audio meeting.mp3 --output outputs/meetings
 
-Prerequisites:
-  1. Run transcription: python transcribe_pipeline.py
-  2. Run enrichment: python audio_enrich.py
-  3. Run this workflow for analysis
+{PREREQUISITES}
         """,
     )
 
@@ -686,23 +687,30 @@ Prerequisites:
     # Process files
     if args.batch:
         logger.info(f"Batch processing {len(args.batch)} files...")
+        failed = False
         for audio_path in args.batch:
             if not audio_path.exists():
+                failed = True
                 logger.warning(f"File not found: {audio_path}")
                 continue
 
             try:
                 process_meeting(audio_path, args.output, config)
             except Exception as e:
+                failed = True
                 logger.error(f"Failed to process {audio_path.name}: {e}")
-                continue
+        if failed:
+            sys.exit(1)
 
     elif args.audio:
         if not args.audio.exists():
             logger.error(f"Audio file not found: {args.audio}")
             sys.exit(1)
 
-        process_meeting(args.audio, args.output, config)
+        try:
+            process_meeting(args.audio, args.output, config)
+        except FileNotFoundError as exc:
+            parser.exit(1, f"{exc}\n")
 
     else:
         parser.print_help()

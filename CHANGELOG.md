@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The v2 candidate on `main` is still under qualification. Earlier entries record development milestones and previous release plans. Use the [installed profile matrix](docs/INSTALLED_PRODUCT.md) for current support.
+
+### Changed
+
+- Live transcription uses 16 kHz mono PCM S16LE, bounded delivery and single-process reconnect. Session management and handoff require an attachment credential. Live diarization and enrichment remain deferred.
+- The experimental SSE endpoint for complete uploads is deprecated. It now emits one finalized record per completed segment and a terminal result. See [batch SSE](docs/STREAMING_API.md#rest-sse-api).
+- The faster-whisper migration wrapper documents supported options, forwards per-call settings and leaves unknown language probability unset.
+- Current examples use the unified CLI. See the [migration guide](docs/MIGRATION_V2.md).
+
+### Fixed
+
+- Preserve unreadable batch outputs on resume. Preserve subtitle timing, text and cue boundaries on export.
+- Use trained emotion classifiers and report incompatible checkpoints. Test the advertised optional profiles from both distributions.
+
 ## [2.0.2] - 2026-02-17
 
 ### Added

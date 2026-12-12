@@ -88,18 +88,16 @@ def compute_track_status(
         next_action = f"#{next_issue.number}" if next_issue else "Continue"
         return "🔄 In Progress", next_action
 
-    # Not started
     first = open_issues[0] if open_issues else None
-    return "📋 Ready to Start", f"Begin #{first.number}" if first else "Begin"
+    return "Open", f"#{first.number}" if first else "Check issue status"
 
 
 # Track definitions: map track name to ordered list of issue numbers
 TRACKS = {
-    "v1.9.x Closeout": [],  # Already complete
-    "API Polish Bundle": [70, 71, 72, 78],
-    "Track 1: Benchmarks": [95, 137, 97, 96, 99],
-    "Track 2: Streaming": [133, 134, 84, 85, 55, 86],
-    "Track 3: Semantics": [88, 90, 91, 92, 89, 98],
+    "Release recovery": [620],
+    "Persistent speaker identity": [647],
+    "Benchmark evidence": [135, 99, 77],
+    "Dataset coverage": [48, 94],
 }
 
 
@@ -113,11 +111,7 @@ def generate_status_table(issues: dict[int, IssueStatus]) -> str:
     ]
 
     for track_name, track_issues in TRACKS.items():
-        if track_name == "v1.9.x Closeout":
-            # Hardcoded as complete
-            status, action = "✅ Complete", "—"
-        else:
-            status, action = compute_track_status(issues, track_issues, track_name)
+        status, action = compute_track_status(issues, track_issues, track_name)
         lines.append(f"| {track_name} | {status} | {action} |")
 
     lines.append("")
@@ -161,6 +155,11 @@ def main() -> int:
     # Fetch from GitHub
     issues = get_issues(list(all_issues))
 
+    missing = sorted(all_issues - issues.keys())
+    if missing:
+        print(f"Could not read issues {missing}. Roadmap unchanged.", file=sys.stderr)
+        return 1
+
     # Generate table
     table = generate_status_table(issues)
 
@@ -171,13 +170,13 @@ def main() -> int:
         content = roadmap_path.read_text()
         pattern = r"## Quick Status\n\n\|.*?\n\|.*?\n(?:\|.*?\n)+"
         match = re.search(pattern, content)
-        if match:
-            current = match.group(0).strip()
-            generated = table.strip()
-            if current != generated:
-                print("ROADMAP.md Quick Status is stale. Run:", file=sys.stderr)
-                print("  ./scripts/generate-roadmap-status.py --write", file=sys.stderr)
-                return 1
+        if not match:
+            print("Missing Quick Status table", file=sys.stderr)
+            return 1
+        if match.group(0).strip() != table.strip():
+            print("ROADMAP.md Quick Status is stale. Run:", file=sys.stderr)
+            print("  ./scripts/generate-roadmap-status.py --write", file=sys.stderr)
+            return 1
         print("ROADMAP.md Quick Status is up to date.")
         return 0
 

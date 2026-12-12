@@ -1,6 +1,6 @@
 # Benchmark CLI Reference
 
-This document describes the benchmark CLI for evaluating slower-whisper quality on standard datasets.
+Use the benchmark CLI to exercise a runner against a named dataset. The small synthetic and stub fixtures verify wiring and receipt generation. Their scores cannot establish model quality, speaker recognition accuracy or service latency on other recordings. A component streaming run does not measure the live WebSocket path. See the [performance guide](PERFORMANCE.md) for timing boundaries and measurements to retain.
 
 > **Gate mode** runs the benchmark and immediately compares results to a stored baseline. It fails the run if any metric regresses beyond configured thresholds. Use `--gate` flag to enable.
 

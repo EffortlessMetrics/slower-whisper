@@ -9,31 +9,24 @@ Welcome to the **slower-whisper** documentation -- ETL for conversations, audio 
 New to slower-whisper? These five pages cover the essentials:
 
 1. **[README](../README.md)** — Project overview, installation, and architecture map
-2. **[Quickstart](QUICKSTART.md)** — Your first transcription in 5 minutes
-3. **[CLI Reference](CLI_REFERENCE.md)** — All commands and options
+2. **[Quickstart](QUICKSTART.md)** — Your first CPU transcription
+3. **[CLI Reference](CLI_REFERENCE.md)** — Batch, enrichment, export and validation commands
 4. **[API Quick Reference](API_QUICK_REFERENCE.md)** — Python function reference
 5. **[Configuration](CONFIGURATION.md)** — Config files, env vars, CLI flags, and precedence
 
 ---
 
-## What is slower-whisper?
+## What the current candidate supports
 
-**slower-whisper is ETL for conversations.** It transforms raw audio into schema-versioned structured data that captures not just *what* was said, but *who* said it, *when*, and *how*.
+The unreleased v2 candidate converts recordings to timed, schema-versioned JSON. Start with the [installed product matrix](INSTALLED_PRODUCT.md) for tested Linux installations on Python 3.12 and 3.13. CPU inference, GPU execution and model quality require different evidence.
 
-**Why it exists:**
+- **Batch processing** covers files, bytes, directories and [HTTP uploads](API_SERVICE.md). File-based diarization, prosody and emotion use optional dependencies. Treat model outputs as estimates.
+- **Live streaming** uses [WebSocket `/stream`](STREAMING_API.md). Send mono 16 kHz PCM S16LE and replace revisions until final. Reconnect uses the same process. Speaker attribution and audio enrichment are deferred on the live route.
+- **Batch SSE** is experimental and deprecated. Existing clients receive completed segments after processing.
+- **Semantics** can run locally. Cloud adapters send text to the selected provider and require credentials.
+- **Migration** uses the [documented faster-whisper subset](FASTER_WHISPER_MIGRATION.md). Check the argument and result differences before switching.
 
-- **FinOps for LLMs** -- cheap deterministic triage (rules, DSP, speaker math) before expensive model inference
-- **Truth layer** -- acoustic ground truth (timestamps, speakers, prosody) that LLMs can't hallucinate
-- **Local-first** -- all processing runs on your hardware, data never leaves
-
-**Key properties:**
-
-- **Schema-versioned JSON** (v2) with stability tiers and backward compatibility
-- **5 semantic adapters** -- local keywords, local LLM, OpenAI, Anthropic, or bring your own
-- **Streaming built-in** -- WebSocket + SSE for real-time pipelines
-- **Receipt provenance** -- config hash, run IDs, git commit for reproducibility
-
-See [VISION.md](../VISION.md) for strategic positioning and [ROADMAP.md](../ROADMAP.md) for development timeline.
+See the [roadmap](../ROADMAP.md) for the remaining release work and [vision](../VISION.md) for longer-term goals.
 
 ---
 
@@ -105,11 +98,13 @@ See [VISION.md](../VISION.md) for strategic positioning and [ROADMAP.md](../ROAD
 
 ### Release & Packaging (docs/releases/)
 
+Versioned checklists and older plans record historical work. Use the [current installed checks](INSTALLED_PRODUCT.md) and [candidate roadmap](../ROADMAP.md) to assess current support.
+
 | Document | Description |
 |----------|-------------|
 | [releases/RELEASE.md](releases/RELEASE.md) | Release playbook and checklist pointers |
 | [releases/RELEASE_CHECKLIST_v2.0.0.md](releases/RELEASE_CHECKLIST_v2.0.0.md) | v2.0.0 release checklist (reference) |
-| [releases/v2.0.1.md](releases/v2.0.1.md) | v2.0.1 release notes |
+| [releases/v2.0.1.md](releases/v2.0.1.md) | Historical v2.0.1 notes |
 | [releases/RELEASE_CHECKLIST.md](releases/RELEASE_CHECKLIST.md) | v1.1.0 release checklist (reference) |
 | [releases/PRE_RELEASE_TEST_PLAN.md](releases/PRE_RELEASE_TEST_PLAN.md) | Pre-release validation steps |
 | [releases/FINAL_VERIFICATION_CHECKLIST.md](releases/FINAL_VERIFICATION_CHECKLIST.md) | Final verification before tagging |
@@ -128,8 +123,8 @@ See [VISION.md](../VISION.md) for strategic positioning and [ROADMAP.md](../ROAD
 
 | Document | Description | Use When |
 |----------|-------------|----------|
-| [QUICKSTART.md](QUICKSTART.md) | 5-minute tutorial for first transcription | Starting from scratch |
-| [FASTER_WHISPER_MIGRATION.md](FASTER_WHISPER_MIGRATION.md) | **Drop-in replacement for faster-whisper** | Migrating from faster-whisper |
+| [QUICKSTART.md](QUICKSTART.md) | CPU transcription, validation and subtitle export | Starting from scratch |
+| [FASTER_WHISPER_MIGRATION.md](FASTER_WHISPER_MIGRATION.md) | Supported migration subset | Migrating from faster-whisper |
 | [ADVANTAGE_LAYER_QUICKSTART.md](ADVANTAGE_LAYER_QUICKSTART.md) | **End-to-end workflow: store, outcomes, privacy, webhooks, RAG** | Using the full advantage layer |
 | [CONFIGURATION.md](CONFIGURATION.md) | Complete configuration guide | Setting up options, using config files, understanding precedence |
 | [QUICKSTART_AUDIO_ENRICHMENT.md](QUICKSTART_AUDIO_ENRICHMENT.md) | Quick guide to audio enrichment | Adding audio features |
@@ -147,7 +142,7 @@ See [VISION.md](../VISION.md) for strategic positioning and [ROADMAP.md](../ROAD
 | [MODEL_CACHE.md](MODEL_CACHE.md) | Model cache management | Cache location, cleanup, troubleshooting |
 | [REDACTION.md](REDACTION.md) | PII redaction capabilities | Privacy, data handling |
 
-### Post-Processing (v2.0.1+)
+### Post-processing components
 
 | Document | Description | Topics |
 |----------|-------------|--------|
@@ -171,7 +166,7 @@ See [VISION.md](../VISION.md) for strategic positioning and [ROADMAP.md](../ROAD
 | Document | Description | Topics |
 |----------|-------------|--------|
 | [STREAMING_ARCHITECTURE.md](STREAMING_ARCHITECTURE.md) | Streaming transcription design | Callbacks, events, v2.0 protocol |
-| [STREAMING_API.md](STREAMING_API.md) | Streaming API reference | WebSocket API, REST SSE, Python client |
+| [STREAMING_API.md](STREAMING_API.md) | Streaming API reference | WebSocket API, Python client, deprecated batch SSE |
 
 ### LLM Integration & Semantic Analysis
 
@@ -379,7 +374,7 @@ These documents are historical artifacts from the development process and transf
 4. [Examples](../examples/) - Working examples
 
 ### "I want to use the Python API"
-1. [Migrating from faster-whisper](FASTER_WHISPER_MIGRATION.md) - Drop-in replacement guide
+1. [Migrating from faster-whisper](FASTER_WHISPER_MIGRATION.md) - Supported arguments and differences
 2. [API Quick Reference](API_QUICK_REFERENCE.md) - Function reference
 3. [API Examples](../examples/API_EXAMPLES_README.md) - Usage examples
 4. [Architecture](ARCHITECTURE.md) - Understanding the design
@@ -392,7 +387,7 @@ These documents are historical artifacts from the development process and transf
 5. [Audio Enrichment Guide](AUDIO_ENRICHMENT.md) - Understand the prosody/emotion features
 
 ### "I want to stream audio in real-time"
-1. [Streaming API Reference](STREAMING_API.md) - WebSocket and SSE endpoints
+1. [Streaming API Reference](STREAMING_API.md) - Live WebSocket endpoint
 2. [Streaming Architecture](STREAMING_ARCHITECTURE.md) - Internal design
 3. [API Service](API_SERVICE.md) - REST API setup
 
@@ -449,7 +444,7 @@ These documents are historical artifacts from the development process and transf
 - Discussions - Ask questions and share knowledge
 
 ### Related Projects
-- [faster-whisper](https://github.com/guillaumekln/faster-whisper) - Fast Whisper implementation (slower-whisper provides a [drop-in replacement](FASTER_WHISPER_MIGRATION.md))
+- [faster-whisper](https://github.com/guillaumekln/faster-whisper) - Fast Whisper implementation (slower-whisper provides a [migration wrapper](FASTER_WHISPER_MIGRATION.md))
 - [OpenAI Whisper](https://github.com/openai/whisper) - Original Whisper model
 - [Parselmouth](https://parselmouth.readthedocs.io/) - Praat phonetics library
 - [Transformers](https://huggingface.co/docs/transformers/) - HuggingFace models

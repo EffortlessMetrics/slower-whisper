@@ -1,10 +1,10 @@
 # Event Envelope Specification
 
 **Version:** 2.1.0
-**Status:** Stable
+**Scope** — The mounted WebSocket subset is stable for the v2 candidate. Additional Python component events are experimental.
 **Schema:** [`transcription/schemas/stream_event.schema.json`](../transcription/schemas/stream_event.schema.json)
 
-This document describes the event envelope format used in the WebSocket streaming protocol. Every server-to-client message uses this envelope structure.
+Validate the mounted route with `#StableWebSocketEvent` and start options with `#StableWebSocketConfig` in the schema above. The root schema covers the wider Python component catalog. The deprecated [batch SSE route](STREAMING_API.md#rest-sse-api) has a separate wire format.
 
 ## Overview
 

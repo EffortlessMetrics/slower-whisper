@@ -1,5 +1,7 @@
 # API Quick Reference
 
+These examples use the [v2 candidate](INSTALLED_PRODUCT.md). Start with the [tested CPU quickstart](QUICKSTART.md). GPU examples require a compatible CUDA installation. See [HTTP service](API_SERVICE.md) for uploads and [WebSocket streaming](STREAMING_API.md) for live audio.
+
 ## Import
 
 ```python
@@ -32,11 +34,8 @@ from transcription import (
     Segment,
     Word,  # v1.8+ word-level timestamps
     Chunk,
-    # Batch Processing Results
-    BatchProcessingResult,
-    BatchFileResult,
-    EnrichmentBatchResult,
-    EnrichmentFileResult,
+    # Batch processing
+    run_pipeline,
     # Chunking
     build_chunks,
 )
@@ -85,43 +84,19 @@ for segment in transcript.segments:
             print(f"{word.word}: {word.start:.2f}s - {word.end:.2f}s (prob: {word.probability:.2f})")
 ```
 
-### Transcribe from Bytes (v1.9+)
+### Transcribe from bytes
 
-Transcribe audio directly from bytes without requiring a file on disk. Useful for API integrations, stream processing, or in-memory workflows.
-
-```python
-from transcription import transcribe_bytes, TranscriptionConfig
-
-# Read audio into memory
-with open("interview.wav", "rb") as f:
-    audio_data = f.read()
-
-# Transcribe from bytes
-config = TranscriptionConfig(model="large-v3", language="en")
-transcript = transcribe_bytes(audio_data, config, format="wav")
-print(transcript.segments[0].text)
-
-# Works with audio from HTTP responses
-import requests
-response = requests.get("https://example.com/audio.mp3")
-transcript = transcribe_bytes(response.content, config, format="mp3")
-```
-
-**Signature:**
+Pass a complete recording. The keyword-only `file_name` supplies a source name and file extension. The implementation uses temporary files for decoding and cleans them up after the operation. Omitting `config` uses `TranscriptionConfig.from_sources()`.
 
 ```python
-transcribe_bytes(
-    audio_data: bytes,           # Raw audio bytes
-    config: TranscriptionConfig, # Transcription settings
-    format: str = "wav",         # Audio format hint (file extension, e.g., wav, mp3, flac)
-) -> Transcript
-```
+from pathlib import Path
+from transcription import TranscriptionConfig, transcribe_bytes
 
-**Notes:**
-- Audio is written to a temporary file internally (faster-whisper requires file paths)
-- Temporary files are automatically cleaned up after transcription
-- Supports all formats that ffmpeg can decode
-- The resulting transcript has `file_name` set to `<bytes:format>` (e.g., `<bytes:mp3>`)
+config = TranscriptionConfig(model="base", device="cpu")
+data = Path("meeting.wav").read_bytes()
+meeting = transcribe_bytes(data, config, file_name="meeting.wav")
+print(meeting.full_text)
+```
 
 ## Enrichment
 
@@ -149,329 +124,30 @@ enriched = enrich_transcript(
 )
 ```
 
-## Batch Processing Results
+## Batch processing results
 
-When using batch functions (`transcribe_directory()` and `enrich_directory()`), results are returned as structured batch result objects that provide detailed information about successes and failures.
+`transcribe_directory(root, config)` runs the batch and loads the JSON files in `whisper_json/` in name order, including existing transcripts. It returns a list of `Transcript` objects. It raises `TranscriptionError` if the directory contains no transcripts or it encounters an unreadable transcript. Use a separate project directory to avoid including previous work.
 
-### BatchProcessingResult (Transcription)
+`enrich_directory(root, config)` also returns a list of transcripts. Inspect logs and individual extraction status for skipped or unavailable features. Neither list is a complete per-file failure report.
 
-Returned by `transcribe_directory()`. Aggregates transcription results from multiple audio files.
-
-**Signature:**
+For per-file transcription outcomes, use `run_pipeline`. Its `PipelineBatchResult.total_time_seconds` sums successful ASR calls. It excludes normalization, engine creation, reuse, diarization and file writes. A reuse-only batch reports zero. Measure elapsed time around the call for end-to-end timing. The example explicitly enables reuse of loadable transcripts. A failed file has status `error` and an `error_message`.
 
 ```python
-@dataclass
-class BatchProcessingResult:
-    total_files: int              # Total audio files attempted
-    successful: int               # Files successfully transcribed
-    failed: int                   # Files that failed
-    results: list[BatchFileResult] # Individual file results
-```
-
-**Key Methods:**
-
-```python
-# Get only failed results
-failures = result.get_failures()  # -> list[BatchFileResult]
-
-# Get only successful transcripts
-transcripts = result.get_transcripts()  # -> list[Transcript]
-
-# Serialize for storage/logging
-result_dict = result.to_dict()  # -> dict[str, Any]
-```
-
-**Example:**
-
-```python
-from transcription import transcribe_directory, TranscriptionConfig
-
-config = TranscriptionConfig(model="large-v3", device="cuda")
-batch_result = transcribe_directory("/path/to/project", config)
-
-print(f"Total: {batch_result.total_files} files")
-print(f"Successful: {batch_result.successful}")
-print(f"Failed: {batch_result.failed}")
-
-# Process failures
-for failure in batch_result.get_failures():
-    print(f"✗ {failure.file_path}")
-    print(f"  Error: {failure.error_type} - {failure.error_message}")
-
-# Get all transcripts
-transcripts = batch_result.get_transcripts()
-print(f"Generated {len(transcripts)} transcripts")
-
-# Export summary
-import json
-with open("batch_results.json", "w") as f:
-    json.dump(batch_result.to_dict(), f, indent=2)
-```
-
-### BatchFileResult (Transcription)
-
-Individual file result within a `BatchProcessingResult`. Represents the outcome of transcribing a single audio file.
-
-**Fields:**
-
-```python
-@dataclass
-class BatchFileResult:
-    file_path: str                    # Absolute path to audio file
-    status: Literal["success", "error"]
-    transcript: Transcript | None     # Transcript if successful, None if failed
-    error_type: str | None            # Error category if failed (e.g., "FileNotFoundError")
-    error_message: str | None         # Human-readable error description
-```
-
-**Methods:**
-
-```python
-# Serialize to dict (excludes large transcript object)
-result_dict = file_result.to_dict()
-```
-
-**Example:**
-
-```python
-batch_result = transcribe_directory("/data/project", config)
-
-for file_result in batch_result.results:
-    if file_result.status == "success":
-        print(f"✓ {file_result.file_path}")
-        print(f"  Language: {file_result.transcript.language}")
-        print(f"  Segments: {len(file_result.transcript.segments)}")
-    else:
-        print(f"✗ {file_result.file_path}")
-        print(f"  Error: {file_result.error_type}")
-        print(f"  Details: {file_result.error_message}")
-```
-
-### EnrichmentBatchResult (Audio Enrichment)
-
-Returned by `enrich_directory()`. Aggregates enrichment results from multiple transcript files. Similar to `BatchProcessingResult`, but tracks partial success and warnings.
-
-**Signature:**
-
-```python
-@dataclass
-class EnrichmentBatchResult:
-    total_files: int               # Total transcripts attempted
-    successful: int                # Fully enriched without errors
-    partial: int                   # Partially enriched (some features missing)
-    failed: int                    # Completely failed enrichment
-    results: list[EnrichmentFileResult] # Individual file results
-```
-
-**Key Methods:**
-
-```python
-# Get only failed results
-failures = result.get_failures()  # -> list[EnrichmentFileResult]
-
-# Get all successfully enriched transcripts (includes partial)
-transcripts = result.get_transcripts()  # -> list[Transcript]
-
-# Serialize for storage/logging
-result_dict = result.to_dict()  # -> dict[str, Any]
-```
-
-**Example:**
-
-```python
-from transcription import enrich_directory, EnrichmentConfig
-
-config = EnrichmentConfig(
-    enable_prosody=True,
-    enable_emotion=True,
-    device="cuda"
-)
-batch_result = enrich_directory("/path/to/project", config)
-
-print(f"Enrichment Summary:")
-print(f"  Fully enriched: {batch_result.successful}")
-print(f"  Partial: {batch_result.partial}")
-print(f"  Failed: {batch_result.failed}")
-
-# Analyze failures
-for failure in batch_result.get_failures():
-    print(f"\nFailed: {failure.transcript_path}")
-    print(f"  Error: {failure.error_type}")
-    print(f"  Message: {failure.error_message}")
-
-# Analyze partial successes
-for result in batch_result.results:
-    if result.status == "partial":
-        print(f"\nPartial: {result.transcript_path}")
-        for warning in result.warnings:
-            print(f"  Warning: {warning}")
-
-# Get enriched transcripts for further processing
-enriched_transcripts = batch_result.get_transcripts()
-print(f"\nProcessing {len(enriched_transcripts)} enriched transcripts...")
-```
-
-### EnrichmentFileResult (Audio Enrichment)
-
-Individual file result within an `EnrichmentBatchResult`. Represents the outcome of enriching a single transcript file with audio features.
-
-**Fields:**
-
-```python
-@dataclass
-class EnrichmentFileResult:
-    transcript_path: str                    # Absolute path to transcript JSON
-    status: Literal["success", "partial", "error"]
-    enriched_transcript: Transcript | None  # Transcript if successful, None if failed
-    error_type: str | None                  # Error category if failed
-    error_message: str | None               # Human-readable error description
-    warnings: list[str]                     # Non-fatal warnings for partial results
-```
-
-**Methods:**
-
-```python
-# Serialize to dict (excludes large transcript object)
-result_dict = file_result.to_dict()
-```
-
-**Example:**
-
-```python
-batch_result = enrich_directory("/data/project", config)
-
-for file_result in batch_result.results:
-    if file_result.status == "success":
-        print(f"✓ Fully enriched: {file_result.transcript_path}")
-        if file_result.enriched_transcript:
-            seg_count = len(file_result.enriched_transcript.segments)
-            enriched = sum(
-                1 for s in file_result.enriched_transcript.segments
-                if s.audio_state
-            )
-            print(f"  {enriched}/{seg_count} segments with audio_state")
-    elif file_result.status == "partial":
-        print(f"⚠ Partially enriched: {file_result.transcript_path}")
-        for warning in file_result.warnings:
-            print(f"  {warning}")
-    else:
-        print(f"✗ Failed: {file_result.transcript_path}")
-        print(f"  {file_result.error_type}: {file_result.error_message}")
-```
-
-### Error Handling with Batch Results
-
-**Pattern 1: Retry Failed Files**
-
-```python
-from transcription import (
-    transcribe_directory, transcribe_file,
-    TranscriptionConfig
-)
-
-# Initial batch attempt
-config = TranscriptionConfig(model="large-v3")
-result = transcribe_directory("/data/project", config)
-
-# Retry failures with fallback settings
-if result.failed > 0:
-    print(f"Retrying {result.failed} failed files...")
-    fallback_config = TranscriptionConfig(model="base", device="cpu")
-
-    for failure in result.get_failures():
-        try:
-            transcript = transcribe_file(
-                audio_path=failure.file_path,
-                config=fallback_config
-            )
-            print(f"✓ Recovered: {failure.file_path}")
-        except Exception as e:
-            print(f"✗ Still failing: {failure.file_path}: {e}")
-```
-
-**Pattern 2: Separate Successful from Failed**
-
-```python
-import json
 from pathlib import Path
+from time import perf_counter
+from transcription import AppConfig, AsrConfig, Paths, run_pipeline
 
-batch_result = transcribe_directory("/data/project", config)
-
-# Save transcripts to success directory
-success_dir = Path("/output/successful")
-success_dir.mkdir(parents=True, exist_ok=True)
-
-for transcript in batch_result.get_transcripts():
-    output_path = success_dir / f"{transcript.file_name}.json"
-    save_transcript(transcript, str(output_path))
-
-# Log failures for review
-failure_log = Path("/output/failures.json")
-with open(failure_log, "w") as f:
-    json.dump(batch_result.to_dict(), f, indent=2)
-
-print(f"Saved {batch_result.successful} transcripts")
-print(f"Logged {batch_result.failed} failures to {failure_log}")
-```
-
-**Pattern 3: Conditional Enrichment Based on Transcription**
-
-```python
-from transcription import (
-    transcribe_directory, enrich_directory,
-    TranscriptionConfig, EnrichmentConfig
+project = AppConfig(
+    paths=Paths(root=Path(".")),
+    asr=AsrConfig(model_name="base", device="cpu"),
+    skip_existing_json=True,
 )
-
-# Stage 1: Transcribe
-trans_result = transcribe_directory("/data/project", TranscriptionConfig())
-
-if trans_result.successful == 0:
-    print("No transcripts generated; skipping enrichment")
-else:
-    # Stage 2: Only enrich if transcription had successes
-    print(f"Enriching {trans_result.successful} transcripts...")
-    enrich_result = enrich_directory("/data/project", EnrichmentConfig())
-
-    # Check enrichment quality
-    print(f"Enrichment: {enrich_result.successful} full, {enrich_result.partial} partial, {enrich_result.failed} failed")
-
-    # Report enrichment failures
-    for failure in enrich_result.get_failures():
-        print(f"Enrichment failed: {failure.transcript_path}")
-        print(f"  {failure.error_message}")
-```
-
-**Pattern 4: Monitoring and Alerts**
-
-```python
-from transcription import transcribe_directory, TranscriptionConfig
-
-def transcribe_with_alerts(project_path: str, config: TranscriptionConfig):
-    """Transcribe with alerts for failure rates."""
-    result = transcribe_directory(project_path, config)
-
-    # Calculate metrics
-    success_rate = result.successful / result.total_files if result.total_files > 0 else 0
-
-    # Alert if failure rate is high
-    if result.failed > 0:
-        failure_rate = result.failed / result.total_files
-        if failure_rate > 0.1:  # More than 10% failed
-            print(f"WARNING: High failure rate ({failure_rate:.1%})")
-
-        # List common error types
-        error_types = {}
-        for failure in result.get_failures():
-            error_types[failure.error_type] = error_types.get(failure.error_type, 0) + 1
-
-        print(f"Error summary:")
-        for error_type, count in sorted(error_types.items(), key=lambda x: -x[1]):
-            print(f"  {error_type}: {count}")
-
-    return result
-
-# Usage
-result = transcribe_with_alerts("/data/project", TranscriptionConfig())
+started = perf_counter()
+result = run_pipeline(project)
+print("Elapsed seconds", perf_counter() - started, "Successful ASR seconds", result.total_time_seconds)
+print(result.processed, result.skipped, result.diarized_only, result.failed)
+for item in result.file_results:
+    print(item.file_name, item.status, item.error_message)
 ```
 
 ## I/O
@@ -484,384 +160,29 @@ transcript = load_transcript("output.json")
 save_transcript(transcript, "output.json")
 ```
 
-## Streaming (post-ASR v0.1)
+## Streaming
 
-### Basic Streaming
+For live PCM use the [WebSocket client](STREAMING_API.md#python-client). Its events include the evolving text for a stable segment ID. Update the displayed text until the segment is final.
 
-```python
-from transcription import StreamingSession, StreamConfig
-
-session = StreamingSession(StreamConfig(max_gap_sec=1.0))
-for chunk in asr_chunks:  # iterable of post-ASR chunks with start/end/text/speaker_id
-    events = session.ingest_chunk(chunk)
-    for event in events:
-        handle_stream_event(event)
-
-# Flush any remaining partial at EOS
-for event in session.end_of_stream():
-    handle_stream_event(event)
-```
-
-`StreamingSession` stitches ordered ASR chunks into `PartialSegment` and `FinalSegment` events. Current v0.1 API operates on post-ASR text (not raw audio) so you can stream final segments while Whisper runs elsewhere.
-
-### Streaming + Audio Enrichment (v1.7.0)
-
-Combine streaming with real-time audio enrichment to emit prosodic and emotional features as segments finalize:
+If another recognizer already produced text chunks, the Python `StreamingSession` groups them by time and speaker. It takes ordered dictionaries and returns component events. The optional IDs on this path are enabled by `emit_ids=True`.
 
 ```python
-from transcription import (
-    StreamingSession,
-    StreamConfig,
-    EnrichmentConfig,
-    Segment,
-    Transcript,
-    save_transcript,
-)
+from transcription import StreamChunk, StreamConfig, StreamingSession
 from transcription.streaming import StreamEventType
-from transcription.audio_enrichment import enrich_segment
-import numpy as np
 
-# Initialize streaming and enrichment
-session = StreamingSession(StreamConfig(max_gap_sec=1.0))
-enrich_config = EnrichmentConfig(enable_prosody=True, enable_emotion=True, device="cpu")
-final_segments: list[Segment] = []
-
-# Load audio file once for enrichment
-from transcription.audio_utils import AudioSegmentExtractor
-extractor = AudioSegmentExtractor("audio.wav", sr=16000)
-
-# Process incoming ASR chunks
-for chunk in asr_chunks:
-    for event in session.ingest_chunk(chunk):
-        if event.type != StreamEventType.FINAL_SEGMENT:
-            continue
-
-        # Convert StreamSegment → Segment with enrichment
-        stream_seg = event.segment
-        segment = Segment(
-            id=len(final_segments),
-            start=stream_seg.start,
-            end=stream_seg.end,
-            text=stream_seg.text,
-            speaker={"id": stream_seg.speaker_id} if stream_seg.speaker_id else None,
-        )
-
-        # Extract audio for this segment
-        try:
-            audio_chunk = extractor.extract(stream_seg.start, stream_seg.end)
-            # Enrich with prosody and emotion
-            enriched = enrich_segment(
-                segment,
-                audio=audio_chunk,
-                sr=16000,
-                config=enrich_config,
-            )
-            final_segments.append(enriched)
-
-            # Emit enriched data immediately (streaming)
-            if enriched.audio_state:
-                print(f"[{stream_seg.start:.1f}s] {enriched.audio_state['rendering']}")
-                print(f"  Text: {enriched.text}")
-        except Exception as e:
-            # Graceful degradation: include segment without enrichment
-            logger.warning(f"Enrichment failed for segment {segment.id}: {e}")
-            final_segments.append(segment)
-
-# Flush remaining partial and close extractor
-for event in session.end_of_stream():
+chunks: list[StreamChunk] = [
+    {"start": 0.0, "end": 0.5, "text": "Hello", "speaker_id": "spk_0"},
+    {"start": 0.6, "end": 1.2, "text": "there", "speaker_id": "spk_0"},
+]
+session = StreamingSession(StreamConfig(max_gap_sec=1.0, emit_ids=True))
+events = [event for chunk in chunks for event in session.ingest_chunk(chunk)]
+events.extend(session.end_of_stream())
+for event in events:
     if event.type == StreamEventType.FINAL_SEGMENT:
-        stream_seg = event.segment
-        segment = Segment(
-            id=len(final_segments),
-            start=stream_seg.start,
-            end=stream_seg.end,
-            text=stream_seg.text,
-            speaker={"id": stream_seg.speaker_id} if stream_seg.speaker_id else None,
-        )
-        final_segments.append(segment)
-
-extractor.close()
-
-# Build final transcript
-transcript = Transcript(
-    file_name="live.wav",
-    language="en",
-    segments=final_segments
-)
-save_transcript(transcript, "output.json")
+        print(event.event_id, event.segment.segment_id, event.segment.text)
 ```
 
-**Configuration Options:**
-
-```python
-enrich_config = EnrichmentConfig(
-    enable_prosody=True,                    # Extract pitch, energy, rate
-    enable_emotion=True,                    # Extract valence/arousal
-    enable_categorical_emotion=False,       # Disable slower categorical emotions for real-time
-    enable_turn_metadata=True,              # Track questions, interruptions, pauses
-    enable_speaker_stats=False,             # Disable aggregate stats in streaming (compute post-hoc)
-    device="cpu",                           # Use CPU for lower latency
-    skip_existing=False,                    # Always enrich (no caching in streaming)
-)
-```
-
-**Integration with Base StreamingSession:**
-
-- `StreamingSession` handles temporal stitching (chunking → segments)
-- `AudioSegmentExtractor` loads audio once and caches file handles for efficiency
-- Each segment is enriched independently; enrichment errors are logged but don't block streaming
-- Final `Transcript` can be post-processed for speaker stats and turn metadata if needed
-
-### Streaming + Semantics (v1.7.0)
-
-Process semantic annotations in real-time as segments finalize, enabling live risk detection and intent extraction:
-
-```python
-from transcription import (
-    StreamingSession,
-    StreamConfig,
-    Segment,
-    Transcript,
-    save_transcript,
-)
-from transcription.streaming import StreamEventType
-from transcription.semantic import KeywordSemanticAnnotator
-
-# Initialize session and annotator
-session = StreamingSession(StreamConfig(max_gap_sec=1.0))
-annotator = KeywordSemanticAnnotator()
-final_segments: list[Segment] = []
-
-# Configuration for semantic processing
-SEMANTIC_CONTEXT_WINDOW = 5  # Keep last N segments for context
-context_buffer: list[Segment] = []
-
-# Process incoming ASR chunks
-for chunk in asr_chunks:
-    for event in session.ingest_chunk(chunk):
-        if event.type != StreamEventType.FINAL_SEGMENT:
-            continue
-
-        # Convert to Segment and add to context
-        stream_seg = event.segment
-        segment = Segment(
-            id=len(final_segments),
-            start=stream_seg.start,
-            end=stream_seg.end,
-            text=stream_seg.text,
-            speaker={"id": stream_seg.speaker_id} if stream_seg.speaker_id else None,
-        )
-        final_segments.append(segment)
-        context_buffer.append(segment)
-
-        # Keep sliding context window
-        if len(context_buffer) > SEMANTIC_CONTEXT_WINDOW:
-            context_buffer.pop(0)
-
-        # Build incremental transcript from context
-        transcript = Transcript(
-            file_name="live.wav",
-            language="en",
-            segments=list(context_buffer)
-        )
-
-        # Run semantic annotation on growing transcript
-        annotated = annotator.annotate(transcript)
-        semantic = (annotated.annotations or {}).get("semantic", {})
-
-        # Real-time event detection
-        risk_tags = semantic.get("risk_tags", [])
-        if "escalation" in risk_tags:
-            print(f"ALERT: Escalation detected at {stream_seg.start:.1f}s")
-            # Trigger: notification, route to supervisor, etc.
-
-        if "churn_risk" in risk_tags:
-            print(f"WARNING: Churn risk at {stream_seg.start:.1f}s")
-            # Trigger: offer retention, escalation queue, etc.
-
-        # Extract live action items
-        for action in semantic.get("actions", []):
-            print(f"ACTION ITEM: {action['text']} (speaker={action['speaker_id']} at {stream_seg.start:.1f}s)")
-
-        # Extract keywords for filtering
-        keywords = semantic.get("keywords", [])
-        if keywords:
-            print(f"Keywords detected: {', '.join(keywords)}")
-
-# Flush remaining segments
-for event in session.end_of_stream():
-    if event.type == StreamEventType.FINAL_SEGMENT:
-        stream_seg = event.segment
-        segment = Segment(
-            id=len(final_segments),
-            start=stream_seg.start,
-            end=stream_seg.end,
-            text=stream_seg.text,
-            speaker={"id": stream_seg.speaker_id} if stream_seg.speaker_id else None,
-        )
-        final_segments.append(segment)
-
-# Build and save final transcript with full annotations
-final_transcript = Transcript(
-    file_name="live.wav",
-    language="en",
-    segments=final_segments
-)
-annotated_final = annotator.annotate(final_transcript)
-save_transcript(annotated_final, "output.json")
-```
-
-**Context Window Configuration:**
-
-```python
-# Semantic processing tuning
-class SemanticStreamingConfig:
-    """Configuration for streaming semantic annotation."""
-    context_window_size: int = 5          # Number of recent segments to analyze
-    min_segment_confidence: float = 0.8   # Only process high-confidence segments
-    dedup_keywords: bool = True            # Avoid repeated keyword alerts
-    min_risk_score: float = 0.6            # Threshold for risk tag emission
-```
-
-**Turn Detection and Semantic Events:**
-
-```python
-# Extract turns incrementally for speaker-aware semantic analysis
-turns_buffer: list[dict] = []
-
-def on_semantic_event(semantic_data: dict, segment: Segment) -> None:
-    """Process semantic event with speaker context."""
-    speaker_id = segment.speaker.get("id") if segment.speaker else None
-
-    # Classify event type
-    if semantic_data.get("risk_tags"):
-        event_type = "risk"
-    elif semantic_data.get("actions"):
-        event_type = "action"
-    else:
-        event_type = "semantic"
-
-    # Emit with context
-    emit_streaming_event({
-        "type": event_type,
-        "speaker": speaker_id,
-        "timestamp": segment.start,
-        "data": semantic_data,
-    })
-
-# Call when semantic annotation completes
-# on_semantic_event(semantic, segment)
-```
-
-### Streaming + Semantic Annotation (Existing Pattern)
-
-Combine streaming with semantic tagging to detect risks and intent in real-time. Build a transcript incrementally and run `KeywordSemanticAnnotator` on finalized segments:
-
-```python
-from transcription import (
-    StreamingSession,
-    StreamConfig,
-    Segment,
-    Transcript,
-    save_transcript,
-)
-from transcription.streaming import StreamEventType
-from transcription.semantic import KeywordSemanticAnnotator
-
-# Initialize streaming and annotation
-session = StreamingSession(StreamConfig(max_gap_sec=1.0))
-annotator = KeywordSemanticAnnotator()
-final_segments: list[Segment] = []
-
-# Process incoming ASR chunks
-for chunk in asr_chunks:
-    for event in session.ingest_chunk(chunk):
-        if event.type != StreamEventType.FINAL_SEGMENT:
-            continue
-
-        # Convert StreamSegment → Segment
-        stream_seg = event.segment
-        segment = Segment(
-            id=len(final_segments),
-            start=stream_seg.start,
-            end=stream_seg.end,
-            text=stream_seg.text,
-            speaker={"id": stream_seg.speaker_id} if stream_seg.speaker_id else None,
-        )
-        final_segments.append(segment)
-
-        # Build growing transcript
-        transcript = Transcript(
-            file_name="live.wav",
-            language="en",
-            segments=list(final_segments)
-        )
-
-        # Run annotation on finalized segments
-        annotated = annotator.annotate(transcript)
-        semantic = (annotated.annotations or {}).get("semantic", {})
-
-        # Check for risk tags
-        risk_tags = semantic.get("risk_tags", [])
-        if "escalation" in risk_tags:
-            print("⚠️  Escalation detected - route to supervisor")
-        if "churn_risk" in risk_tags:
-            print("⚠️  Churn risk - offer retention options")
-
-        # Extract actions and keywords
-        for action in semantic.get("actions", []):
-            print(f"Action: {action['text']} (speaker={action['speaker_id']})")
-
-# Flush remaining partial at end of stream
-for event in session.end_of_stream():
-    if event.type == StreamEventType.FINAL_SEGMENT:
-        # Same conversion and annotation logic
-        stream_seg = event.segment
-        segment = Segment(
-            id=len(final_segments),
-            start=stream_seg.start,
-            end=stream_seg.end,
-            text=stream_seg.text,
-            speaker={"id": stream_seg.speaker_id} if stream_seg.speaker_id else None,
-        )
-        final_segments.append(segment)
-        transcript = Transcript(
-            file_name="live.wav",
-            language="en",
-            segments=list(final_segments)
-        )
-        annotated = annotator.annotate(transcript)
-        # Process semantic annotations...
-
-# Save final transcript
-save_transcript(annotated, "output.json")
-```
-
-**Key points:**
-- Only process `final_segment` events for stable semantic tags (skip `partial_segment`)
-- Rebuild `Transcript` incrementally as segments finalize
-- `risk_tags` include: `escalation`, `churn_risk`, `pricing`, etc.
-- See [Pattern 7: Streaming Semantics](./LLM_PROMPT_PATTERNS.md#pattern-7-streaming-semantics-for-real-time-analysis) in LLM_PROMPT_PATTERNS.md for routing prompts by semantic tags
-
-### CLI exports & validation
-
-After transcribing, export/share and schema-check the JSON:
-
-```bash
-uv run slower-whisper export transcript.json --format csv --unit turns  # csv/html/vtt/textgrid
-uv run slower-whisper validate transcript.json                          # uses built-in v2 schema
-```
-
-WebVTT exports preserve segment or turn text whitespace. Ordinary line feeds remain
-raw for converter compatibility. Carriage returns and line feeds beside empty or
-whitespace-only lines use character references so paragraphs remain inside their
-original cue; literal markup and entity text remain escaped. FFmpeg 7.1.5 preserves
-ordinary line feeds but retains numeric references literally when converting to
-SRT, so paragraph/CR fidelity requires a reader supporting those references.
-Speaker labels use the same escaping, and cue timestamps retain their existing
-millisecond rounding.
-
-More examples: metrics/KPIs (`docs/METRICS_EXAMPLES.md`) and PII masking (`docs/REDACTION.md`).
+See [streaming architecture](STREAMING_ARCHITECTURE.md) for optional in-process callbacks and the distinction between component and service events.
 
 ## Configuration
 
@@ -1188,63 +509,13 @@ if segment.audio_state:
     print(emotion["arousal"]["level"])    # "high", "low", "medium"
 ```
 
-## CLI Quick Reference
+## CLI quick reference
 
-Use the unified `slower-whisper` entry point with subcommands.
-
-### Transcribe
+Follow the [CLI reference](CLI_REFERENCE.md) for current options. To validate and export an existing file, use the same environment as the Python package.
 
 ```bash
-uv run slower-whisper transcribe [OPTIONS]
-```
-
-| Option | Default | Notes |
-|--------|---------|-------|
-| `--root PATH` | `.` | Project root with `raw_audio/` |
-| `--config FILE` | `None` | Merge order: CLI > file > env > defaults |
-| `--model NAME` | `large-v3` | Whisper model |
-| `--device {cuda,cpu}` | `cuda` | Auto-fallbacks to CPU if GPU load fails |
-| `--compute-type TYPE` | auto (`float16` on CUDA, `int8` on CPU) | Override faster-whisper precision |
-| `--language CODE` | auto | Force language |
-| `--task {transcribe,translate}` | `transcribe` | Translate outputs English |
-| `--vad-min-silence-ms INT` | `500` | VAD split threshold |
-| `--beam-size INT` | `5` | Beam search size |
-| `--skip-existing-json / --no-skip-existing-json` | `True` | Reuse existing JSON |
-| `--enable-diarization` | `False` | Experimental speaker diarization (pyannote) |
-| `--diarization-device {auto,cuda,cpu}` | `auto` | Device for diarization |
-| `--min-speakers INT` | `None` | Lower bound hint |
-| `--max-speakers INT` | `None` | Upper bound hint |
-| `--overlap-threshold FLOAT` | `0.3` | Min overlap to assign a speaker |
-
-Quick starts:
-
-```bash
-uv run slower-whisper transcribe --language en
-uv run slower-whisper transcribe --enable-diarization --min-speakers 2 --max-speakers 4
-```
-
-### Enrich
-
-```bash
-uv run slower-whisper enrich [OPTIONS]
-```
-
-| Option | Default | Notes |
-|--------|---------|-------|
-| `--root PATH` | `.` | Project root with `whisper_json/` + `input_audio/` |
-| `--config FILE` | `None` | Merge order: CLI > file > env > defaults |
-| `--skip-existing / --no-skip-existing` | `True` | Skip segments with `audio_state` |
-| `--enable-prosody / --no-enable-prosody` | `True` | Pitch/energy/rate/pauses |
-| `--enable-emotion / --no-enable-emotion` | `True` | Dimensional emotion |
-| `--enable-categorical-emotion / --no-enable-categorical-emotion` | `False` | Categorical emotion (slower) |
-| `--device {cpu,cuda}` | `cpu` | Device for emotion models |
-
-Quick starts:
-
-```bash
-uv run slower-whisper enrich
-uv run slower-whisper enrich --enable-categorical-emotion --device cuda
-uv run slower-whisper enrich --no-enable-emotion   # prosody only
+slower-whisper validate whisper_json/meeting.json
+slower-whisper export whisper_json/meeting.json --format vtt --output meeting.vtt
 ```
 
 ## Chunking for RAG
@@ -1298,7 +569,7 @@ Build stable, turn-aware chunks for retrieval applications.
 
 **Signature:**
 
-```python
+```text
 build_chunks(transcript: Transcript, config: ChunkingConfig) -> list[Chunk]
 ```
 
@@ -1572,7 +843,7 @@ Full conversation rendering with optional metadata header and audio cues.
 
 **Signature:**
 
-```python
+```text
 render_conversation_for_llm(
     transcript: Transcript,
     mode: str = "turns",
@@ -1625,7 +896,7 @@ Token-constrained rendering for tight LLM contexts. Omits timestamps and audio c
 
 **Signature:**
 
-```python
+```text
 render_conversation_compact(
     transcript: Transcript,
     max_tokens: int | None = None,
@@ -1664,7 +935,7 @@ Render a single segment with optional speaker and audio cues.
 
 **Signature:**
 
-```python
+```text
 render_segment(
     segment: Segment,
     include_audio_cues: bool = True,
@@ -1709,7 +980,7 @@ Turn-level rendering with aggregated audio cues and metadata for advanced LLM an
 
 **Signature:**
 
-```python
+```text
 to_turn_view(
     transcript: Transcript,
     turns: list[dict[str, Any] | Any] | None = None,
@@ -1770,7 +1041,7 @@ Generate per-speaker analytics summary for LLM context.
 
 **Signature:**
 
-```python
+```text
 to_speaker_summary(
     transcript: Transcript,
     speaker_stats: list[dict[str, Any] | Any] | None = None,

@@ -1,391 +1,203 @@
 #!/usr/bin/env python3
-"""
-Verify all code examples from documentation files.
+"""Check current guides against the project API without executing their examples."""
 
-This script extracts Python code blocks from README.md, docs/ARCHITECTURE.md,
-and docs/API_QUICK_REFERENCE.md and validates them for:
-- Syntax correctness
-- Import correctness (matching actual exports)
-- Function signature correctness
-- Variable name consistency
-"""
+from __future__ import annotations
 
 import ast
+import contextlib
+import inspect
+import io
 import re
+import shlex
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# Add current dir to path
-sys.path.insert(0, str(Path(__file__).parent))
+ROOT = Path(__file__).resolve().parents[1]
+GUIDES = (
+    "README.md",
+    "docs/ARCHITECTURE.md",
+    "docs/API_QUICK_REFERENCE.md",
+    "docs/API_SERVICE.md",
+    "docs/CLI_REFERENCE.md",
+    "docs/EVENT_ENVELOPE_SPEC.md",
+    "docs/FASTER_WHISPER_MIGRATION.md",
+    "docs/GPU_SETUP.md",
+    "docs/INSTALL.md",
+    "docs/INSTALLED_PRODUCT.md",
+    "docs/MIGRATION_GUIDE.md",
+    "docs/MIGRATION_V2.md",
+    "docs/PERFORMANCE.md",
+    "docs/QUICKSTART.md",
+    "docs/STREAMING_ARCHITECTURE.md",
+    "docs/STREAMING_API.md",
+)
+REMOVED = re.compile(
+    r"(?<![\w-])(?:transcribe_pipeline\.py|audio_enrich\.py|scripts\.(?:audio_enrich|transcribe_pipeline)"
+    r"|slower-whisper-enrich|--enrich-config)(?![\w-])"
+)
+FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 
 
-@dataclass
-class CodeExample:
-    """A code example extracted from documentation."""
+def fenced_blocks(content: str) -> Iterator[tuple[int, str, str]]:
+    """Yield opener line, language and contents, including CommonMark's longer closes."""
+    lines = enumerate(content.splitlines(keepends=True), 1)
+    for number, line in lines:
+        match = FENCE_OPEN.match(line)
+        if not match:
+            continue
+        indent, marker, info = match.groups()
+        if marker[0] == "`" and "`" in info:
+            continue
+        language = info.strip().split(maxsplit=1)[0].lower() if info.strip() else ""
+        close = re.compile(r"^ {0,3}" + marker[0] + "{" + str(len(marker)) + r",}[ \t]*$")
+        body = []
+        for _, line in lines:
+            if close.match(line):
+                break
+            trim = min(len(indent), len(line) - len(line.lstrip(" ")))
+            body.append(line[trim:])
+        yield number, language, "".join(body)
 
-    source_file: str
-    line_number: int
-    code: str
-    language: str
-    context: str = ""
 
-
-@dataclass
-class ValidationIssue:
-    """An issue found during validation."""
-
-    example: CodeExample
-    severity: str  # "error", "warning", "info"
+@dataclass(frozen=True)
+class Issue:
+    path: Path
+    line: int
     message: str
-    suggestion: str = ""
+
+    def __str__(self) -> str:
+        return f"{self.path}:{self.line}: {self.message}"
 
 
-class ExampleExtractor:
-    """Extract code examples from markdown files."""
-
-    def __init__(self):
-        self.examples: list[CodeExample] = []
-
-    def extract_from_file(self, file_path: Path) -> list[CodeExample]:
-        """Extract all code blocks from a markdown file."""
-        examples = []
-
-        with open(file_path, encoding="utf-8") as f:
-            content = f.read()
-
-        # Find code blocks with ```language and ```
-        pattern = r"```(\w+)?\n(.*?)```"
-        matches = re.finditer(pattern, content, re.DOTALL)
-
-        for match in matches:
-            language = match.group(1) or "text"
-            code = match.group(2)
-
-            # Get line number
-            line_number = content[: match.start()].count("\n") + 1
-
-            # Get context (previous heading)
-            context = self._get_context(content, match.start())
-
-            if language in ("python", "py", "bash", "sh", "json", "text"):
-                examples.append(
-                    CodeExample(
-                        source_file=file_path.name,
-                        line_number=line_number,
-                        code=code,
-                        language=language,
-                        context=context,
-                    )
-                )
-
-        self.examples.extend(examples)
-        return examples
-
-    def _get_context(self, content: str, position: int) -> str:
-        """Find the previous markdown heading before this position."""
-        before = content[:position]
-        # Find last heading
-        heading_pattern = r"^#{1,6}\s+(.+)$"
-        matches = list(re.finditer(heading_pattern, before, re.MULTILINE))
-        if matches:
-            return matches[-1].group(1).strip()
-        return ""
+def current_files(root: Path) -> Iterator[Path]:
+    """The archive and named historical release records preserve prior interfaces."""
+    yield Path("README.md")
+    for directory in ("docs", "examples"):
+        for path in sorted((root / directory).rglob("*")):
+            if path.suffix not in {".md", ".py", ".sh", ".ipynb", ".rst", ".mjs"}:
+                continue
+            rel = path.relative_to(root)
+            if rel.parts[:2] == ("docs", "archive"):
+                continue
+            if rel.parts[:2] == ("docs", "releases") and path.name in {
+                "FINAL_VERIFICATION_CHECKLIST.md",
+                "RELEASE_CHECKLIST_v2.0.0.md",
+                "v1.0.0-release-notes.md",
+            }:
+                continue
+            yield rel
 
 
-class CodeValidator:
-    """Validate code examples for correctness."""
+def check_removed(path: Path, content: str) -> Iterator[Issue]:
+    """Also scan prose, help text, shell fragments and workflow error messages."""
+    for number, line in enumerate(content.splitlines(), 1):
+        historical = (
+            path == Path("docs/MIGRATION_V2.md")
+            and line.startswith("| `")
+            and line.count("|") >= 3
+            and REMOVED.fullmatch(line.split("|", 2)[1].strip().strip("`"))
+        )
+        if historical:
+            # Only the first cell records a removed v1 name. The replacement
+            # column, code fences and surrounding instructions remain checked.
+            line = line.split("|", 2)[-1]
+        for match in REMOVED.finditer(line):
+            yield Issue(path, number, f"removed CLI interface {match[0]!r}")
 
-    def __init__(self):
-        # Get actual exports from transcription package
-        self.actual_exports = self._get_actual_exports()
 
-    def _get_actual_exports(self) -> dict[str, Any]:
-        """Get the actual exports from the transcription package."""
+def check_python(path: Path, line: int, snippet: str, exports: dict[str, Any]) -> Iterator[Issue]:
+    try:
+        tree = ast.parse(snippet)
+    except SyntaxError as error:
+        yield Issue(path, line + (error.lineno or 1), error.msg)
+        return
+
+    names = exports.copy()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "transcription":
+            for alias in node.names:
+                if alias.name not in exports:
+                    yield Issue(path, line + node.lineno, f"unknown public import {alias.name}")
+                else:
+                    names[alias.asname or alias.name] = exports[alias.name]
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        target = names.get(node.func.id)
+        if not callable(target) or any(isinstance(a, ast.Starred) for a in node.args):
+            continue
+        if any(k.arg is None for k in node.keywords):
+            continue
         try:
-            # Import the package dynamically
-            import transcription
-
-            exports = {
-                # Functions
-                "transcribe_directory": transcription.transcribe_directory,
-                "transcribe_file": transcription.transcribe_file,
-                "enrich_directory": transcription.enrich_directory,
-                "enrich_transcript": transcription.enrich_transcript,
-                "load_transcript": transcription.load_transcript,
-                "save_transcript": transcription.save_transcript,
-                # Config
-                "TranscriptionConfig": transcription.TranscriptionConfig,
-                "EnrichmentConfig": transcription.EnrichmentConfig,
-                # Models
-                "Transcript": transcription.Transcript,
-                "Segment": transcription.Segment,
-            }
-
-            # Also check __all__
-            if hasattr(transcription, "__all__"):
-                print(f"[info] transcription.__all__ = {transcription.__all__}")
-
-            return exports
-
-        except Exception as e:
-            print(f"[warn] Could not import transcription package: {e}")
-            return {}
-
-    def validate_python_code(self, example: CodeExample) -> list[ValidationIssue]:
-        """Validate a Python code example."""
-        issues = []
-
-        # 1. Check syntax
+            signature = inspect.signature(target)
+        except (ValueError, TypeError):  # Some extension types lack Python signatures.
+            continue
         try:
-            ast.parse(example.code)
-        except SyntaxError as e:
-            issues.append(
-                ValidationIssue(
-                    example=example,
-                    severity="error",
-                    message=f"Syntax error: {e.msg} at line {e.lineno}",
-                    suggestion="Fix the syntax error",
-                )
-            )
-            return issues  # Can't continue if syntax is invalid
-
-        # 2. Check imports
-        tree = ast.parse(example.code)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                if node.module == "transcription":
-                    # Check each imported name
-                    for alias in node.names:
-                        name = alias.name
-                        if name not in self.actual_exports:
-                            issues.append(
-                                ValidationIssue(
-                                    example=example,
-                                    severity="error",
-                                    message=f"Import '{name}' not found in transcription package",
-                                    suggestion=f"Available: {', '.join(sorted(self.actual_exports.keys()))}",
-                                )
-                            )
-
-        # 3. Check function signatures (basic check for known functions)
-        issues.extend(self._check_function_calls(example, tree))
-
-        return issues
-
-    def _check_function_calls(self, example: CodeExample, tree: ast.AST) -> list[ValidationIssue]:
-        """Check if function calls match expected signatures."""
-        issues = []
-
-        # Known function signatures (simplified)
-        expected_signatures = {
-            "transcribe_directory": {"required_args": 2, "params": ["root", "config"]},
-            "transcribe_file": {
-                "required_args": 3,
-                "params": ["audio_path", "root", "config"],
-            },
-            "enrich_directory": {"required_args": 2, "params": ["root", "config"]},
-            "enrich_transcript": {
-                "required_args": 3,
-                "params": ["transcript", "audio_path", "config"],
-            },
-            "load_transcript": {"required_args": 1, "params": ["json_path"]},
-            "save_transcript": {"required_args": 2, "params": ["transcript", "json_path"]},
-        }
-
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Name):
-                    func_name = node.func.id
-                    if func_name in expected_signatures:
-                        expected = expected_signatures[func_name]
-                        num_args = len(node.args) + len(node.keywords)
-
-                        # Allow for keyword arguments
-                        if num_args < expected["required_args"] - 1:
-                            issues.append(
-                                ValidationIssue(
-                                    example=example,
-                                    severity="warning",
-                                    message=f"Function '{func_name}' expects {expected['required_args']} arguments, found {num_args}",
-                                    suggestion=f"Expected: {func_name}({', '.join(expected['params'])})",
-                                )
-                            )
-
-        return issues
-
-    def validate_bash_code(self, example: CodeExample) -> list[ValidationIssue]:
-        """Validate a bash/shell code example."""
-        issues = []
-
-        # Check for common issues
-        lines = example.code.strip().split("\n")
-
-        for line in lines:
-            # Check if using old CLI style
-            if "python transcribe_pipeline.py" in line or "python audio_enrich.py" in line:
-                issues.append(
-                    ValidationIssue(
-                        example=example,
-                        severity="warning",
-                        message="Using legacy CLI style",
-                        suggestion="Consider using: uv run slower-whisper transcribe/enrich",
-                    )
-                )
-
-            # Check for deprecated command
-            if "slower-whisper-enrich" in line:
-                issues.append(
-                    ValidationIssue(
-                        example=example,
-                        severity="warning",
-                        message="Using deprecated 'slower-whisper-enrich' command",
-                        suggestion="Use: uv run slower-whisper enrich",
-                    )
-                )
-
-        return issues
-
-    def validate_example(self, example: CodeExample) -> list[ValidationIssue]:
-        """Validate a code example based on its language."""
-        if example.language in ("python", "py"):
-            return self.validate_python_code(example)
-        elif example.language in ("bash", "sh"):
-            return self.validate_bash_code(example)
-        else:
-            return []
+            signature.bind(*node.args, **{k.arg: k.value for k in node.keywords if k.arg})
+        except TypeError as error:
+            yield Issue(path, line + node.lineno, f"{node.func.id}() {error}")
 
 
-def main():
-    """Main validation script."""
-    print("=" * 80)
-    print("CODE EXAMPLE VALIDATION REPORT")
-    print("=" * 80)
-    print()
+def check_cli(path: Path, line: int, code: str, parser: Any) -> Iterator[Issue]:
+    """Parse standalone commands only. Never execute a shell or run command handlers."""
+    for offset, command in enumerate(code.replace("\\\n", " ").splitlines(), 1):
+        if not re.match(r"\s*(?:uv run )?slower-whisper\s", command):
+            continue
+        try:
+            args = shlex.split(command, comments=True)
+        except ValueError as error:
+            yield Issue(path, line + offset, str(error))
+            continue
+        args = args[args.index("slower-whisper") + 1 :]
+        if not args or any(token in args for token in ("|", "&&", ">", ">>")):
+            continue
+        output = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
+                parser.parse_args(args)
+        except SystemExit as error:
+            if error.code != 0:
+                yield Issue(path, line + offset, output.getvalue().strip().splitlines()[-1])
 
-    # Files to check
-    doc_files = [
-        Path("README.md"),
-        Path("docs/ARCHITECTURE.md"),
-        Path("docs/API_QUICK_REFERENCE.md"),
-    ]
 
-    # Extract examples
-    extractor = ExampleExtractor()
-    all_examples = []
+def verify(root: Path) -> list[Issue]:
+    import transcription
+    from transcription.cli import build_parser
 
-    for doc_file in doc_files:
-        if doc_file.exists():
-            examples = extractor.extract_from_file(doc_file)
-            all_examples.extend(examples)
-            print(f"[{doc_file}] Found {len(examples)} code blocks")
-        else:
-            print(f"[warn] File not found: {doc_file}")
+    parser = build_parser()
+    exports = {name: getattr(transcription, name) for name in transcription.__all__}
+    issues = []
+    guides = {Path(guide) for guide in GUIDES}
+    for path in sorted(guides.union(current_files(root))):
+        if not (root / path).is_file():
+            issues.append(Issue(path, 1, "guide is missing"))
+            continue
+        content = (root / path).read_text(encoding="utf-8")
+        issues.extend(check_removed(path, content))
+        if path not in guides:
+            continue
+        for line, language, snippet in fenced_blocks(content):
+            if language in {"python", "py"}:
+                issues.extend(check_python(path, line, snippet, exports))
+            if language in {"bash", "sh", "shell"}:
+                issues.extend(check_cli(path, line, snippet, parser))
+    return issues
 
-    print(f"\nTotal code blocks: {len(all_examples)}")
-    print()
 
-    # Filter to Python examples only
-    python_examples = [e for e in all_examples if e.language in ("python", "py")]
-    bash_examples = [e for e in all_examples if e.language in ("bash", "sh")]
-
-    print(f"Python examples: {len(python_examples)}")
-    print(f"Bash examples: {len(bash_examples)}")
-    print()
-
-    # Validate
-    validator = CodeValidator()
-    all_issues = []
-
-    print("=" * 80)
-    print("VALIDATION RESULTS")
-    print("=" * 80)
-    print()
-
-    # Validate Python examples
-    valid_count = 0
-    for example in python_examples:
-        issues = validator.validate_example(example)
-        if not issues:
-            valid_count += 1
-        else:
-            all_issues.extend(issues)
-
-    # Validate Bash examples
-    bash_issues_count = 0
-    for example in bash_examples:
-        issues = validator.validate_example(example)
-        if issues:
-            bash_issues_count += len(issues)
-        all_issues.extend(issues)
-
-    # Summary
-    print(f"✓ Valid Python examples: {valid_count}/{len(python_examples)}")
-    print(f"✗ Python examples with issues: {len(python_examples) - valid_count}")
-    print(f"⚠ Bash examples with warnings: {bash_issues_count}")
-    print()
-
-    # Report issues
-    if all_issues:
-        print("=" * 80)
-        print("ISSUES FOUND")
-        print("=" * 80)
-        print()
-
-        # Group by severity
-        errors = [i for i in all_issues if i.severity == "error"]
-        warnings = [i for i in all_issues if i.severity == "warning"]
-
-        if errors:
-            print(f"ERRORS ({len(errors)}):")
-            print("-" * 80)
-            for issue in errors:
-                print(
-                    f"\n[{issue.example.source_file}:{issue.example.line_number}] {issue.example.context}"
-                )
-                print(f"  {issue.message}")
-                if issue.suggestion:
-                    print(f"  → {issue.suggestion}")
-                print("\n  Code:")
-                for line in issue.example.code.split("\n")[:5]:
-                    print(f"    {line}")
-                if len(issue.example.code.split("\n")) > 5:
-                    print("    ...")
-
-        if warnings:
-            print(f"\n\nWARNINGS ({len(warnings)}):")
-            print("-" * 80)
-            for issue in warnings:
-                print(
-                    f"\n[{issue.example.source_file}:{issue.example.line_number}] {issue.example.context}"
-                )
-                print(f"  {issue.message}")
-                if issue.suggestion:
-                    print(f"  → {issue.suggestion}")
-
-    else:
-        print("✓ No issues found! All examples are valid.")
-
-    print()
-    print("=" * 80)
-    print("DETAILED EXAMPLE LISTING")
-    print("=" * 80)
-    print()
-
-    # List all Python examples with their status
-    for i, example in enumerate(python_examples, 1):
-        issues = validator.validate_example(example)
-        status = "✓" if not issues else "✗"
-        print(f"{status} Example #{i}: [{example.source_file}:{example.line_number}]")
-        print(f"  Context: {example.context}")
-        print(f"  Lines: {len(example.code.splitlines())}")
-        if issues:
-            print(f"  Issues: {len(issues)} ({', '.join(i.severity for i in issues)})")
-        print()
-
-    return 0 if not errors else 1
+def main() -> int:
+    # CI invokes this script with -I from a fresh wheel-only environment.
+    if not sys.flags.isolated:
+        sys.path.insert(0, str(ROOT))
+    issues = verify(ROOT)
+    for issue in issues:
+        print(issue, file=sys.stderr)
+    print(
+        f"Checked {len(GUIDES)} guides and current documentation and examples. {len(issues)} issues."
+    )
+    return int(bool(issues))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
