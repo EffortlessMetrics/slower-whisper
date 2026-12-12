@@ -147,3 +147,18 @@ def test_raw_and_minimal_are_explicitly_unredacted(tmp_path):
         assert EMAIL in json.loads(path.read_text(encoding="utf-8"))["segments"][0]["text"]
         assert not path.with_suffix(".redaction_report.json").exists()
     assert doc.meta == {"notes": EMAIL, "source": EMAIL}
+
+
+def test_report_directory_stops_export_before_replacing_a_previous_copy(tmp_path):
+    source = tmp_path / "original.json"
+    output = tmp_path / "copy.json"
+    directory = output.with_suffix(".redaction_report.json")
+    writers.write_json(example(), source)
+    output.write_bytes(b"previous")
+    directory.mkdir()
+    args = ["privacy", "export", str(source), "-o", str(output)]
+    assert cli.main(args) == 1
+    assert directory.is_dir() and output.read_bytes() == b"previous"
+    assert cli.main([*args, "--no-report"]) == 0
+    assert directory.is_dir() and output.read_bytes() != b"previous"
+    assert EMAIL not in output.read_text(encoding="utf-8")
