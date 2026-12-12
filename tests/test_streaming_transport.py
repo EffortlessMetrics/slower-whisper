@@ -332,26 +332,16 @@ def test_decode_is_strict_and_enforces_exact_decoded_bound() -> None:
 
 
 def test_event_durability_keeps_finality_and_errors_durable() -> None:
-    assert (
-        event_durability(_event(1, ServerMessageType.PARTIAL))
-        is EventDurability.COALESCIBLE
-    )
-    assert (
-        event_durability(_event(2, ServerMessageType.PONG))
-        is EventDurability.TRANSIENT
-    )
-    assert (
-        event_durability(_event(3, ServerMessageType.FINALIZED))
-        is EventDurability.DURABLE
-    )
-    assert (
-        event_durability(_event(4, ServerMessageType.ERROR))
-        is EventDurability.DURABLE
-    )
+    assert event_durability(_event(1, ServerMessageType.PARTIAL)) is EventDurability.COALESCIBLE
+    assert event_durability(_event(2, ServerMessageType.PONG)) is EventDurability.TRANSIENT
+    assert event_durability(_event(3, ServerMessageType.FINALIZED)) is EventDurability.DURABLE
+    assert event_durability(_event(4, ServerMessageType.ERROR)) is EventDurability.DURABLE
 
 
 def test_route_has_no_direct_websocket_send_authority() -> None:
-    route_path = Path("transcription/service_runtime_streaming.py")
+    from transcription import service_runtime_streaming
+
+    route_path = Path(service_runtime_streaming.__file__)
     source = route_path.read_text(encoding="utf-8")
     tree = ast.parse(source)
 
@@ -377,3 +367,141 @@ def test_legacy_session_replay_is_disabled() -> None:
 
     assert session.get_events_for_resume(0) == ([], False)
     assert event.event_id == 1
+
+
+@pytest.mark.asyncio
+async def test_coalescing_keeps_global_order_and_one_actual_writer_task():
+    sent = []
+    writers = set()
+
+    async def send(frame):
+        writers.add(asyncio.current_task())
+        sent.append(frame["event_id"])
+
+    transport = OutboundEventController(send, limits=_limits())
+    stream_id = _event(1, ServerMessageType.PARTIAL).stream_id
+    transport.bind_stream(stream_id)
+    for item in [
+        _event(1, ServerMessageType.PARTIAL, segment_id="a"),
+        _event(2, ServerMessageType.FINALIZED, segment_id="b"),
+        _event(3, ServerMessageType.PARTIAL, segment_id="a"),
+    ]:
+        await transport.publish(item)
+    await transport.drain()
+    assert sent == [2, 3]
+    assert len(writers) == 1
+    assert [e.event_id for e in transport.replay_since(0)[0]] == [2, 3]
+    await transport.publish(_event(4, ServerMessageType.FINALIZED, segment_id="a"))
+    await transport.close()
+    assert [e.event_id for e in transport.replay_since(0)[0]] == [2, 4]
+
+
+@pytest.mark.asyncio
+async def test_replay_larger_than_queue_is_paced_and_not_recorded_again():
+    sent = []
+
+    async def send(frame):
+        sent.append(frame["event_id"])
+
+    transport = OutboundEventController(send, limits=_limits(max_queue_events=3, pressure_events=2))
+    events = [_event(n, ServerMessageType.FINALIZED) for n in range(1, 8)]
+    transport.bind_stream(events[0].stream_id)
+    await transport.publish_replay(events)
+    await transport.close()
+    assert sent == list(range(1, 8))
+    assert transport.metrics.max_queued_events <= 2
+    assert transport.replay_since(0) == ([], False)
+
+
+@pytest.mark.asyncio
+async def test_oversize_replacement_is_counted_as_dropped_and_keeps_old_candidate():
+    sent = []
+
+    async def send(frame):
+        sent.append(frame["event_id"])
+
+    transport = OutboundEventController(send, limits=_limits())
+    assert await transport.publish(_event(1, ServerMessageType.PARTIAL, segment_id="a"))
+    assert not await transport.publish(
+        _event(2, ServerMessageType.PARTIAL, segment_id="a", payload={"text": "x" * 18000})
+    )
+    await transport.close()
+    assert sent == [1]
+    assert transport.metrics.dropped_partials == 1
+    assert transport.metrics.coalesced_partials == 0
+
+
+@pytest.mark.parametrize("bad_value", [True, -1, "1", 1.5, None])
+def test_audio_sequence_is_not_lossily_coerced(bad_value):
+    with pytest.raises(ValueError, match="sequence"):
+        decode_audio_chunk_bounded({"data": "YQ==", "sequence": bad_value}, max_decoded_bytes=8)
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"max_queue_events": 5.1},
+        {"drain_timeout_sec": float("nan")},
+        {"max_active_sessions": True},
+        {"send_timeout_sec": float("inf")},
+    ],
+)
+def test_limits_reject_nonfinite_and_ambiguous_types(limits):
+    with pytest.raises(ValueError):
+        _limits(**limits)
+
+
+@pytest.mark.asyncio
+async def test_blocked_reader_wakes_immediately_after_write_failure():
+    reading = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def send(frame):
+        await reading.wait()
+        raise ConnectionError("gone")
+
+    async def receive():
+        try:
+            reading.set()
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    transport = OutboundEventController(send, limits=_limits())
+    await transport.publish(_event(1, ServerMessageType.SESSION_STARTED))
+    with pytest.raises(StreamingTransportDeliveryError):
+        await asyncio.wait_for(transport.receive(receive), 1)
+    assert cancelled.is_set()
+    assert transport.metrics.delivery_failures == 1
+    await transport.abort()
+
+
+@pytest.mark.asyncio
+async def test_receipt_distinguishes_production_delivery_and_replay():
+    async def send(frame):
+        pass
+
+    transport = OutboundEventController(send, limits=_limits())
+    start = _event(1, ServerMessageType.SESSION_STARTED)
+    transport.bind_stream(start.stream_id)
+    await transport.publish_many(
+        [
+            start,
+            _event(2, ServerMessageType.PARTIAL, segment_id="x"),
+            _event(3, ServerMessageType.PARTIAL, segment_id="x"),
+            _event(4, ServerMessageType.FINALIZED, segment_id="x"),
+        ]
+    )
+    await transport.drain()
+    replay, gap = transport.replay_since(1)
+    assert not gap
+    await transport.publish_replay(replay)
+    await transport.close()
+    receipt = transport.metrics_receipt()
+    assert receipt["partials_produced"] == 2
+    assert receipt["coalesced_partials"] == receipt["partials_delivered"] == 1
+    assert receipt["durable_produced"] == receipt["durable_delivered"] == 2
+    assert receipt["replayed_events"] == 1
+    assert receipt["durable_replay_events"] == 2
+    assert receipt["transient_replay_bytes"] == 0
+    assert receipt["queued_bytes"] == 0

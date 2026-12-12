@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import json
+import math
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -19,6 +20,7 @@ from .exceptions import (
     StreamingTransportCapacityError,
     StreamingTransportDeliveryError,
 )
+from .incremental_asr import IncrementalASRConfig
 from .streaming_ws import EventEnvelope, ServerMessageType, WebSocketStreamingSession
 
 SendCallable = Callable[[dict[str, Any]], Awaitable[None]]
@@ -46,11 +48,23 @@ class StreamingTransportLimits:
     max_durable_replay_bytes: int = 4 * 1024 * 1024
     max_transient_replay_events: int = 64
     max_transient_replay_bytes: int = 512 * 1024
-    max_decoded_audio_message_bytes: int = 512 * 1024
+    max_decoded_audio_message_bytes: int = IncrementalASRConfig().max_chunk_bytes
     max_session_duration_sec: float = 60.0 * 60.0
     max_active_sessions: int = 32
     send_timeout_sec: float = 30.0
     drain_timeout_sec: float = 30.0
+
+    @property
+    def max_message_bytes(self) -> int:
+        """Base64, including final padding, plus JSON framing and control fields."""
+        return ((self.max_decoded_audio_message_bytes + 2) // 3) * 4 + 2048
+
+    def asr_config(self) -> IncrementalASRConfig:
+        """A stricter wire limit must not change the VAD silence buffer."""
+        aligned = self.max_decoded_audio_message_bytes + self.max_decoded_audio_message_bytes % 2
+        return IncrementalASRConfig(
+            max_chunk_bytes=max(IncrementalASRConfig().max_chunk_bytes, aligned)
+        )
 
     def __post_init__(self) -> None:
         positive = {
@@ -70,7 +84,14 @@ class StreamingTransportLimits:
             "send_timeout_sec": self.send_timeout_sec,
             "drain_timeout_sec": self.drain_timeout_sec,
         }
-        invalid = [name for name, value in positive.items() if value <= 0]
+        invalid = [
+            name
+            for name, value in positive.items()
+            if type(value) not in (int, float)
+            or (not name.endswith("_sec") and type(value) is not int)
+            or not math.isfinite(value)
+            or value <= 0
+        ]
         if invalid:
             raise ValueError(f"Streaming transport limits must be positive: {invalid}")
         if self.pressure_events >= self.max_queue_events:
@@ -94,6 +115,13 @@ class StreamingTransportMetrics:
     enqueued_bytes: int = 0
     delivered_events: int = 0
     delivered_bytes: int = 0
+    partials_produced: int = 0
+    partials_delivered: int = 0
+    durable_produced: int = 0
+    durable_delivered: int = 0
+    replayed_events: int = 0
+    capacity_failures: int = 0
+    pressure_seconds: float = 0.0
     coalesced_partials: int = 0
     dropped_partials: int = 0
     pressure_waits: int = 0
@@ -147,6 +175,19 @@ class DeliveredReplayLedger:
         if self._stream_id is None or event.stream_id != self._stream_id:
             return
         entry = _ReplayEntry(event=event, size=size)
+        if event.segment_id is not None and event.type in {
+            ServerMessageType.PARTIAL,
+            ServerMessageType.FINALIZED,
+        }:
+            # Only the latest live revision for this segment is reconstructive.
+            for old in self._transient:
+                if (
+                    old.event.segment_id == event.segment_id
+                    and old.event.type is ServerMessageType.PARTIAL
+                ):
+                    self._transient.remove(old)
+                    self._transient_bytes -= old.size
+                    break
         if durability is EventDurability.DURABLE:
             self._durable.append(entry)
             self._durable_bytes += size
@@ -165,6 +206,14 @@ class DeliveredReplayLedger:
         ]
         entries.sort(key=lambda entry: entry.event.event_id)
         return [entry.event for entry in entries], gap_detected
+
+    def occupancy(self) -> dict[str, int]:
+        return {
+            "durable_replay_events": len(self._durable),
+            "durable_replay_bytes": self._durable_bytes,
+            "transient_replay_events": len(self._transient),
+            "transient_replay_bytes": self._transient_bytes,
+        }
 
     def _trim_durable(self) -> None:
         while (
@@ -196,6 +245,7 @@ class _PendingEvent:
     size: int
     durability: EventDurability
     replay_eligible: bool
+    replaying: bool
 
 
 def event_durability(event: EventEnvelope) -> EventDurability:
@@ -264,6 +314,7 @@ class OutboundEventController:
     async def start(self) -> None:
         if self._writer_task is not None:
             return
+        self._raise_if_unusable()
         self._writer_task = asyncio.create_task(
             self._writer_loop(),
             name="slower-whisper-websocket-writer",
@@ -278,6 +329,7 @@ class OutboundEventController:
         *,
         replay_eligible: bool = True,
         terminal: bool = False,
+        replaying: bool = False,
     ) -> bool:
         await self.start()
         encoded = event.to_dict()
@@ -287,24 +339,43 @@ class OutboundEventController:
             size=serialized_event_size(encoded),
             durability=event_durability(event),
             replay_eligible=replay_eligible,
+            replaying=replaying,
         )
         async with self._condition:
             self._raise_if_unusable()
-            if self._coalesce_pending_partial(item):
-                self._condition.notify_all()
-                return True
+            if not replaying:
+                if item.durability is EventDurability.DURABLE:
+                    self.metrics.durable_produced += 1
+                elif item.durability is EventDurability.COALESCIBLE:
+                    self.metrics.partials_produced += 1
+            if replay_eligible and self._coalesce_pending_partial(item):
+                # Append below, after intervening events. Replacing the old slot
+                # in place would send IDs 3, 2 for PARTIAL(1), ERROR(2), PARTIAL(3).
+                self.metrics.coalesced_partials += 1
             event_limit = self.limits.max_queue_events
             if not terminal:
                 event_limit -= self.limits.terminal_event_reserve
             byte_limit = self.limits.max_queue_bytes
             if not terminal:
                 byte_limit -= self.limits.terminal_byte_reserve
+            if not replay_eligible and item.size <= byte_limit:
+                # Replay history may be larger than the live transport queue.
+                # Pace already delivered events instead of dropping or coalescing.
+                while (
+                    len(self._queue) >= event_limit or self._queued_bytes + item.size > byte_limit
+                ):
+                    self.metrics.pressure_waits += 1
+                    wait_start = time.monotonic()
+                    await self._condition.wait()
+                    self.metrics.pressure_seconds += time.monotonic() - wait_start
+                    self._raise_if_unusable()
             over_events = len(self._queue) >= event_limit
             over_bytes = self._queued_bytes + item.size > byte_limit
             if over_events or over_bytes:
-                if item.durability is EventDurability.COALESCIBLE:
+                if replay_eligible and item.durability is EventDurability.COALESCIBLE:
                     self.metrics.dropped_partials += 1
                     return False
+                self.metrics.capacity_failures += 1
                 raise StreamingTransportCapacityError(
                     "Outbound WebSocket queue capacity exceeded",
                     context={
@@ -340,13 +411,14 @@ class OutboundEventController:
 
     async def publish_replay(self, events: list[EventEnvelope]) -> None:
         for event in events:
-            await self.publish(event, replay_eligible=False)
+            await self.publish(event, replay_eligible=False, replaying=True)
 
     async def publish_terminal(self, event: EventEnvelope) -> None:
         await self.publish(event, terminal=True)
 
     async def wait_below_pressure(self) -> None:
         async with self._condition:
+            wait_start = time.monotonic()
             waited = False
             while (
                 len(self._queue) >= self.limits.pressure_events
@@ -357,7 +429,30 @@ class OutboundEventController:
                 await self._condition.wait()
             if waited:
                 self.metrics.pressure_waits += 1
+                self.metrics.pressure_seconds += time.monotonic() - wait_start
             self._raise_if_unusable()
+
+    async def receive(self, read: Callable[[], Awaitable[str]]) -> Any:
+        """Pause reads under pressure and wake a blocked reader on writer loss."""
+        await self.start()
+        await self.wait_below_pressure()
+        writer = self._writer_task
+        assert writer is not None
+        incoming = asyncio.ensure_future(read())
+        try:
+            done, _ = await asyncio.wait((incoming, writer), return_when=asyncio.FIRST_COMPLETED)
+            if writer in done:
+                self._raise_if_unusable()
+                raise StreamingTransportDeliveryError("WebSocket writer has stopped")
+            text = incoming.result()
+        finally:
+            if not incoming.done():
+                incoming.cancel()
+            await asyncio.gather(incoming, return_exceptions=True)
+        limit = self.limits.max_message_bytes
+        if len(text) > limit or len(text.encode("utf-8")) > limit:
+            raise StreamingInboundLimitError("WebSocket message exceeds the server limit")
+        return json.loads(text)
 
     async def drain(self) -> None:
         await self.start()
@@ -415,6 +510,7 @@ class OutboundEventController:
 
     def metrics_receipt(self) -> dict[str, Any]:
         receipt = asdict(self.metrics)
+        receipt.update(self.replay.occupancy())
         receipt.update(
             {
                 "queued_events": len(self._queue),
@@ -427,34 +523,20 @@ class OutboundEventController:
         return receipt
 
     def _coalesce_pending_partial(self, item: _PendingEvent) -> bool:
-        if (
-            item.durability is not EventDurability.COALESCIBLE
-            or item.event.segment_id is None
-        ):
+        if item.durability is not EventDurability.COALESCIBLE or item.event.segment_id is None:
             return False
-        for index in range(len(self._queue) - 1, -1, -1):
-            existing = self._queue[index]
+        for existing in reversed(self._queue):
             if (
-                existing.durability is EventDurability.COALESCIBLE
+                existing.replay_eligible
+                and existing.durability is EventDurability.COALESCIBLE
+                and existing.event.stream_id == item.event.stream_id
                 and existing.event.segment_id == item.event.segment_id
             ):
-                replacement_bytes = self._queued_bytes - existing.size + item.size
-                ordinary_byte_limit = (
-                    self.limits.max_queue_bytes
-                    - self.limits.terminal_byte_reserve
-                )
-                if replacement_bytes > ordinary_byte_limit:
-                    self.metrics.dropped_partials += 1
-                    return True
-                self._queued_bytes = replacement_bytes
-                self._queue[index] = item
-                self.metrics.coalesced_partials += 1
-                self.metrics.enqueued_events += 1
-                self.metrics.enqueued_bytes += item.size
-                self.metrics.max_queued_bytes = max(
-                    self.metrics.max_queued_bytes,
-                    self._queued_bytes,
-                )
+                limit = self.limits.max_queue_bytes - self.limits.terminal_byte_reserve
+                if self._queued_bytes - existing.size + item.size > limit:
+                    return False
+                self._queue.remove(existing)
+                self._queued_bytes -= existing.size
                 return True
         return False
 
@@ -483,10 +565,8 @@ class OutboundEventController:
                 self._in_flight = True
                 self._condition.notify_all()
             try:
-                await asyncio.wait_for(
-                    self._send(item.encoded),
-                    timeout=self.limits.send_timeout_sec,
-                )
+                async with asyncio.timeout(self.limits.send_timeout_sec):
+                    await self._send(item.encoded)
             except BaseException as error:
                 if isinstance(error, asyncio.CancelledError):
                     raise
@@ -501,6 +581,12 @@ class OutboundEventController:
             if item.replay_eligible:
                 self.replay.record(item.event, item.size, item.durability)
             async with self._condition:
+                if item.replaying:
+                    self.metrics.replayed_events += 1
+                elif item.durability is EventDurability.DURABLE:
+                    self.metrics.durable_delivered += 1
+                elif item.durability is EventDurability.COALESCIBLE:
+                    self.metrics.partials_delivered += 1
                 self.metrics.delivered_events += 1
                 self.metrics.delivered_bytes += item.size
                 self._in_flight = False
@@ -559,8 +645,8 @@ def decode_audio_chunk_bounded(
     if not isinstance(data_b64, str) or not data_b64:
         raise ValueError("Missing 'data' field in AUDIO_CHUNK")
     sequence = payload.get("sequence")
-    if sequence is None:
-        raise ValueError("Missing 'sequence' field in AUDIO_CHUNK")
+    if type(sequence) is not int or sequence < 0:
+        raise ValueError("AUDIO_CHUNK requires a nonnegative integer sequence")
     max_encoded_length = ((max_decoded_bytes + 2) // 3) * 4
     if len(data_b64) > max_encoded_length:
         raise StreamingInboundLimitError(
@@ -588,7 +674,7 @@ def decode_audio_chunk_bounded(
                 "max_decoded_bytes": max_decoded_bytes,
             },
         )
-    return audio_bytes, int(sequence)
+    return audio_bytes, sequence
 
 
 class _DisabledReplayBuffer:

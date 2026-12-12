@@ -8,8 +8,9 @@ import time
 from collections.abc import Callable
 from typing import Any, cast
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
+from starlette.requests import HTTPConnection
 
 from . import service_streaming as _legacy_streaming
 from .exceptions import (
@@ -69,7 +70,7 @@ async def _send_terminal(
     await transport.drain()
 
 
-def _application_state(websocket: WebSocket) -> Any:
+def _application_state(websocket: HTTPConnection) -> Any:
     application = websocket.scope.get("app")
     return getattr(application, "state", None)
 
@@ -92,7 +93,7 @@ def _classifier(websocket: WebSocket) -> SpeechClassifier | None:
     return cast(SpeechClassifierFactory, factory)()
 
 
-def _limits(websocket: WebSocket) -> StreamingTransportLimits:
+def _limits(websocket: HTTPConnection) -> StreamingTransportLimits:
     configured = getattr(
         _application_state(websocket),
         "streaming_transport_limits",
@@ -115,9 +116,7 @@ def _admission(
         configured = StreamingAdmissionController(limits.max_active_sessions)
         state.streaming_admission_controller = configured
     if not isinstance(configured, StreamingAdmissionController):
-        raise TypeError(
-            "streaming_admission_controller must be StreamingAdmissionController"
-        )
+        raise TypeError("streaming_admission_controller must be StreamingAdmissionController")
     return configured
 
 
@@ -188,14 +187,20 @@ def _client_timestamp(payload: dict[str, Any]) -> int:
     timestamp = payload.get("timestamp", 0)
     try:
         return int(timestamp)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
 def _client_owned_limit_mismatches(config_data: dict[str, Any]) -> dict[str, str]:
     return {
         name: "server_owned"
-        for name in ("replay_buffer_size", "backpressure_threshold")
+        for name in (
+            "replay_buffer_size",
+            "backpressure_threshold",
+            "max_outbound_queue_bytes",
+            "max_outbound_queue_events",
+            *StreamingTransportLimits.__dataclass_fields__,
+        )
         if name in config_data
     }
 
@@ -220,19 +225,22 @@ async def websocket_stream(websocket: WebSocket) -> None:
     try:
         while True:
             try:
-                await transport.wait_below_pressure()
-                if started_at is None:
-                    message = await websocket.receive_json()
-                else:
-                    message = await asyncio.wait_for(
-                        websocket.receive_json(),
-                        timeout=session_deadline(started_at, limits=limits),
-                    )
+                remaining = (
+                    session_deadline(started_at, limits=limits)
+                    if started_at is not None
+                    else limits.max_session_duration_sec
+                )
+                async with asyncio.timeout(remaining):
+                    message = await transport.receive(websocket.receive_text)
             except WebSocketDisconnect:
                 raise
+            except StreamingInboundLimitError as error:
+                await _send_terminal(
+                    transport, _terminal_event(session or connection_controls, error)
+                )
+                await websocket.close(code=1009)
+                return
             except (TimeoutError, StreamingSessionLimitError):
-                if session is None:
-                    raise
                 duration_error = StreamingSessionLimitError(
                     "Streaming session duration limit reached",
                     context={
@@ -244,7 +252,7 @@ async def websocket_stream(websocket: WebSocket) -> None:
                     (
                         controller.terminal_error_event(duration_error)
                         if controller is not None
-                        else _terminal_event(session, duration_error)
+                        else _terminal_event(session or connection_controls, duration_error)
                     ),
                 )
                 await websocket.close(code=1008)
@@ -265,6 +273,8 @@ async def websocket_stream(websocket: WebSocket) -> None:
                 continue
 
             try:
+                if not isinstance(message, dict):
+                    raise ValueError("Expected a JSON object")
                 message_type, payload = parse_client_message(message)
             except (TypeError, ValueError) as error:
                 logger.warning("Invalid WebSocket message type", exc_info=error)
@@ -282,9 +292,7 @@ async def websocket_stream(websocket: WebSocket) -> None:
             if message_type is ClientMessageType.PING:
                 await _send(
                     transport,
-                    (session or connection_controls).create_pong_event(
-                        _client_timestamp(payload)
-                    ),
+                    (session or connection_controls).create_pong_event(_client_timestamp(payload)),
                     replay_eligible=False,
                 )
                 continue
@@ -333,7 +341,7 @@ async def websocket_stream(websocket: WebSocket) -> None:
 
                 try:
                     config = WebSocketSessionConfig.from_dict(config_data)
-                except (TypeError, ValueError) as error:
+                except (TypeError, ValueError, OverflowError) as error:
                     logger.warning("Invalid streaming configuration", exc_info=error)
                     session = WebSocketStreamingSession()
                     disable_legacy_replay(session)
@@ -373,9 +381,10 @@ async def websocket_stream(websocket: WebSocket) -> None:
                         session,
                         runtime,
                         classifier=_classifier(websocket),
+                        config=limits.asr_config(),
                     )
                     started_at = time.monotonic()
-                    await _send(transport, await controller.start(config_data))
+                    started = await controller.start(config_data)
                 except TranscriptionError as error:
                     await _send_terminal(
                         transport,
@@ -385,8 +394,11 @@ async def websocket_stream(websocket: WebSocket) -> None:
                             else _terminal_event(session, error)
                         ),
                     )
-                    await websocket.close(code=1003)
+                    await websocket.close(
+                        code=1013 if isinstance(error, StreamingSessionLimitError) else 1003
+                    )
                     return
+                await _send(transport, started)
                 continue
 
             if session is None or controller is None:
@@ -483,9 +495,7 @@ async def websocket_stream(websocket: WebSocket) -> None:
                         ),
                     )
                     continue
-                try:
-                    cursor = int(last_event_id)
-                except (TypeError, ValueError):
+                if type(last_event_id) is not int or last_event_id < 0:
                     await _send(
                         transport,
                         _recoverable_event(
@@ -496,13 +506,14 @@ async def websocket_stream(websocket: WebSocket) -> None:
                     )
                     continue
                 session.stats.resume_attempts += 1
-                replay, gap_detected = transport.replay_since(cursor)
+                await transport.drain()
+                replay, gap_detected = transport.replay_since(last_event_id)
                 if gap_detected:
                     await _send_terminal(
                         transport,
                         _resume_gap_event(
                             session,
-                            last_event_id=cursor,
+                            last_event_id=last_event_id,
                         ),
                     )
                     await websocket.close(code=1008)
@@ -521,6 +532,15 @@ async def websocket_stream(websocket: WebSocket) -> None:
         )
         if controller is not None:
             controller.abort()
+    except StreamingTransportCapacityError as error:
+        logger.warning("WebSocket queue capacity exceeded")
+        if controller is not None:
+            controller.abort()
+        try:
+            await _send_terminal(transport, _terminal_event(session or connection_controls, error))
+        except (StreamingTransportCapacityError, StreamingTransportDeliveryError):
+            logger.warning("Cannot deliver terminal transport error")
+        await websocket.close(code=1013)
     except StreamingTransportDeliveryError:
         logger.exception("Stable WebSocket delivery authority failed")
         if controller is not None:
@@ -568,10 +588,10 @@ async def websocket_stream(websocket: WebSocket) -> None:
     summary="Get stable streaming configuration",
     tags=["Streaming"],
 )
-async def get_stream_config() -> JSONResponse:
+async def get_stream_config(request: Request) -> JSONResponse:
     """Return the presently earned public streaming contract."""
 
-    limits = DEFAULT_STREAMING_TRANSPORT_LIMITS
+    limits = _limits(request)
     return JSONResponse(
         status_code=200,
         content={
@@ -582,13 +602,20 @@ async def get_stream_config() -> JSONResponse:
                 "audio_format": "pcm_s16le",
             },
             "server_limits": {
-                "max_decoded_audio_message_bytes": (
-                    limits.max_decoded_audio_message_bytes
-                ),
+                "max_decoded_audio_message_bytes": (limits.max_decoded_audio_message_bytes),
+                "max_message_bytes": limits.max_message_bytes,
                 "max_session_duration_sec": limits.max_session_duration_sec,
                 "max_active_sessions": limits.max_active_sessions,
                 "max_outbound_queue_events": limits.max_queue_events,
                 "max_outbound_queue_bytes": limits.max_queue_bytes,
+                "pressure_events": limits.pressure_events,
+                "pressure_bytes": limits.pressure_bytes,
+                "max_durable_replay_events": limits.max_durable_replay_events,
+                "max_durable_replay_bytes": limits.max_durable_replay_bytes,
+                "max_transient_replay_events": limits.max_transient_replay_events,
+                "max_transient_replay_bytes": limits.max_transient_replay_bytes,
+                "send_timeout_sec": limits.send_timeout_sec,
+                "drain_timeout_sec": limits.drain_timeout_sec,
             },
             "supported_audio_formats": ["pcm_s16le"],
             "supported_sample_rates": [16_000],

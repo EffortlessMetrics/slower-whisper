@@ -363,3 +363,67 @@ class TestStreamConfigEndpoint:
         assert "START_SESSION" in data["message_types"]["client"]
         assert "PARTIAL" in data["message_types"]["server"]
         assert "FINALIZED" in data["message_types"]["server"]
+
+
+def test_config_reports_the_same_limits_enforced_by_the_route(client):
+    from transcription.streaming_transport import StreamingTransportLimits
+
+    limits = StreamingTransportLimits(
+        max_active_sessions=2,
+        max_decoded_audio_message_bytes=16,
+        max_queue_events=24,
+        pressure_events=12,
+    )
+    client.app.state.streaming_transport_limits = limits
+    published = client.get("/stream/config").json()["server_limits"]
+    assert published["max_active_sessions"] == 2
+    assert published["max_outbound_queue_events"] == 24
+    assert published["max_decoded_audio_message_bytes"] == 16
+    with client.websocket_connect("/stream") as socket:
+        socket.send_json(start_message())
+        assert socket.receive_json()["type"] == "SESSION_STARTED"
+        socket.send_json(audio_message(b"0" * 18, 1))
+        error = socket.receive_json()
+        assert error["type"] == "ERROR"
+        assert error["payload"]["code"] == "streaming_audio_message_too_large"
+        assert socket.receive()["code"] == 1009
+
+
+def test_invalid_json_root_recovers_without_losing_stream(client):
+    with client.websocket_connect("/stream") as socket:
+        socket.send_json(start_message())
+        started = socket.receive_json()
+        socket.send_json([])
+        error = socket.receive_json()
+        assert error["payload"]["recoverable"]
+        socket.send_json({"type": "PING"})
+        pong = socket.receive_json()
+        assert pong["stream_id"] == started["stream_id"]
+        assert pong["event_id"] > error["event_id"] > started["event_id"]
+
+
+def test_queue_capacity_has_one_typed_terminal_event(client):
+    from transcription.streaming_transport import StreamingTransportLimits
+
+    client.app.state.streaming_transport_limits = StreamingTransportLimits(
+        max_queue_bytes=4096,
+        pressure_bytes=3000,
+        terminal_byte_reserve=4050,
+    )
+    with client.websocket_connect("/stream") as socket:
+        socket.send_json(start_message())
+        error = socket.receive_json()
+        assert error["type"] == "ERROR"
+        assert error["payload"]["code"] == "streaming_transport_capacity_exceeded"
+        assert error["payload"]["recoverable"] is False
+        assert socket.receive()["code"] == 1013
+    assert client.app.state.streaming_admission_controller.active_count == 0
+
+
+def test_server_rejects_client_overrides_of_active_limits(client):
+    with client.websocket_connect("/stream") as socket:
+        socket.send_json(start_message(max_queue_events=100000))
+        error = socket.receive_json()
+        assert error["type"] == "ERROR"
+        assert error["payload"]["context"]["mismatches"]["max_queue_events"] == "server_owned"
+        assert socket.receive()["code"] == 1003
