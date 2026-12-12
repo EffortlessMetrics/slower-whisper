@@ -18,7 +18,7 @@ from scripts.benchmark_report import (
 )
 from transcription.benchmark.baselines import BaselineFile
 from transcription.benchmark.results import BenchmarkResult
-from transcription.benchmark_cli import BENCHMARK_TRACKS
+from transcription.benchmark_cli import BENCHMARK_TRACKS, load_baseline
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -43,6 +43,7 @@ def verify_report(
     gate: bool = False,
     candidates: bool = False,
     expect_failed_gate: bool = False,
+    check_reference: bool = False,
     quiet: bool = False,
 ) -> None:
     """Rebuild the complete visible report, even for a documented quality regression."""
@@ -77,6 +78,10 @@ def verify_report(
         snapshot = Path(f"{name}-reference.json")
         required.add(snapshot)
         raw = _read(root / snapshot)["baseline"]
+        if check_reference:
+            current = load_baseline(name, result.dataset)
+            if raw != (current.to_dict() if current else None):
+                raise ValueError(f"Saved {name} reference differs from the configured baseline")
         reference = BaselineFile.from_dict(raw) if raw is not None else None
         if reference and (reference.track, reference.dataset) != (name, result.dataset):
             raise ValueError(f"Wrong {name} reference")
@@ -125,6 +130,11 @@ if __name__ == "__main__":
         help="Require and reproduce a recorded gate failure",
     )
     parser.add_argument("--candidates", action="store_true")
+    parser.add_argument(
+        "--check-reference",
+        action="store_true",
+        help="Require this checkout's baseline, including its absence, as CI does",
+    )
     args = parser.parse_args()
     verify_report(
         args.root,
@@ -132,4 +142,5 @@ if __name__ == "__main__":
         gate=args.gate,
         candidates=args.candidates,
         expect_failed_gate=args.expect_failed_gate,
+        check_reference=args.check_reference,
     )

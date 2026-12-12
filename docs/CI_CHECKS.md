@@ -205,7 +205,7 @@ Open the Actions summary or download `benchmark-results` (30 days) or `benchmark
 - `<track>-comparison.json` includes the same result and the reference digest when a baseline exists. A missing reference never counts as a passing gate.
 - `--export` or the workflow's `save_baseline` input writes candidate references under `baselines/` in the report. The workflow cannot update the repository's references.
 
-CI downloads the uploaded report and compares every file with the original. It reloads each receipt, checks the selected inputs and reconstructs the comparison and summary without loading a model. The job summary reports measurement, upload, download and verification outcomes separately. A reproduced regression still fails the gate.
+CI downloads the uploaded report and compares every file with the original. It checks the reference against the same checkout (`--check-reference`), reloads each receipt, checks the selected inputs and reconstructs the comparison and summary without loading a model. The job summary reports measurement, upload, download and verification outcomes separately. A reproduced regression still fails the gate.
 
 For a downloaded gate report, check out the same commit and run `uv run --locked python -m scripts.verify_benchmark_report path/to/report --gate`. Add `--expect-failed-gate` to reproduce a failed verdict. For an informational run, omit `--gate`. Match the original `--track` and use `--candidates` to require exported baselines. Choose either gate mode or candidate export in a manual workflow.
 

@@ -121,7 +121,7 @@ jobs:
           EXPORT: ${{ inputs.save_baseline }}
         run: |
           diff -qr benchmark-results downloaded-report
-          args=(downloaded-report --track "$TRACK")
+          args=(downloaded-report --track "$TRACK" --check-reference)
           if [[ "$GATE" == true ]]; then args+=(--gate); fi
           if [[ "$GATE" == true && "$OUTCOME" == failure ]]; then args+=(--expect-failed-gate); fi
           if [[ "$EXPORT" == true ]]; then args+=(--candidates); fi
@@ -155,6 +155,10 @@ jobs:
             printf '\n[Workflow run](%s/%s/actions/runs/%s) at `%s`\n' \
               "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA"
           } | tee benchmark-comment.md >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$MEASURE" == success && "$VERIFY" != success ]]; then
+            echo "::error::The benchmark report could not be verified."
+            exit 1
+          fi
 
       - name: Find existing benchmark comment
         id: find-comment

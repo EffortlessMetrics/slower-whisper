@@ -160,16 +160,17 @@ def test_read_back_report_reproduces_the_decision_without_repeating_inference(se
     if defect == "comparison":
         comparison = document(out, "asr-comparison.json")
         comparison["results"][0]["threshold"] = 0.99
-        (out / "asr-comparison.json").write_text(json.dumps(comparison))
+        (out / "asr-comparison.json").write_text(json.dumps(comparison), encoding="utf-8")
     elif defect == "summary":
         summary = out / "SUMMARY.md"
         summary.write_text(
-            summary.read_text(encoding="utf-8").replace("Gate passed", "Gate failed")
+            summary.read_text(encoding="utf-8").replace("Gate passed", "Gate failed"),
+            encoding="utf-8",
         )
     elif defect == "dataset":
         raw = document(out, "streaming-results.json")
         raw["receipt"]["dataset_digest"] = "a" * 64
-        (out / "streaming-results.json").write_text(json.dumps(raw))
+        (out / "streaming-results.json").write_text(json.dumps(raw), encoding="utf-8")
     elif defect == "gate":
         asr.wer = 20
         assert ci.main(["--track", "asr", "--gate"]) == 1
@@ -187,7 +188,7 @@ def test_read_back_candidate_must_match_retained_run(selection):
     assert ci.main(["--track", "asr", "--export"]) == 0
     verify_report(out, "asr", candidates=True)
     other = create_baseline_from_result(asr.run())
-    (out / "baselines/asr/smoke.json").write_text(json.dumps(other.to_dict()))
+    (out / "baselines/asr/smoke.json").write_text(json.dumps(other.to_dict()), encoding="utf-8")
     with pytest.raises(ValueError, match="candidate did not come from this run"):
         verify_report(out, "asr", candidates=True)
 
@@ -361,3 +362,20 @@ def test_unrelated_or_live_baselines_cannot_be_treated_as_stale_output(selection
     monkeypatch.setenv("SLOWER_WHISPER_BASELINES", str(out.parent / "refs"))
     assert ci.main(["--save"]) == 1
     assert baseline.read_bytes() == before
+
+
+def test_ci_requires_the_checkout_reference_but_a_historical_report_is_still_readable(selection):
+    from scripts.verify_benchmark_report import verify_report
+
+    out, asr, stream = selection
+    save_baseline(create_baseline_from_result(asr.run()))
+    assert ci.main(["--gate"]) == 0
+    verify_report(out, "all", gate=True, check_reference=True)
+    save_baseline(create_baseline_from_result(stream.run()))
+    with pytest.raises(ValueError, match="streaming reference"):
+        verify_report(out, "all", gate=True, check_reference=True)
+    asr.wer = 20
+    save_baseline(create_baseline_from_result(asr.run()))
+    with pytest.raises(ValueError, match="asr reference"):
+        verify_report(out, "all", gate=True, check_reference=True)
+    verify_report(out, "all", gate=True)
