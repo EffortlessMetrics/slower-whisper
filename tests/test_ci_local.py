@@ -69,6 +69,12 @@ if os.environ.get("FAIL_UNIT") and sys.argv[1:3] == ["run", "pytest"]:
 def test_gate_keeps_unit_and_real_smoke_phases_separate(gate_runner, mode: str):
     result, calls = gate_runner(mode)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert [row["args"] for row in calls[:4]] == [
+        ["lock", "--check"],
+        ["run", "--no-project", "--python", "3.12", "python", "scripts/check_uv_lock.py"],
+        ["sync", "--frozen", "--inexact", "--extra", "dev"],
+        ["sync", "--locked", "--check", "--inexact", "--extra", "dev"],
+    ]
     tests = [row for row in calls if row["args"][:2] == ["run", "pytest"]]
     unit = tests[0]
     selector = Expression.compile(unit["args"][unit["args"].index("-m") + 1])

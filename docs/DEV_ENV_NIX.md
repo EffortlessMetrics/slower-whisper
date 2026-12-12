@@ -1,350 +1,73 @@
-# Nix Development Environment
+# Development with Nix and uv
 
-This guide explains how to use Nix for reproducible development and CI environments with slower-whisper.
+The [flake](../flake.nix) supplies Python 3.12, FFmpeg, libsndfile, PortAudio, compilers and the Python package manager. The [Python lock](../uv.lock) selects the distributions for each environment. Both development shells, the CI app, verification and dogfooding use the same uv from the locked `nixpkgs-unstable` input.
 
-## Overview
+## Enter a development shell
 
-slower-whisper uses a **hybrid approach**:
-
-- **Nix** manages system dependencies (ffmpeg, libsndfile, Python, etc.)
-- **uv** manages Python packages (faster-whisper, torch, etc.)
-
-This gives you:
-
-- ✅ **Reproducible environments** across machines (WSL, NixOS, macOS, CI)
-- ✅ **Same environment locally as in CI** - if `nix flake check` passes locally, it should pass in CI
-- ✅ **Fast Python package management** via uv
-- ✅ **No containerization overhead** for local development
-
-## Prerequisites
-
-### 1. Install Nix
-
-**On WSL2 / Linux / macOS:**
+Install [Nix](https://nixos.org/download/) and enable `nix-command` and `flakes` in your Nix configuration. Run these commands from the repository root.
 
 ```bash
-# Single-user installation (recommended for WSL)
-sh <(curl -L https://nixos.org/nix/install) --daemon
-
-# Enable flakes
-mkdir -p ~/.config/nix
-echo "experimental-features = nix-command flakes" >> ~/.config/nix/nix.conf
-```
-
-**On NixOS:**
-
-Flakes should already be available. If not, add to `/etc/nixos/configuration.nix`:
-
-```nix
-nix.settings.experimental-features = [ "nix-command" "flakes" ];
-```
-
-### 2. Install uv (if not using Nix shell)
-
-If you want to use uv outside the Nix shell:
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-Or install via Nix if available in your channel.
-
-## Usage
-
-### Development Shell
-
-**Full development environment (ASR + diarization + enrichment):**
-
-```bash
-# Enter Nix dev shell
 nix develop
-
-# Inside the shell, sync Python dependencies
-uv sync --extra full --extra diarization --extra dev
-
-# Run tests
-uv run pytest -m "not slow and not heavy"
-
-# Run transcription
-uv run slower-whisper transcribe --help
+uv --version
+uv sync --locked --extra dev
+./scripts/ci-local.sh fast
 ```
 
-**Lightweight environment (ASR only, no enrichment):**
+The `dev` extra includes the full audio stack and API dependencies. For a base install, enter `nix develop .#light` in a fresh checkout and run `uv sync --locked --no-dev` followed by `uv run --locked slower-whisper --help`. The two shells use the same native tools. The selected Python extras determine what gets installed.
+
+Inside either shell, use `nix-clean` for nested Nix commands. It clears native library overrides used by Python wheels before starting Nix. To use direnv, put `use flake` in a local `.envrc` and allow it after inspecting the flake.
+
+Outside Nix, use [uv](https://docs.astral.sh/uv/getting-started/installation/) **0.9.17 or later**, FFmpeg and Python 3.12 or 3.13. Then run the same locked sync and local checks. The project requires a resolver that understands relative release ages.
+
+## Run the checks
+
+The following commands assume a regular terminal outside `nix develop`.
+
+| Command | Coverage |
+| --- | --- |
+| `nix flake check` | Evaluate the flake and run the pinned Ruff lint and format checks. |
+| `nix run .#uv -- --version` | Show the resolver pinned by `flake.lock`. |
+| `nix run .#ci -- fast` | Verify dependency policy and the locked environment, then run lint, formatting, type checks and the fast pytest selection. |
+| `nix run .#ci -- full` | Add integration, library and API behavior checks and the synthetic dogfood exercise. The workflow also runs the verification script when the optional model token is present. |
+| `nix run .#verify -- --quick` | Run the repository verification script directly. The equivalent Python invocation is `uv run --locked --extra dev python scripts/verify_all.py --quick`. |
+| `nix run .#dogfood -- --sample synthetic --skip-llm` | Run the synthetic recording through the dogfood workflow without sending it to an LLM. |
+
+The [Nix workflow](../.github/workflows/ci-nix.yml) runs the flake checks and both CI modes. Python tests, model downloads and installed distribution acceptance use separate jobs. A pure flake check alone cannot establish that model inference works.
+
+## Update the Python lock
+
+The project sets `exclude-newer = "14 days"` in [pyproject.toml](../pyproject.toml). Each new resolution excludes files uploaded during the preceding 14 days. Ordinary installation uses the committed graph. [Dependabot](../.github/dependabot.yml) also delays routine pip and GitHub Actions version updates by 14 days.
+
+For a targeted update, replace `PACKAGE` with one dependency. Use a deliberate, reviewed update for each package that needs to move.
 
 ```bash
-# Enter light dev shell
-nix develop .#light
-
-# Sync minimal dependencies
-uv sync --extra dev
-
-# Run basic tests
-uv run pytest tests/test_models.py
+nix run .#uv -- lock --upgrade-package PACKAGE
+./scripts/regenerate-requirements.sh
+git diff --text -- uv.lock
+./scripts/ci-local.sh fast
 ```
 
-### Local CI (Run All Checks)
+For a metadata change without a version update, use `nix run .#uv -- lock`. Without Nix, use `uvx --from uv==0.9.17 uv lock` with the same arguments. Review the resulting versions, platform markers, hashes and generated requirements. Some newer uv releases write a placeholder date for relative spans. Use the pinned lock writer to retain the actual UTC cutoff as well as `P14D` and the upload times. Never replace the rolling project setting with a fixed calendar date.
 
-Run the **exact same checks** that run in GitHub Actions:
+Check an existing graph without rewriting the generated files.
 
 ```bash
-# Run all CI checks
-nix flake check
-
-# Run specific check
-nix build .#checks.x86_64-linux.lint
-nix build .#checks.x86_64-linux.test-fast
-nix build .#checks.x86_64-linux.bdd-library
+./scripts/regenerate-requirements.sh --check
+uv sync --frozen --extra dev
+uv sync --locked --check --extra dev
 ```
 
-Available checks:
+The export check runs `uv lock --check` and [validates every locked registry file](../scripts/check_uv_lock.py) before comparing the four pip exports. The frozen sync uses the committed graph directly. The final command checks whether ordinary project resolution would change that environment.
 
-- `lint` - ruff linting
-- `format` - ruff formatting check
-- `type-check` - mypy type checking (non-blocking)
-- `test-fast` - fast unit tests (excludes slow/heavy/GPU tests)
-- `test-integration` - integration tests
-- `bdd-library` - library BDD contract tests
-- `bdd-api` - API BDD smoke tests
-- `verify` - slower-whisper-verify --quick (full verification)
-- `dogfood-smoke` - dogfood smoke test (synthetic audio, no LLM)
-- `ci-all` - runs all checks (combined)
+### Time-bounded exception for a necessary fix
 
-### Dogfooding & Verification
+If a specific patched release must enter earlier, document the advisory, exact package, version and required upload timestamp in the pull request. Add only that normalized package name under `[tool.uv.exclude-newer-package]` in `pyproject.toml`. Its value must be a quoted, fixed UTC timestamp ending in `Z` just after the required upload. Keep the global 14-day setting in place.
 
-Nix exposes apps for dogfooding and verification workflows:
-
-**Run dogfooding workflow:**
-
-```bash
-# From inside nix develop shell
-nix run .#dogfood -- --sample synthetic --skip-llm
-nix run .#dogfood -- --sample LS_TEST001 --skip-llm
-
-# Or use uv directly
-uv run slower-whisper-dogfood --sample synthetic --skip-llm
-```
-
-**Run verification:**
-
-```bash
-# Quick verification (recommended for local dev)
-nix run .#verify -- --quick
-
-# Full verification
-nix run .#verify
-
-# Or use uv directly
-uv run slower-whisper-verify --quick
-```
-
-These apps ensure you're in the correct Nix environment before running.
-
-### Optional: direnv Integration
-
-If you use [direnv](https://direnv.net/), you can automatically enter the Nix shell when you `cd` into the project:
-
-**Create `.envrc`:**
-
-```bash
-use flake
-```
-
-**Allow direnv:**
-
-```bash
-direnv allow
-```
-
-Now the Nix shell will activate automatically when you enter the directory.
-
-## How This Works
-
-### System Dependencies (Nix)
-
-The `flake.nix` provides these system packages:
-
-- **Python 3.12** - base Python runtime
-- **ffmpeg** - audio normalization (required for ASR)
-- **libsndfile** - audio I/O for enrichment
-- **portaudio** - audio device access
-- **pkg-config, gcc** - build tools for native extensions
-- **git, jq, curl** - utilities
-
-### Python Dependencies (uv)
-
-All Python packages are managed by uv via `pyproject.toml`:
-
-- **Base dependencies**: faster-whisper (~2.5GB)
-- **Enrichment extras**: librosa, praat-parselmouth, soundfile
-- **Diarization extras**: pyannote.audio, torch, torchaudio
-- **Dev extras**: pytest, ruff, mypy
-
-```bash
-# Install minimal dependencies
-uv sync
-
-# Install with enrichment features
-uv sync --extra full
-
-# Install with diarization
-uv sync --extra diarization
-
-# Install everything (dev + all features)
-uv sync --all-extras
-```
-
-### CI Alignment
-
-The `flake.nix` checks mirror the jobs in `.github/workflows/ci.yml`:
-
-| Nix Check          | GitHub Actions Job | Description                          |
-|--------------------|-------------------|--------------------------------------|
-| `lint`             | `lint`            | ruff check (code quality)            |
-| `format`           | `format`          | ruff format check                    |
-| `type-check`       | `type-check`      | mypy type checking                   |
-| `test-fast`        | `test`            | pytest (fast unit tests)             |
-| `test-integration` | `test-integration`| integration tests                    |
-| `bdd-library`      | `bdd-library`     | library BDD contract                 |
-| `bdd-api`          | `bdd-api`         | API BDD smoke tests                  |
-| `verify`           | (new)             | slower-whisper-verify --quick        |
-| `dogfood-smoke`    | (new)             | dogfood synthetic smoke test         |
-
-**New in Nix CI:** The `ci-nix.yml` workflow runs `nix flake check`, exercising all checks in a single reproducible environment.
+Use `nix run .#uv -- lock --upgrade-package 'PACKAGE==VERSION'` and regenerate the exports. The checker verifies that the project and lock agree, that the exception extends only up to the time of resolution, and that it covers an actual file of the named package. All other packages keep the original cutoff. Remove the entry and refresh the lock once the normal window admits the release. A stale or unused exception fails the next resolution check.
 
 ## Troubleshooting
 
-### "uv not found in PATH"
-
-If you see this warning in the Nix shell:
-
-**Option 1: Install uv globally**
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-**Option 2: Use Nix to install uv (if available)**
-
-If `pkgs.uv` exists in your nixpkgs channel, it's already included in the shell.
-
-### "Cannot access gated repo" (pyannote models)
-
-For diarization features, you need:
-
-1. HuggingFace account with token: https://huggingface.co/settings/tokens
-2. Accept licenses for pyannote models:
-   - https://huggingface.co/pyannote/speaker-diarization-3.1
-   - https://huggingface.co/pyannote/segmentation-3.0
-   - https://huggingface.co/pyannote/speaker-diarization-community-1
-
-3. Set token in environment:
-
-   ```bash
-   export HF_TOKEN="hf_..."
-   ```
-
-### "nix flake check" fails but GitHub CI passes
-
-This usually means:
-
-1. **Different nixpkgs version** - the flake uses `nixos-24.05`; try updating:
-
-   ```bash
-   nix flake update
-   ```
-
-2. **Cache differences** - some tests might depend on cached data. Clear cache:
-
-   ```bash
-   rm -rf ~/.cache/slower-whisper
-   rm -rf ~/.cache/huggingface
-   ```
-
-3. **Environment variables** - CI might set extra env vars (like `HF_TOKEN`). Check `.github/workflows/ci.yml`.
-
-### Tests fail with "ffmpeg not found"
-
-Make sure you're inside the Nix shell:
-
-```bash
-# Should show Nix store path
-which ffmpeg
-# Example: /nix/store/.../bin/ffmpeg
-```
-
-If not in shell:
-
-```bash
-nix develop
-# Now try again
-which ffmpeg
-```
-
-## Migrating from Non-Nix Setup
-
-If you're currently using:
-
-```bash
-# Old workflow
-sudo apt-get install ffmpeg libsndfile1
-uv sync --all-extras
-uv run pytest
-```
-
-Switch to:
-
-```bash
-# New Nix workflow
-nix develop
-uv sync --all-extras
-uv run pytest
-```
-
-The only difference: **Nix provides system deps** instead of `apt-get`.
-
-## When to Use Nix vs. Traditional Setup
-
-### Use Nix when:
-
-- ✅ You want **reproducible environments** across machines
-- ✅ You're on **NixOS** or already use Nix
-- ✅ You want to **mirror CI locally** (`nix flake check`)
-- ✅ You're setting up a **new development machine**
-- ✅ You need **specific versions** of system dependencies
-
-### Use traditional setup when:
-
-- ✅ You're on a system where Nix is hard to install (corporate Windows, etc.)
-- ✅ You already have working system deps and don't want to change
-- ✅ You only need to run tests occasionally
-- ✅ You're contributing a small fix and don't want to install Nix
-
-**Both approaches are fully supported.** Nix is optional and provides stronger reproducibility guarantees.
-
-## Future: Nix-Native Python (Optional)
-
-Currently, Nix provides system deps and uv handles Python packages. For **fully Nix-native** Python:
-
-- Use `poetry2nix` or `uv2nix` to build Python packages via Nix
-- Pros: Stronger reproducibility, offline builds, binary caching
-- Cons: Slower iteration, steeper learning curve
-
-This is not required for v1.1 and may be explored later.
-
-## References
-
-- [Nix Manual](https://nixos.org/manual/nix/stable/)
-- [Nix Flakes](https://nixos.wiki/wiki/Flakes)
-- [uv Documentation](https://docs.astral.sh/uv/)
-- [direnv Integration](https://github.com/nix-community/nix-direnv)
-
-## Support
-
-If you encounter issues with the Nix setup:
-
-1. Check this document first
-2. Check if the issue exists in non-Nix setup (to isolate Nix-specific problems)
-3. Open an issue with:
-   - Nix version: `nix --version`
-   - System: `uname -a`
-   - Error output from `nix flake check` or `nix develop`
+- If the resolver rejects the relative duration, check `uv --version` and `nix run .#uv -- --version`. The older uv in the stable Nix channel predates this option.
+- If a native library cannot be loaded, enter `nix develop` and check `command -v ffmpeg`. The shell prepends the FFmpeg, zlib and C++ runtime paths for Python wheels.
+- If a gated diarization model cannot load, see the [model setup instructions](TROUBLESHOOTING.md). The resolver does not grant access to model weights.
+- When Nix checks differ from a local run, compare the selected extras and the actual Ruff versions. Pure checks use the flake's pinned Ruff. Python checks use the version in `uv.lock`.

@@ -12,6 +12,10 @@
       let
         pkgs = import nixpkgs { inherit system; };
         unstablePkgs = import nixpkgs-unstable { inherit system; };
+        # flake.lock pins the resolver used by the shells and each app.
+        uvPkg =
+          let pkg = unstablePkgs.uv; in
+          assert pkgs.lib.versionAtLeast pkg.version "0.9.17"; pkg;
         ruffPkg =
           let pkg = unstablePkgs.ruff; in
           assert (pkg.version == "0.14.9"); pkg;
@@ -20,7 +24,7 @@
         pyprojectToml = builtins.fromTOML (builtins.readFile ./pyproject.toml);
         packageVersion = pyprojectToml.project.version;
 
-        runtimeBinPath = pkgs.lib.makeBinPath [ pkgs.uv pkgs.ffmpeg ];
+        runtimeBinPath = pkgs.lib.makeBinPath [ uvPkg pkgs.ffmpeg ];
         # Runtime libs for Python wheels (numpy, torch, etc. need libstdc++)
         # Note: This breaks nix commands when run from within the devshell because
         # the nix binary was built against a different libstdc++ ABI. Use the
@@ -43,10 +47,10 @@
         systemDeps = [
           # nix-clean wrapper (defined above, not from pkgs)
           nix-clean
+          uvPkg
         ] ++ (with pkgs; [
           # Python
           python312
-          uv  # 0.5.x+ from nixos-24.11
 
           # Audio processing
           ffmpeg
@@ -97,7 +101,7 @@
             echo "🚀 slower-whisper Nix dev shell ready"
             echo ""
             echo "Setup (first time):"
-            echo "  uv sync --extra full --extra diarization --extra dev"
+            echo "  uv sync --locked --extra dev"
             echo ""
             echo "Run local CI:"
             echo "  ./scripts/ci-local.sh        # canonical gate (or: nix-clean run .#ci)"
@@ -123,15 +127,15 @@
             echo ""
             echo "🚀 slower-whisper Nix dev shell (light - ASR only)"
             echo ""
-            echo "Setup: uv sync --extra dev"
-            echo "Tests: uv run pytest tests/test_models.py"
+            echo "Setup: uv sync --locked --no-dev"
+            echo "Check: uv run --locked slower-whisper --help"
             echo ""
           '';
         };
 
         # Pure checks (offline-friendly via nixpkgs ruff/mypy)
         checks = {
-          # Lint check (ruff pinned via nixpkgs, matches lockfile 0.14.9)
+          # Lint check (ruff pinned via nixpkgs, matches hosted checks)
           lint = pkgs.runCommand "slower-whisper-lint" {
             src = ./.;
           } ''
@@ -145,7 +149,7 @@
             touch $out
           '';
 
-          # Format check (ruff pinned via nixpkgs, matches lockfile 0.14.9)
+          # Format check (ruff pinned via nixpkgs, matches hosted checks)
           format = pkgs.runCommand "slower-whisper-format" {
             src = ./.;
           } ''
@@ -163,6 +167,12 @@
 
         # Apps: nix run .#<app>
         apps = {
+          # Author changes to the graph with the same resolver as Nix CI.
+          uv = {
+            type = "app";
+            program = "${uvPkg}/bin/uv";
+          };
+
           # Main CI orchestrator
           ci = {
             type = "app";
@@ -214,27 +224,26 @@
 
               # Ensure dependencies are installed
               echo -e "''${BLUE}▶ Checking Python dependencies...''${NC}"
-              if [ ! -d ".venv" ]; then
-                echo "No .venv found. Installing dependencies..."
-                ${pkgs.uv}/bin/uv sync --extra dev --extra full --extra diarization
-              else
-                echo "✓ .venv exists (run 'uv sync' manually to update)"
-              fi
+              ${uvPkg}/bin/uv --version
+              ${pkgs.python312}/bin/python scripts/check_uv_lock.py
+              ${uvPkg}/bin/uv lock --check
+              ${uvPkg}/bin/uv sync --locked --inexact --extra dev
+              ${uvPkg}/bin/uv sync --frozen --check --inexact --extra dev
               echo ""
 
               # Check 1: Lint
               run_check "Lint (ruff check)" \
-                ${pkgs.uv}/bin/uv run ruff check \
+                ${uvPkg}/bin/uv run --locked ruff check \
                   transcription/ tests/ examples/ benchmarks/
 
               # Check 2: Format
               run_check "Format (ruff format --check)" \
-                ${pkgs.uv}/bin/uv run ruff format --check \
+                ${uvPkg}/bin/uv run --locked ruff format --check \
                   transcription/ tests/ examples/ benchmarks/
 
               # Check 3: Type-check (typed surface)
               run_check "Type-check (mypy)" \
-                ${pkgs.uv}/bin/uv run mypy \
+                ${uvPkg}/bin/uv run --locked mypy \
                   transcription/ \
                   tests/test_llm_utils.py \
                   tests/test_writers.py \
@@ -243,7 +252,7 @@
 
               # Check 4: Fast tests
               run_check "Fast tests (pytest -m 'not slow and not heavy')" \
-                ${pkgs.uv}/bin/uv run pytest \
+                ${uvPkg}/bin/uv run --locked pytest \
                   --cov=transcription \
                   --cov-report=term-missing:skip-covered \
                   -v \
@@ -257,24 +266,24 @@
               else
                 # Check 5: Integration tests
                 run_check "Integration tests" \
-                  ${pkgs.uv}/bin/uv run pytest tests/test_*integration*.py -v --tb=short
+                  ${uvPkg}/bin/uv run --locked pytest tests/test_*integration*.py -v --tb=short
 
                 # Check 6: BDD library
                 run_check "BDD library contract" \
-                  ${pkgs.uv}/bin/uv run pytest tests/steps/ \
+                  ${uvPkg}/bin/uv run --locked pytest tests/steps/ \
                     -v -m "not slow and not requires_gpu" --tb=short
 
                 # Check 7: BDD API (if features/ dir exists)
                 if [ -d "features" ]; then
                   run_check "BDD API contract" \
-                    ${pkgs.uv}/bin/uv run pytest features/ \
+                    ${uvPkg}/bin/uv run --locked pytest features/ \
                       -v -m "api and smoke" --tb=short
                 fi
 
                 # Check 8: Verify (requires HF_TOKEN for diarization models)
                 if [ -n "''${HF_TOKEN:-}" ]; then
                   run_check "Verification suite (scripts/verify_all.py --quick)" \
-                    ${pkgs.uv}/bin/uv run python scripts/verify_all.py --quick
+                    ${uvPkg}/bin/uv run --locked --extra dev python scripts/verify_all.py --quick
                 else
                   echo -e "''${YELLOW}⚠ Skipping verify: HF_TOKEN not set''${NC}"
                   echo ""
@@ -282,7 +291,7 @@
 
                 # Check 9: Dogfood smoke
                 run_check "Dogfood smoke (synthetic audio)" \
-                  ${pkgs.uv}/bin/uv run slower-whisper-dogfood \
+                  ${uvPkg}/bin/uv run --locked --extra dev slower-whisper-dogfood \
                     --sample synthetic --skip-llm
               fi
 
@@ -315,7 +324,7 @@
               export UV_CACHE_DIR="$PWD/.cache/uv"
               export LD_LIBRARY_PATH="${runtimeLibPath}:''${LD_LIBRARY_PATH:-}"
               export SLOWER_WHISPER_CACHE_ROOT="''${SLOWER_WHISPER_CACHE_ROOT:-$HOME/.cache/slower-whisper}"
-              exec ${pkgs.uv}/bin/uv run slower-whisper-dogfood "$@"
+              exec ${uvPkg}/bin/uv run --locked --extra dev slower-whisper-dogfood "$@"
             '');
           };
 
@@ -331,7 +340,7 @@
               export UV_CACHE_DIR="$PWD/.cache/uv"
               export LD_LIBRARY_PATH="${runtimeLibPath}:''${LD_LIBRARY_PATH:-}"
               export SLOWER_WHISPER_CACHE_ROOT="''${SLOWER_WHISPER_CACHE_ROOT:-$HOME/.cache/slower-whisper}"
-              exec ${pkgs.uv}/bin/uv run python scripts/verify_all.py "$@"
+              exec ${uvPkg}/bin/uv run --locked --extra dev python scripts/verify_all.py "$@"
             '');
           };
         };

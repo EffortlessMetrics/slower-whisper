@@ -49,7 +49,7 @@ Install the profiles you need, for example `python -m pip install 'slower-whispe
 | `semantic-anthropic` | Anthropic semantic provider SDK |
 | `integrations` | LangChain + LlamaIndex adapters |
 
-For a contributor checkout, run `uv sync --locked --extra dev`. See the [installation matrix](docs/INSTALLED_PRODUCT.md) for isolated package tests and the canonical LangChain and LlamaIndex imports.
+For a contributor checkout, use uv 0.9.17 or later and run `uv sync --locked --extra dev`. See the [installation matrix](docs/INSTALLED_PRODUCT.md) for isolated package tests and the canonical LangChain and LlamaIndex imports.
 
 ## Package Map
 
