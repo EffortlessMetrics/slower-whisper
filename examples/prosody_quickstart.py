@@ -66,6 +66,6 @@ if __name__ == "__main__":
     except ImportError as e:
         print(f"\nMissing dependency: {e}")
         print("\nInstall required packages:")
-        print("  pip install praat-parselmouth librosa numpy")
+        print("  python -m pip install 'slower-whisper[enrich-prosody]'")
     except Exception as e:
         print(f"\nError: {e}")

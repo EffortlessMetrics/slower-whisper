@@ -11,8 +11,9 @@ import tomllib
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from .release_version import artifact_version
 else:
     from release_version import artifact_version
@@ -85,7 +86,8 @@ def inventory(
         artifact_version(PROJECT["version"], build_id),
     ):
         raise ValueError("Distribution name or version differs from the intended package")
-    if not package.get_payload().strip():
+    description = package.get_payload()
+    if not isinstance(description, str) or not description.strip():
         raise ValueError("Missing distribution description")
     if set(package.get_all("Provides-Extra", [])) != set(PROJECT["optional-dependencies"]):
         raise ValueError("Optional dependency profiles differ from pyproject.toml")
@@ -94,7 +96,9 @@ def inventory(
     fields = {
         node.target.id: ast.literal_eval(node.value)
         for node in identity.body
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.value is not None
     }
     if fields.get("SOURCE_COMMIT") != commit[:12] or fields.get("BUILD_ID") != build_id:
         raise ValueError("Embedded build identity does not match the requested build")
@@ -136,6 +140,8 @@ def verify(directory: Path, expected_sha256: str, commit: str) -> dict:
     if digest(manifest) != expected_sha256:
         raise ValueError("Input manifest digest mismatch")
     document = json.loads(manifest.read_bytes())
+    if not isinstance(document, dict):
+        raise ValueError("Expected an input manifest object")
     if document["commit"] != commit:
         raise ValueError("Input manifest belongs to a different commit")
     for name, expected in document["artifacts"].items():

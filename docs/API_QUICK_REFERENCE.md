@@ -369,7 +369,7 @@ Convenience flag: `--enable-speaker-analytics/--no-enable-speaker-analytics` tog
 
 | Feature | Dependencies | Model Size | Speed | What It Extracts |
 |---------|--------------|------------|-------|------------------|
-| Prosody | librosa, parselmouth | ~50MB | Fast | Pitch (Hz), energy (dB), rate (syllables/sec), pauses |
+| Prosody | NumPy, SoundFile, Parselmouth | No model download | CPU | Pitch (Hz), energy (dB), rate (syllables/sec), pauses |
 | Dimensional Emotion | torch, transformers | ~1.5GB | Medium | Valence (positive/negative), arousal (calm/excited), dominance |
 | Categorical Emotion | torch, transformers | ~1.5GB | Slower | Emotion labels: angry, happy, sad, frustrated, etc. |
 

@@ -38,9 +38,9 @@ Install the profiles you need, for example `python -m pip install 'slower-whispe
 
 | Extra | What it adds |
 |-------|-------------|
-| `enrich-basic` | DSP stack (`numpy`, `librosa`, `soundfile`) |
-| `enrich-prosody` | Praat-based prosody (`praat-parselmouth`) |
-| `emotion` | Emotion models (`torch`, `torchaudio`, `transformers`) |
+| `enrich-basic` | Audio access, energy, pauses and speech rate (`numpy`, `soundfile`) |
+| `enrich-prosody` | Basic features plus Praat pitch measurements (`praat-parselmouth`) |
+| `emotion` | Emotion models and resampling (`torch`, `torchaudio`, `transformers`, `librosa`) |
 | `diarization` | Speaker diarization (`pyannote.audio`) |
 | `full` or `enrich` | The four audio extras above |
 | `api` | FastAPI service runtime |

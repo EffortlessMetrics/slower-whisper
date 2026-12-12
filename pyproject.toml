@@ -55,17 +55,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Stage 2a: Basic audio enrichment (prosody extraction, ~1GB additional)
-# Adds: soundfile, numpy, librosa stack (scipy, scikit-learn, numba)
+# Stage 2a: Segment access, energy, pauses and speech rate
 enrich-basic = [
     "soundfile>=0.13.1",
-    "numpy>=2,<2.4",  # Upper bound from numba 0.63.x; bump when numba supports 2.4+
-    "librosa>=0.11.0",
-    # Floor numba to prevent solver from backtracking to ancient versions
-    # that claim numpy 2.4+ compatibility but fail on modern Python.
-    # numba 0.62+ brings compatible llvmlite automatically.
-    # See: https://github.com/numba/numba/issues/10263
-    "numba>=0.63.1",
+    "numpy>=2,<2.4",  # Keep compatible with numba 0.63.x in the emotion extra
 ]
 
 # Stage 2b: Prosody with Praat (best accuracy, ~36MB additional)
@@ -82,6 +75,10 @@ emotion = [
     "torch>=2.8.0,<3",
     "torchaudio>=2.8.0,<3",
     "transformers==4.57.6",
+    # High-quality resampling for inputs with a different sample rate.
+    "librosa>=0.11.0",
+    # Avoid backtracking to older numba releases without modern Python wheels.
+    "numba>=0.63.1",
 ]
 
 # Stage 2d: Speaker diarization (heavy ML, ~4GB additional)

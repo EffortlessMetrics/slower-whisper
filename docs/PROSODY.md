@@ -17,7 +17,7 @@ The prosody module (`transcription/prosody.py`) provides comprehensive extractio
 - **RMS (Root Mean Square)** energy levels
 - **dB RMS** for standardized loudness measurements
 - **Energy variation** (coefficient of variation)
-- Frame-based analysis using librosa
+- Centered, zero-padded NumPy windows with a 512-sample hop for ordinary clips
 
 ### 3. Speech Rate Analysis
 - **Syllables per second** estimation
@@ -49,13 +49,10 @@ Features can be normalized relative to a speaker's baseline statistics:
 ## Installation
 
 ```bash
-pip install -r requirements.txt
+python -m pip install 'slower-whisper[enrich-prosody]'
 ```
 
-Required dependencies:
-- `numpy>=2.3.5`
-- `praat-parselmouth>=0.4.0` - For pitch extraction
-- `librosa>=0.11.0` - For energy and audio processing
+Use `enrich-basic` for NumPy energy and pause calculations, speech rate and audio file access. The `enrich-prosody` extra also installs Praat through Parselmouth to measure pitch. Emotion resampling is provided separately by the `emotion` extra.
 
 ## Usage
 
@@ -66,8 +63,8 @@ import numpy as np
 from transcription.prosody import extract_prosody
 
 # Your audio data
-audio = np.array([...])  # Mono audio as float32
-sr = 16000  # Sample rate in Hz
+sr = 16000
+audio = (0.1 * np.sin(2 * np.pi * 220 * np.arange(sr) / sr)).astype(np.float32)
 text = "This is the transcribed text."
 
 # Extract prosody features
@@ -188,7 +185,7 @@ Compute baseline statistics across multiple segments.
 Extract pitch-related features using Parselmouth.
 
 #### `extract_energy_features(audio, sr)`
-Extract energy/intensity features using librosa.
+Return the mean and standard deviation of frame RMS values and the mean converted to dB. Frames contain 2,048 samples with zero padding at both ends. For shorter clips the frame width equals the clip length and the hop is a quarter frame rounded down, with a minimum of one sample. Empty audio has no energy measurement.
 
 #### `extract_speech_rate(audio, sr, text, duration)`
 Extract speech rate features.
@@ -250,12 +247,7 @@ PAUSE_DENSITY_THRESHOLDS = {
 
 The module is designed to handle errors gracefully:
 
-1. **Missing Dependencies**: Falls back to numpy-based calculations if librosa/parselmouth unavailable
-2. **Invalid Audio**: Returns default structure with `None` values
-3. **Extraction Failures**: Logs errors and returns partial results
-4. **Empty Text**: Handles gracefully with zero rates
-
-All functions return valid structures even on failure, ensuring pipeline robustness.
+Without Parselmouth, pitch has no numeric values and its level is `unknown`. NumPy still measures energy and pauses. Empty audio has no energy measurement or detected pauses. Rate measurements require positive duration. Handle unavailable values before doing arithmetic.
 
 ## Examples
 
@@ -362,10 +354,9 @@ for segment in transcript.segments:
 
 ## Performance Considerations
 
-- **Pitch extraction**: Most computationally expensive (Praat autocorrelation)
-- **Processing time**: ~50-200ms per segment on modern hardware
-- **Memory**: Minimal - processes one segment at a time
-- **Batch processing**: Can parallelize across segments
+The extractor squares samples once and reads overlapping frames through a NumPy view. Energy and pause detection share the same RMS values for clips of at least 2,048 samples. Pause windows always use 2,048 samples with centers 512 samples apart, including on shorter clips. Trailing silence ends at the last frame center.
+
+Measure first use and repeated calls separately. See the [measurement guide](../benchmarks/INTERPRETING_RESULTS.md) for a seeded CPU run and the [performance notes](PERFORMANCE.md) for worker tuning.
 
 ## Limitations
 
@@ -388,7 +379,7 @@ for segment in transcript.segments:
 ## References
 
 - **Parselmouth**: Praat acoustic analysis in Python
-- **Librosa**: Audio feature extraction
+- [NumPy sliding windows](https://numpy.org/doc/stable/reference/generated/numpy.lib.stride_tricks.sliding_window_view.html)
 - **Praat**: Speech analysis software (Boersma & Weenink)
 - Prosodic feature research papers and phonetics literature
 

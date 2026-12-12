@@ -2,13 +2,17 @@
 
 ## Installation
 ```bash
-pip install praat-parselmouth librosa numpy
+python -m pip install 'slower-whisper[enrich-prosody]'
 ```
 
 ## Basic Usage
 ```python
+import numpy as np
 from transcription.prosody import extract_prosody
 
+sr = 16000
+audio = (0.1 * np.sin(2 * np.pi * 220 * np.arange(sr) / sr)).astype(np.float32)
+text = "A short test"
 features = extract_prosody(audio, sr, text)
 # Returns: {'pitch': {...}, 'energy': {...}, 'rate': {...}, 'pauses': {...}}
 ```
@@ -125,15 +129,9 @@ rate_syl = features['rate']['syllables_per_sec']  # 6.3
 pause_count = features['pauses']['count']         # 2
 ```
 
-## Error Handling
-- Returns valid structure with `None` values on failure
-- Falls back to numpy if parselmouth/librosa unavailable
-- Never crashes - safe for production pipelines
+## Dependencies and performance
 
-## Performance
-- **Processing time:** 50-200ms per segment (2-5 sec audio)
-- **Bottleneck:** Pitch extraction
-- **Parallelizable:** Yes (across segments)
+The `enrich-basic` extra supplies NumPy and SoundFile. Pitch values are unavailable without Parselmouth. Empty audio has no energy measurement. The frame calculations run on CPU. See [the enrichment benchmark](../benchmarks/INTERPRETING_RESULTS.md) for a reproducible measurement.
 
 ## Examples
 ```bash
@@ -148,13 +146,7 @@ python3 -m pytest tests/test_prosody.py -v
 ```
 
 ## Documentation
-- Full docs: `/docs/PROSODY.md`
-- Summary: `/PROSODY_IMPLEMENTATION_SUMMARY.md`
-- Module: `/transcription/prosody.py` (712 lines)
 
-## Files
-- **Module:** `/transcription/prosody.py`
-- **Tests:** `/tests/test_prosody.py`
-- **Demo:** `/examples/prosody_demo.py`
-- **Quick Start:** `/examples/prosody_quickstart.py`
-- **Docs:** `/docs/PROSODY.md`
+- [Prosody guide](PROSODY.md)
+- [Feature extraction](../transcription/prosody.py)
+- [Energy and pause tests](../tests/test_prosody_frames.py)

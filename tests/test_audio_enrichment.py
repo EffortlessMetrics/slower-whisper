@@ -91,7 +91,7 @@ def sample_transcript() -> Transcript:
 # ============================================================================
 
 
-@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="parselmouth or librosa not installed")
+@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="prosody module unavailable")
 def test_extract_prosody_basic(synthetic_audio):
     """Test basic prosody extraction from synthetic audio."""
     audio, sr = synthetic_audio
@@ -119,7 +119,7 @@ def test_extract_prosody_basic(synthetic_audio):
     assert "syllables_per_sec" in result["rate"]
 
 
-@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="parselmouth or librosa not installed")
+@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="prosody module unavailable")
 def test_extract_prosody_with_baseline(synthetic_audio):
     """Test prosody extraction with speaker baseline normalization."""
     audio, sr = synthetic_audio
@@ -148,7 +148,7 @@ def test_extract_prosody_with_baseline(synthetic_audio):
     ]
 
 
-@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="parselmouth or librosa not installed")
+@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="prosody module unavailable")
 def test_extract_prosody_empty_audio():
     """Test prosody extraction with empty or very short audio."""
     audio = np.array([], dtype=np.float32)

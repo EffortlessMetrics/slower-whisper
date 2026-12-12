@@ -91,6 +91,13 @@ def test_reject_regenerated_manifest_without_trusted_hash(tmp_path):
         qualification.verify(tmp_path, digest, COMMIT)
 
 
+def test_reject_non_object_manifest_even_when_digest_matches(tmp_path):
+    path = tmp_path / "input-receipt.json"
+    path.write_text("[]")
+    with pytest.raises(ValueError, match="manifest object"):
+        qualification.verify(tmp_path, qualification.digest(path), COMMIT)
+
+
 def test_runtime_profiles_have_one_isolated_probe_each():
     tests = [item for group in PROFILES.values() for item in group]
     assert sorted(tests) == sorted(

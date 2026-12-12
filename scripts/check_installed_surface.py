@@ -9,8 +9,9 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from .qualify_artifacts import PROJECT, ROOT, verify
 else:
     from qualify_artifacts import PROJECT, ROOT, verify
@@ -169,6 +170,8 @@ def exercise(
             options = ["-p", "pytest_asyncio.plugin"]
         elif profile in ("emotion", "full", "enrich"):
             tests = ["test_emotion_checkpoints.py"]
+        if profile in ("enrich-basic", "enrich-prosody", "full", "enrich"):
+            tests.append("test_prosody_frames.py")
         if profile in ("enrich-prosody", "full", "enrich"):
             tests.extend(("test_enrichment_parallel.py", "test_enrichment_cache.py"))
         if tests:
@@ -281,6 +284,7 @@ def main() -> None:
     if sorted(all_profiles) != sorted(expected):
         raise ValueError("Classify and exercise every declared runtime extra exactly once")
     document = verify(args.dist, args.sha256, args.commit)
+    profiles: tuple[str, ...] | list[str]
     if args.group == "published":
         profiles = ("base", "api")
     else:
