@@ -61,6 +61,22 @@ def test_direct_router_and_application_share_the_same_two_endpoints():
     ]
 
 
+def test_bare_router_cannot_start_a_second_model_on_demand(recording):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from transcription import service_transcribe
+
+    mounted = FastAPI()
+    mounted.include_router(service_transcribe.router)
+    with TestClient(mounted) as client:
+        response = client.post(
+            "/transcribe", files={"audio": ("meeting.wav", recording.read_bytes(), "audio/wav")}
+        )
+    assert response.status_code == 503
+    assert response.json()["error"]["type"] == "runtime_not_ready"
+
+
 def test_openapi_describes_a_deprecated_batch_transport():
     operation = app.openapi()["paths"]["/transcribe/stream"]["post"]
     assert operation["deprecated"]

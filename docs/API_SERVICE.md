@@ -26,6 +26,8 @@ Open [Swagger UI](http://127.0.0.1:8000/docs) or [ReDoc](http://127.0.0.1:8000/r
 
 ## Runtime and health
 
+Run `transcription.service:app` or use `transcription.service.create_app()` so the application lifespan starts and closes the shared runtime. The transcription router alone does not manage its lifecycle. On a plain FastAPI app with no runtime, `POST /transcribe` returns 503 with `runtime_not_ready`.
+
 Each process loads one speech recognition runtime at startup. Batch transcription and live streaming share that runtime. Keep one worker per instance. For multiple instances, route a session's REST and WebSocket requests back to the process that owns it. Each instance needs its own memory for the model.
 
 | Route | How to interpret it |

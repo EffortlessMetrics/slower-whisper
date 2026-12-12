@@ -134,6 +134,7 @@ For per-file transcription outcomes, use `run_pipeline`. Its `PipelineBatchResul
 
 ```python
 from pathlib import Path
+from time import perf_counter
 from transcription import AppConfig, AsrConfig, Paths, run_pipeline
 
 project = AppConfig(
@@ -141,7 +142,9 @@ project = AppConfig(
     asr=AsrConfig(model_name="base", device="cpu"),
     skip_existing_json=True,
 )
+started = perf_counter()
 result = run_pipeline(project)
+print("Elapsed seconds", perf_counter() - started, "Successful ASR seconds", result.total_time_seconds)
 print(result.processed, result.skipped, result.diarized_only, result.failed)
 for item in result.file_results:
     print(item.file_name, item.status, item.error_message)
