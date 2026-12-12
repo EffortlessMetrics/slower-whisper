@@ -1118,21 +1118,22 @@ The project uses GitHub Actions for continuous integration:
 
 - Lint check (ruff)
 - Format check (ruff format)
-- Type check (mypy, continue-on-error)
+- Type check (mypy)
 - Unit tests on multiple Python versions
 - Integration tests
+- Strict collection of heavy tests with the locked emotion and dev extras
 
 **On main branch:**
 
 - All of the above
-- Heavy tests (emotion models, optional)
+- Heavy model execution (also on manual CI runs)
 - Code coverage reporting
 
 **Expected behavior:**
 
 - All required checks must pass before merge
-- Type check failures are warnings only
-- Heavy tests are optional (run on main branch only)
+- Type errors and heavy collection errors fail `ci-success` on PRs
+- Heavy model test failures fail `ci-success` on main and manual runs
 
 ---
 

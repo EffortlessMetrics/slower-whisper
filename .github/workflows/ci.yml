@@ -809,10 +809,12 @@ jobs:
     steps:
       - id: access
         env:
-          CONFIGURED: ${{ secrets.HF_TOKEN != '' }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          echo "configured=$CONFIGURED" >> "$GITHUB_OUTPUT"
-          if [[ "$CONFIGURED" != true ]]; then
+          if [[ "$HF_TOKEN" =~ [^[:space:]] ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Real diarization unmeasured. Configure HF_TOKEN for the gated models."
             echo "Real diarization skipped because HF_TOKEN is missing. No DER measured." >> "$GITHUB_STEP_SUMMARY"
           fi

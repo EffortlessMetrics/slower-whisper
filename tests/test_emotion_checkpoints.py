@@ -117,3 +117,31 @@ def test_recognizer_cache_is_scoped_by_model_and_device(monkeypatch):
     assert first is not second
     assert first._dimensional_name == "one"
     assert second._dimensional_name == "two"
+
+
+@pytest.mark.parametrize("dimensional", [True, False])
+def test_pooling_precedes_nonlinear_classifier(tmp_path, dimensional, monkeypatch):
+    """Unequal frames distinguish a pooled classifier from per-frame scoring."""
+    from types import SimpleNamespace
+
+    import torch
+
+    from transcription._emotion_model import load_checkpoint
+
+    write_checkpoint(tmp_path, dimensional=dimensional)
+    model = load_checkpoint(str(tmp_path), dimensional=dimensional, cache_dir=str(tmp_path))
+    frames = torch.zeros(1, 3, 8)
+    frames[0, 0, 0] = 3.0
+    frames[0, 1, 1] = -6.0
+    frames[0, 2, 2] = 1.5
+    monkeypatch.setattr(
+        model.wav2vec2,
+        "forward",
+        lambda *args, **kwargs: SimpleNamespace(last_hidden_state=frames),
+    )
+    with torch.no_grad():
+        model.classifier.dense.weight.copy_(torch.eye(8))
+        logits = model(torch.zeros(1, 16000)).logits
+    expected = torch.tanh(torch.tensor([[2.0, -1.0, 1.5]]))
+    expected = expected * torch.tensor([1.0, 0.5, 0.25]) + torch.tensor([0.0, 0.1, 0.2])
+    torch.testing.assert_close(logits, expected)
