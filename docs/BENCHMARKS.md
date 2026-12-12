@@ -105,6 +105,8 @@ for metric in result.metrics:
 
 The [focused speech evaluators](../benchmarks/EVALUATION.md#available-harnesses) for ASR, diarization and the combined task retain per-recording details. For these files, pass `document["benchmark_result"]` to `BenchmarkResult.from_dict`. Their Markdown reports include this same object. They report per-recording error fractions, while the standard CLI reports WER and DER as percentages. Check the metric unit and evaluation method before comparing values.
 
+To inspect two saved files without rerunning inference, use the [retained result comparison guide](EVALUATION_LOOP_QUICKREF.md). A comparison can show changed values. Use the gate below when thresholds should determine the exit status.
+
 ## Baselines
 
 The checked-in ASR smoke reference uses `base` on CPU with `float32` compute. To reproduce the CI gate from a checkout, leave `SLOWER_WHISPER_BASELINES` unset and run the full three-clip selection.

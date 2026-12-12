@@ -239,6 +239,11 @@ def _higher_is_better(name: str) -> bool:
     } or name.endswith(("_f1", "_accuracy", "_precision", "_recall", "_correlation"))
 
 
+def metric_change(name: str, before: float, after: float) -> float:
+    """Orient the difference so that a positive change represents regression."""
+    return (after - before) * (-1 if _higher_is_better(name) else 1)
+
+
 def compare_with_baseline(
     result: BenchmarkResult,
     baseline: BaselineFile,
@@ -282,7 +287,7 @@ def compare_with_baseline(
         ) or (metric.total_count is not None and metric.total_count != result.samples_evaluated):
             reasons.append(f"{metric.name} coverage incomplete")
             continue
-        change = (metric.value - ref.value) * (-1 if _higher_is_better(metric.name) else 1)
+        change = metric_change(metric.name, ref.value, metric.value)
         if ref.value:
             regression = change / abs(ref.value)
         else:

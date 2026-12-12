@@ -67,6 +67,20 @@ def _display(value: float | None) -> str:
     return f"{value:.4g}" if value is not None else "—"
 
 
+def validated_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check every saved row before reporting or comparing a suite."""
+    info = data["benchmark_info"]
+    version = info.get("format_version", 1)
+    if version not in (1, 2):
+        raise ValueError("Unknown enrichment report version")
+    if not data["results"] or info["total_runs"] != len(data["results"]):
+        raise ValueError("Missing or incomplete enrichment selection")
+    rows = [_read(row, legacy=version == 1) for row in data["results"]]
+    if version == 2 and len({row["run_id"] for row in rows}) != len(rows):
+        raise ValueError("Duplicate enrichment run")
+    return rows
+
+
 class BenchmarkReporter:
     def __init__(self, results_file: Path):
         self.results_file = Path(results_file)
@@ -75,15 +89,8 @@ class BenchmarkReporter:
         self.benchmark_info = data["benchmark_info"]
         self.system_info = self.benchmark_info.get("system_info", {})
         self.results = data["results"]
-        version = self.benchmark_info.get("format_version", 1)
-        if version not in (1, 2):
-            raise ValueError("Unknown enrichment report version")
-        if not self.results or self.benchmark_info["total_runs"] != len(self.results):
-            raise ValueError("Missing or incomplete enrichment selection")
-        self.legacy = version == 1
-        self._rows = [_read(row, legacy=self.legacy) for row in self.results]
-        if not self.legacy and len({row["run_id"] for row in self._rows}) != len(self._rows):
-            raise ValueError("Duplicate enrichment run")
+        self.legacy = self.benchmark_info.get("format_version", 1) == 1
+        self._rows = validated_rows(data)
 
     def _output(self, requested: Path | None, suffix: str) -> Path:
         path = requested or self.results_file.with_suffix(suffix)

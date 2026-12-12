@@ -1,213 +1,236 @@
 #!/usr/bin/env python3
-"""Compare two evaluation result files to show improvements/regressions.
+"""Compare retained measurements without promoting a baseline or running inference."""
 
-Usage:
-    uv run python benchmarks/compare_results.py \\
-        --before benchmarks/results/baseline.json \\
-        --after benchmarks/results/improved.json
-
-    # With failure analysis diff
-    uv run python benchmarks/compare_results.py \\
-        --before benchmarks/results/baseline.json \\
-        --after benchmarks/results/improved.json \\
-        --show-failures
-"""
+from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-def load_results(path: Path) -> dict[str, Any]:
-    """Load evaluation results from JSON file."""
-    with open(path) as f:
-        return json.load(f)
+from transcription.benchmark.baselines import BaselineFile, metric_change
+from transcription.benchmark.results import BenchmarkMetric, BenchmarkResult
+
+Document = dict[str, Any]
 
 
-def compare_scores(before: dict[str, Any], after: dict[str, Any]) -> None:
-    """Compare aggregate scores between two runs."""
-    before_scores = before.get("aggregate_scores", {})
-    after_scores = after.get("aggregate_scores", {})
+def load_results(path: Path) -> Document:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    return data
 
-    print("\n" + "=" * 70)
-    print("AGGREGATE SCORES COMPARISON")
-    print("=" * 70)
 
-    # Header
-    print(f"\n{'Metric':<20} {'Before':>10} {'After':>10} {'Delta':>10} {'Change':<10}")
-    print("-" * 70)
+def _single(data: Document) -> BenchmarkResult:
+    if "source_result" in data:
+        baseline = BaselineFile.from_dict(data)
+        baseline.verify()
+        assert baseline.source_result is not None
+        return BenchmarkResult.from_dict(baseline.source_result)
+    raw = data.get("benchmark_result", data.get("current_result", data))
+    if not isinstance(raw, dict):
+        raise ValueError("Missing retained result")
+    result = BenchmarkResult.from_dict(raw)
+    if "aggregate_scores" in data:
+        # Retain the detailed summary format without trusting two different scores.
+        expected = {f"avg_{m.name}": m.value for m in result.metrics}
+        scores = data["aggregate_scores"]
+        if (
+            not isinstance(scores, dict)
+            or scores != expected
+            or any(isinstance(value, bool) for value in scores.values())
+        ):
+            raise ValueError("Summary averages disagree with the retained result")
+    return result
 
-    # Compare each metric
-    metrics = sorted(set(before_scores.keys()) | set(after_scores.keys()))
-    for metric in metrics:
-        before_val = before_scores.get(metric, 0.0)
-        after_val = after_scores.get(metric, 0.0)
-        delta = after_val - before_val
 
-        # Determine if this is an improvement
-        if abs(delta) < 0.05:
-            change = "~"
-        elif delta > 0:
-            change = "↑ BETTER"
-        else:
-            change = "↓ WORSE"
+def _groups(data: Document) -> dict[tuple[Any, ...], list[BenchmarkResult]]:
+    if "benchmark_info" not in data:
+        return {(): [_single(data)]}
+    from benchmarks.results_reporter import validated_rows
 
-        # Format with color indicators (simple text, no ANSI)
-        print(f"{metric:<20} {before_val:>10.2f} {after_val:>10.2f} {delta:>+10.2f} {change:<10}")
+    groups: dict[tuple[Any, ...], list[BenchmarkResult]] = defaultdict(list)
+    for row in validated_rows(data):
+        if "benchmark_result" not in row:
+            raise ValueError("Legacy enrichment tables have no retained selection")
+        result = _single(row)
+        config = row["config"]
+        key = (config["config_mode"], config["duration_seconds"], config["device"])
+        groups[key].append(result)
+    return groups
 
-    # Overall assessment
-    avg_delta = sum(after_scores.get(m, 0) - before_scores.get(m, 0) for m in metrics) / len(
-        metrics
+
+def _unavailable(metric: BenchmarkMetric | None, count: int) -> str | None:
+    if metric is None:
+        return "missing metric"
+    if metric.value is None:
+        return metric.reason or "unavailable"
+    if metric.measured_count not in (None, count) or metric.total_count not in (None, count):
+        return "incomplete coverage"
+    return None
+
+
+def _compare(first: BenchmarkResult, second: BenchmarkResult) -> list[str]:
+    left, right = first.receipt, second.receipt
+    assert left is not None and right is not None
+    if not left.dataset_digest or first.samples_evaluated != second.samples_evaluated:
+        raise ValueError("Missing input identity or different sample counts")
+    for key in (
+        "track",
+        "dataset",
+        "split",
+        "dataset_digest",
+        "manifest_digest",
+        "evidence",
+        "mode",
+    ):
+        if getattr(left, key) != getattr(right, key):
+            raise ValueError(f"Incompatible {key}")
+    if first.config.get("evaluator") != second.config.get("evaluator"):
+        raise ValueError("Different evaluation procedures")
+    for receipt in (left, right):
+        if receipt.measurement not in {"measured", "partial"}:
+            raise ValueError(f"Cannot compare a {receipt.measurement} result")
+
+    lines = [
+        f"{left.track} / {left.dataset} / {left.split}    {left.evidence}    {first.samples_evaluated} samples",
+        f"Before {left.run_id}    {left.measurement}    {left.config_hash}",
+        f"After  {right.run_id}    {right.measurement}    {right.config_hash}",
+    ]
+    same = left.config_hash == right.config_hash
+    if not same:
+        lines.append("Configuration differs. Showing raw changes only.")
+    before = {m.name: m for m in first.metrics}
+    after = {m.name: m for m in second.metrics}
+    compared = 0
+    for name in sorted(before.keys() | after.keys()):
+        a, b = before.get(name), after.get(name)
+        missing = _unavailable(a, first.samples_evaluated) or _unavailable(
+            b, second.samples_evaluated
+        )
+        if missing:
+            # Preserve the reason on a present but unmeasured counterpart.
+            reason = (a and a.reason) or (b and b.reason) or missing
+            lines.append(f"  {name}    unavailable ({reason})")
+            continue
+        assert a is not None and b is not None and a.value is not None and b.value is not None
+        if a.unit != b.unit:
+            raise ValueError(f"Incompatible units for {name}")
+        change = metric_change(name, a.value, b.value)
+        direction = "worse" if change > 0 else "better" if change < 0 else "unchanged"
+        label = f"    {direction}" if same else ""
+        lines.append(
+            f"  {name} [{a.unit}]    {a.value:.6g} → {b.value:.6g}    {b.value - a.value:+.6g}{label}"
+        )
+        compared += 1
+    if not compared:
+        raise ValueError("No shared, fully measured metrics")
+    return lines
+
+
+def _historical(data: Document) -> bool:
+    return "aggregate_scores" in data and not any(
+        key in data
+        for key in (
+            "schema_version",
+            "receipt",
+            "benchmark_result",
+            "current_result",
+            "source_result",
+            "benchmark_info",
+        )
     )
 
-    print("\n" + "-" * 70)
-    print(f"Average delta: {avg_delta:+.2f}")
-    if avg_delta > 0.1:
-        print("Overall assessment: SIGNIFICANT IMPROVEMENT ✓")
-    elif avg_delta > 0:
-        print("Overall assessment: Slight improvement")
-    elif avg_delta > -0.1:
-        print("Overall assessment: No meaningful change")
+
+def _legacy_scores(before: Document, after: Document) -> list[str]:
+    old, new = before["aggregate_scores"], after["aggregate_scores"]
+    for scores in (old, new):
+        if not isinstance(scores, dict) or any(
+            v is not None and (type(v) not in (int, float) or not math.isfinite(v))
+            for v in scores.values()
+        ):
+            raise ValueError("Invalid historical scores")
+    names = sorted(old.keys() | new.keys())
+    if not any(old.get(k) is not None and new.get(k) is not None for k in names):
+        raise ValueError("No shared historical scores")
+
+    def display(value: float | None) -> str:
+        return "unavailable" if value is None else f"{value:.6g}"
+
+    return ["Unverified historical scores. Inputs and units are unknown."] + [
+        f"  {key}    {display(old.get(key))} → {display(new.get(key))}" for key in names
+    ]
+
+
+def compare_scores(before: Document, after: Document) -> None:
+    if _historical(before) and _historical(after):
+        lines = _legacy_scores(before, after)
     else:
-        print("Overall assessment: REGRESSION ✗")
+        old, new = _groups(before), _groups(after)
+        if old.keys() != new.keys():
+            raise ValueError("Different sets of evaluation cases")
+        lines = []
+        for key, runs in old.items():
+            if len(runs) != len(new[key]):
+                raise ValueError("Different repetition counts")
+            if key:
+                lines.append(" / ".join(map(str, key)))
+            for a, b in zip(runs, new[key], strict=True):
+                lines.extend(_compare(a, b))
+    print("\n".join(lines))
 
 
-def compare_failures(before: dict[str, Any], after: dict[str, Any]) -> None:
-    """Compare failure patterns between two runs."""
-    before_analysis = before.get("failure_analysis", {})
-    after_analysis = after.get("failure_analysis", {})
-
-    if not before_analysis or not after_analysis:
-        print("\n(Failure analysis not available in one or both runs)")
+def compare_failures(before: Document, after: Document) -> None:
+    """Only display counts. An absent analysis is not a clean run."""
+    analyses = [report.get("failure_analysis") for report in (before, after)]
+    if not all(
+        isinstance(info, dict)
+        and isinstance(info.get("bad_cases"), list)
+        and isinstance(info.get("categories"), dict)
+        for info in analyses
+    ):
+        print("Failure analysis unavailable")
         return
-
-    print("\n" + "=" * 70)
-    print("FAILURE ANALYSIS COMPARISON")
-    print("=" * 70)
-
-    # Bad cases count
-    before_bad = len(before_analysis.get("bad_cases", []))
-    after_bad = len(after_analysis.get("bad_cases", []))
-    delta_bad = after_bad - before_bad
-
-    print(f"\nBad cases: {before_bad} → {after_bad} ({delta_bad:+d})")
-
-    # Category breakdown
-    before_cats = before_analysis.get("categories", {})
-    after_cats = after_analysis.get("categories", {})
-
-    if before_cats or after_cats:
-        print(f"\n{'Category':<20} {'Before':>10} {'After':>10} {'Delta':>10}")
-        print("-" * 70)
-
-        categories = sorted(set(before_cats.keys()) | set(after_cats.keys()))
-        for cat in categories:
-            before_count = before_cats.get(cat, 0)
-            after_count = after_cats.get(cat, 0)
-            delta = after_count - before_count
-            print(f"{cat:<20} {before_count:>10} {after_count:>10} {delta:>+10}")
-
-    # Recommendations comparison
-    after_recs = after_analysis.get("recommendations", [])
-
-    if after_recs:
-        print("\nNew recommendations:")
-        for rec in after_recs:
-            print(f"  • {rec}")
+    first, second = analyses
+    assert first is not None and second is not None
+    print(f"Flagged examples    {len(first['bad_cases'])} → {len(second['bad_cases'])}")
+    left, right = first["categories"], second["categories"]
+    for category in sorted(left.keys() | right.keys()):
+        counts = [mapping.get(category) for mapping in (left, right)]
+        shown = [str(n) if type(n) is int and n >= 0 else "unavailable" for n in counts]
+        print(f"  {category}    {shown[0]} → {shown[1]}")
 
 
-def compare_metadata(before: dict[str, Any], after: dict[str, Any]) -> None:
-    """Show key metadata differences."""
-    before_meta = before.get("metadata", {})
-    after_meta = after.get("metadata", {})
-
-    print("\n" + "=" * 70)
-    print("CONFIGURATION")
-    print("=" * 70)
-
-    # Show side-by-side only if different
-    keys = sorted(set(before_meta.keys()) | set(after_meta.keys()))
-    differences = []
-
-    for key in keys:
-        before_val = before_meta.get(key)
-        after_val = after_meta.get(key)
-        if before_val != after_val:
-            differences.append((key, before_val, after_val))
-
-    if differences:
-        print("\nConfiguration changes:")
-        for key, before_val, after_val in differences:
-            print(f"  {key}: {before_val} → {after_val}")
-    else:
-        print("\n(Same configuration)")
-
-    # Show sample count
-    before_n = before_meta.get("n_meetings") or before_meta.get("n_samples")
-    after_n = after_meta.get("n_meetings") or after_meta.get("n_samples")
-    print(f"\nSamples: {before_n} (before), {after_n} (after)")
+def compare_metadata(before: Document, after: Document) -> None:
+    """Keep the historical helper, restricting output to non-content fields."""
+    for key in ("dataset", "split", "n_meetings", "n_samples", "model"):
+        left, right = (report.get("metadata", {}).get(key) for report in (before, after))
+        if left != right:
+            print(f"  {key}    {left} → {right}")
 
 
-def main() -> int:
-    """Main entry point."""
-    parser = argparse.ArgumentParser(
-        description="Compare two evaluation result files",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Basic comparison
-  python benchmarks/compare_results.py --before baseline.json --after improved.json
-
-  # With failure analysis
-  python benchmarks/compare_results.py \\
-      --before baseline.json \\
-      --after improved.json \\
-      --show-failures
-""",
-    )
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--before", required=True, type=Path)
+    parser.add_argument("--after", required=True, type=Path)
     parser.add_argument(
-        "--before",
-        type=Path,
-        required=True,
-        help="Baseline results JSON file",
+        "--show-failures", action="store_true", help="Include counts from summary failure analyses"
     )
-    parser.add_argument(
-        "--after",
-        type=Path,
-        required=True,
-        help="New results JSON file to compare",
-    )
-    parser.add_argument(
-        "--show-failures",
-        action="store_true",
-        help="Show detailed failure analysis comparison",
-    )
-
-    args = parser.parse_args()
-
-    # Load files
+    args = parser.parse_args(argv)
     try:
-        before = load_results(args.before)
-        after = load_results(args.after)
-    except FileNotFoundError as e:
-        print(f"Error: {e}", file=sys.stderr)
+        before, after = load_results(args.before), load_results(args.after)
+        compare_scores(before, after)
+        compare_metadata(before, after)
+        if args.show_failures:
+            compare_failures(before, after)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        print(f"Cannot compare these reports. {error}", file=sys.stderr)
         return 1
-    except json.JSONDecodeError as e:
-        print(f"Error parsing JSON: {e}", file=sys.stderr)
-        return 1
-
-    # Show comparison
-    compare_metadata(before, after)
-    compare_scores(before, after)
-
-    if args.show_failures:
-        compare_failures(before, after)
-
-    print("\n" + "=" * 70)
-    print()
-
     return 0
 
 
