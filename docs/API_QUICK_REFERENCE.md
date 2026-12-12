@@ -126,11 +126,13 @@ enriched = enrich_transcript(
 
 ## Batch processing results
 
-`transcribe_directory(root, config)` runs the batch and loads the JSON files in `whisper_json/` in name order, including existing transcripts. It returns a list of `Transcript` objects. It raises `TranscriptionError` if the directory contains no transcripts or it encounters an unreadable transcript. Use a separate project directory to avoid including previous work.
+`transcribe_directory(root, config)` returns the transcripts written or successfully reused by this run in normalized filename order. It leaves unrelated JSON files and previous outputs of failed inputs on disk, outside the returned list. It raises `TranscriptionError` if there are no successful outputs or a selected file cannot be loaded. To read a saved transcript independently, use `load_transcript`.
+
+`transcribe_file` processes only the requested source, even if a previous recording with the same name had a newer modification time. Conversion, inference and serialization run in a staging directory. Files are replaced individually, with the JSON resume marker last. Keep separate roots for concurrent writers or recordings that share a name.
 
 `enrich_directory(root, config)` also returns a list of transcripts. Inspect logs and individual extraction status for skipped or unavailable features. Neither list is a complete per-file failure report.
 
-For per-file transcription outcomes, use `run_pipeline`. Its `PipelineBatchResult.total_time_seconds` sums successful ASR calls. It excludes normalization, engine creation, reuse, diarization and file writes. A reuse-only batch reports zero. Measure elapsed time around the call for end-to-end timing. The example explicitly enables reuse of loadable transcripts. A failed file has status `error` and an `error_message`.
+For per-file transcription outcomes, use `run_pipeline`. Its `PipelineBatchResult.total_time_seconds` sums successful ASR calls. It excludes normalization, engine creation, reuse, diarization and file writes. A reuse-only batch reports zero and does not load an ASR model. `transcript_paths` lists the successful JSON outputs. Measure elapsed time around the call for end-to-end timing. The example explicitly enables reuse of loadable transcripts. A failed file has status `error` and an `error_message`.
 
 ```python
 from pathlib import Path

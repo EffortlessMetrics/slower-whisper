@@ -13,6 +13,7 @@ and error recovery.
 import logging
 import time
 import wave
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,8 @@ class PipelineBatchResult:
     total_audio_seconds: float
     total_time_seconds: float
     file_results: list[PipelineFileResult] = field(default_factory=list)
+    # Exclude older, unrelated or failed outputs from directory API results.
+    transcript_paths: list[Path] = field(default_factory=list)
 
     @property
     def overall_rtf(self) -> float:
@@ -159,35 +162,20 @@ def run_pipeline(
 
     audio_io.ensure_dirs(paths)
     raw_sources = _raw_sources_by_stem(paths)
-    audio_io.normalize_all(paths)
+    failures = audio_io.normalize_all(paths) or {}
 
-    norm_files = sorted(paths.norm_dir.glob("*.wav"))
+    # Include failed destinations even when no WAV was created. A failed
+    # refresh may have left an earlier WAV, which must not enter inference.
+    norm_files = sorted(set(paths.norm_dir.glob("*.wav")).union(failures))
     if not norm_files:
         logger.warning("No .wav files found in input_audio/. Nothing to transcribe.")
-        return PipelineBatchResult(
-            total_files=0,
-            processed=0,
-            skipped=0,
-            diarized_only=0,
-            failed=0,
-            total_audio_seconds=0.0,
-            total_time_seconds=0.0,
-        )
-
     if diarization_config is not None:
         cfg.asr.word_timestamps = diarization_config.word_timestamps
 
-    engine = TranscriptionEngine(cfg.asr)
-    try:
+    with ExitStack() as resources:
         return _run_normalized_files(
-            cfg,
-            diarization_config,
-            norm_files,
-            raw_sources,
-            engine,
+            cfg, diarization_config, norm_files, raw_sources, failures, resources
         )
-    finally:
-        _close_operation_engine(engine)
 
 
 def _write_outputs(transcript: Transcript, json_path: Path, txt_path: Path, srt_path: Path) -> None:
@@ -248,7 +236,8 @@ def _run_normalized_files(
     diarization_config: TranscriptionConfig | None,
     norm_files: list[Path],
     raw_sources: dict[str, Path],
-    engine: TranscriptionEngine,
+    failures: dict[Path, str],
+    resources: ExitStack,
 ) -> PipelineBatchResult:
     """Process already-normalized files through one operation-owned engine."""
     paths = cfg.paths
@@ -260,11 +249,19 @@ def _run_normalized_files(
     total_audio = 0.0
     total_time = 0.0
     file_results: list[PipelineFileResult] = []
+    transcript_paths: list[Path] = []
+    engine: TranscriptionEngine | None = None
 
     for idx, wav in enumerate(norm_files, start=1):
         logger.info("[%d/%d] %s", idx, total, wav.name)
         stem = wav.stem
         source_name = _source_name_for_normalized(raw_sources, wav)
+        if wav in failures:
+            failed += 1
+            file_results.append(
+                PipelineFileResult(source_name, "error", f"Normalization failed: {failures[wav]}")
+            )
+            continue
         json_path = paths.json_dir / f"{stem}.json"
         txt_path = paths.transcripts_dir / f"{stem}.txt"
         srt_path = paths.transcripts_dir / f"{stem}.srt"
@@ -277,7 +274,13 @@ def _run_normalized_files(
             skipped += result.status == "skipped"
             diarized_only += result.status == "diarized_only"
             failed += result.status == "error"
+            if result.status != "error":
+                transcript_paths.append(json_path)
             continue
+
+        if engine is None:
+            engine = TranscriptionEngine(cfg.asr)
+            resources.callback(_close_operation_engine, engine)
 
         duration = _get_duration_seconds(wav)
         total_audio += duration
@@ -341,6 +344,7 @@ def _run_normalized_files(
         logger.info("  → SRT:  %s", srt_path)
 
         processed += 1
+        transcript_paths.append(json_path)
         file_results.append(
             PipelineFileResult(
                 file_name=source_name,
@@ -376,4 +380,5 @@ def _run_normalized_files(
         total_audio_seconds=total_audio,
         total_time_seconds=total_time,
         file_results=file_results,
+        transcript_paths=transcript_paths,
     )
