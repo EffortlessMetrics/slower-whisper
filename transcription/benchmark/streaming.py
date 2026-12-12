@@ -10,7 +10,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
 from ..benchmarks import EvalSample
-from .accuracy import NORMALIZATION, load_scorer
+from .accuracy import NORMALIZATION, load_scorer, normalize_text
 from .results import BenchmarkMetric, BenchmarkResult
 from .runner import BenchmarkRunner
 from .timing import CHUNK_SAMPLES, SAMPLE_RATE, pcm_blocks, timing_metrics
