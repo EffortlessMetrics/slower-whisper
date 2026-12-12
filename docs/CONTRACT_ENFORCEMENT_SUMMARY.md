@@ -1,5 +1,7 @@
 # BDD/IaC Contract Enforcement Summary
 
+> Historical development record. For current commands, use [Docker setup](DOCKER.md) and [Kubernetes](../k8s/README.md).
+
 **Date:** 2025-11-17
 **Final Commit:** `7b3c6b3`
 **Status:** ✅ Complete - Lock-in Achieved

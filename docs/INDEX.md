@@ -88,7 +88,8 @@ See the [roadmap](../ROADMAP.md) for the remaining release work and [vision](../
 | Document | Description | Topics |
 |----------|-------------|--------|
 | [DOCKER.md](DOCKER.md) | Docker containerization guide | Images, builds, usage |
-| [DOCKER_DEPLOYMENT_GUIDE.md](DOCKER_DEPLOYMENT_GUIDE.md) | Production deployment with Docker | Compose, scaling, best practices |
+| [DOCKER_DEPLOYMENT_GUIDE.md](DOCKER_DEPLOYMENT_GUIDE.md) | Deployment images | Qualified inputs, receipts and model storage |
+| [Kubernetes](../k8s/README.md) | Service and batch workloads | Storage, health checks and process lifetime |
 | [API_SERVICE.md](API_SERVICE.md) | RESTful API service setup | Web API, endpoints, integration |
 | [GPU_SETUP.md](GPU_SETUP.md) | GPU configuration and troubleshooting | CUDA, device selection, compute types |
 | [DEV_ENV_NIX.md](DEV_ENV_NIX.md) | Nix development environment | Reproducible builds, flake setup |

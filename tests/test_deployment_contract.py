@@ -1,0 +1,200 @@
+"""Cross-check rendered inputs, installed image evidence and CLI arguments."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scripts import accept_containers as deploy
+from transcription.cli import build_parser
+
+ROOT = deploy.ROOT
+KUBE = ROOT / "k8s"
+MANIFEST = {"commit": "abcdef0123456789", "build_id": "candidate-7", "version": "1.2.3"}
+IDENTITY = {
+    "source_commit": MANIFEST["commit"][:12],
+    "build_id": MANIFEST["build_id"],
+    "version": MANIFEST["version"],
+    "uid": 1000,
+}
+
+
+def read_yaml(file: str) -> dict:
+    return yaml.safe_load((ROOT / file).read_text())
+
+
+def test_service_selects_only_the_single_api_and_has_distinct_health_checks():
+    deployment = read_yaml("k8s/deployment.yaml")["spec"]
+    template = deployment["template"]
+    service = read_yaml("k8s/service.yaml")["spec"]
+    assert deployment["replicas"] == 1 and deployment["strategy"]["type"] == "Recreate"
+    assert (
+        deployment["selector"]["matchLabels"]
+        == service["selector"]
+        == template["metadata"]["labels"]
+    )
+    [api] = template["spec"]["containers"]
+    assert api["image"] == "slower-whisper:api" and "command" not in api and "args" not in api
+    [port] = api["ports"]
+    assert service["ports"][0]["targetPort"] == port["name"]
+    assert service["ports"][0]["port"] == port["containerPort"] == 8000
+    for kind, path in [("startup", "ready"), ("readiness", "ready"), ("liveness", "live")]:
+        assert api[f"{kind}Probe"]["httpGet"] == {"path": f"/health/{path}", "port": port["name"]}
+    assert template["spec"]["terminationGracePeriodSeconds"] > 60
+    [volume] = template["spec"]["volumes"]
+    assert (
+        volume["persistentVolumeClaim"]["claimName"]
+        == read_yaml("k8s/pvc.yaml")["metadata"]["name"]
+    )
+    assert api["volumeMounts"] == [{"mountPath": "/cache", "name": volume["name"]}]
+    assert read_yaml("k8s/configmap.yaml")["data"]["SLOWER_WHISPER_CACHE_ROOT"] == "/cache"
+    dockerfile = (ROOT / "config/Dockerfile").read_text()
+    api_stage = dockerfile.split("FROM base AS api")[1].split("FROM base AS runtime")[0]
+    [command] = [json.loads(line[4:]) for line in api_stage.splitlines() if line.startswith("CMD ")]
+    assert command[command.index("--workers") + 1] == "1"
+    assert command[command.index("--port") + 1] == str(port["containerPort"])
+    assert "/health/ready" in api_stage and "requests.get(" not in api_stage
+
+
+def test_batch_uses_a_finite_cli_job_with_its_own_storage():
+    job = read_yaml("k8s/batch/job.yaml")["spec"]
+    cron = read_yaml("k8s/cronjob.yaml")["spec"]
+    assert cron["suspend"] and cron["concurrencyPolicy"] == "Forbid"
+    assert cron["jobTemplate"]["spec"] == job
+    assert (
+        job["template"]["metadata"]["labels"] != read_yaml("k8s/service.yaml")["spec"]["selector"]
+    )
+    pod = job["template"]["spec"]
+    assert pod["restartPolicy"] == "Never"
+    [batch] = pod["containers"]
+    assert batch["image"] == "slower-whisper:cpu-base"
+    assert "command" not in batch and "ports" not in batch
+    parsed = build_parser().parse_args(batch["args"])
+    assert (parsed.command, parsed.root, parsed.device, parsed.compute_type) == (
+        "transcribe",
+        Path("/data"),
+        "cpu",
+        "int8",
+    )
+    assert set(batch["resources"]["limits"]) == {"memory", "cpu"}
+    claims = yaml.safe_load_all((KUBE / "batch/pvc.yaml").read_text())
+    names = {claim["metadata"]["name"] for claim in claims}
+    assert {volume["persistentVolumeClaim"]["claimName"] for volume in pod["volumes"]} == names
+    assert {mount["mountPath"] for mount in batch["volumeMounts"]} == {"/data", "/cache"}
+    assert set(read_yaml("k8s/batch/kustomization.yaml")["resources"]) == {"job.yaml", "pvc.yaml"}
+
+
+def test_every_compose_batch_command_uses_the_image_cli():
+    config = read_yaml("config/docker-compose.yml")
+    for service in config["services"].values():
+        assert "build" not in service and "entrypoint" not in service
+        args = build_parser().parse_args(service["command"])
+        assert args.root == Path("/data") and args.command in {"transcribe", "enrich"}
+        assert args.device == ("cuda" if "gpu" in service["image"] else "cpu")
+        assert service["image"].split(":")[-1] in deploy.IMAGES
+
+
+def test_docker_jobs_consume_the_build_job_and_cover_every_variant():
+    jobs = read_yaml(".github/workflows/artifact-installed-public-surface.yml")["jobs"]
+    assert jobs["images"]["needs"] == "build"
+    for name in ("artifact-name", "manifest-sha256"):
+        assert f"needs.build.outputs.{name}" in jobs["images"]["with"][name]
+    workflow = read_yaml(".github/workflows/docker-build.yml")
+    matrix = workflow["jobs"]["build"]["strategy"]["matrix"]
+    assert set(matrix["variant"]) == set(deploy.IMAGES)
+    assert set(workflow["jobs"]["docker-build-success"]["needs"]) == {"build", "manifests"}
+
+
+def test_stage_only_one_wheel_constraints_and_installer(tmp_path, monkeypatch):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    wheel = dist / "qualified.whl"
+    wheel.write_bytes(b"qualified")
+    (dist / "ignored.py").write_text("ignored")
+    manifest = dict(MANIFEST, artifacts={wheel.name: deploy.digest(wheel)})
+    context = tmp_path / "context"
+
+    def export(*args):
+        assert args[:3] == ("uv", "export", "--locked")
+        Path(args[-1]).write_text("torch==2.8.0")
+
+    monkeypatch.setattr(deploy, "output", export)
+    args = deploy.stage_inputs(context, dist, manifest)
+    assert args["WHEEL_SHA256"] == deploy.digest(wheel)
+    assert {p.relative_to(context).as_posix() for p in context.rglob("*") if p.is_file()} == {
+        "config/install-wheel.sh",
+        "dist/constraints.txt",
+        "dist/qualified.whl",
+    }
+    (dist / "other.whl").touch()
+    with pytest.raises(ValueError):
+        deploy.stage_inputs(tmp_path / "duplicate", dist, manifest)
+
+
+@pytest.mark.parametrize("variant", deploy.IMAGES)
+def test_installer_requires_exact_wheel_before_using_locked_constraints(tmp_path, variant):
+    target, mode, device = deploy.IMAGES[variant]
+    role = "api" if target == "api" else device
+    installer = (ROOT / "config/install-wheel.sh").read_text().replace("/input/", "./")
+    (tmp_path / "dist").mkdir()
+    wheel = tmp_path / "dist/test.whl"
+    wheel.write_bytes(b"accepted")
+    (tmp_path / "install.sh").write_text('uv() { echo "uv $*"; }\n' + installer)
+    command = ["sh", "install.sh", role, mode, deploy.digest(wheel)]
+    run = subprocess.run(command, cwd=tmp_path, text=True, capture_output=True, check=True)
+    assert "--constraint ./dist/constraints.txt" in run.stdout
+    assert "uv pip check --system" in run.stdout
+    assert ("--torch-backend cpu" in run.stdout) == (variant in {"cpu", "api-full"})
+    wheel.write_bytes(b"changed")
+    failed = subprocess.run(command, cwd=tmp_path, text=True, capture_output=True)
+    assert failed.returncode and "uv pip install" not in failed.stdout
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "version",
+        "source_commit",
+        "build_id",
+        "uid",
+        "rest_segments",
+        "ws_finalized",
+        "ws_last_event",
+    ],
+)
+def test_incomplete_receipts_cannot_qualify_an_image(field):
+    result = dict(IDENTITY, rest_segments=2, ws_finalized=1, ws_last_event=3)
+    deploy.validate_result("api", MANIFEST, result)
+    result[field] = 0
+    with pytest.raises(ValueError):
+        deploy.validate_result("api", MANIFEST, result)
+
+
+def test_readiness_race_times_out_and_unhealthy_is_terminal(monkeypatch):
+    states = iter(["starting", "healthy", "unhealthy", "starting"])
+    monkeypatch.setattr(deploy, "output", lambda *a: next(states))
+    monkeypatch.setattr(deploy.time, "sleep", lambda _: None)
+    deploy.wait_healthy("container")
+    with pytest.raises(RuntimeError, match="unhealthy"):
+        deploy.wait_healthy("container")
+    with pytest.raises(RuntimeError, match="starting"):
+        deploy.wait_healthy("container", timeout=0)
+
+
+def test_model_snapshot_requires_all_files_and_correct_hashes(tmp_path, monkeypatch):
+    monkeypatch.setenv("SLOWER_WHISPER_CACHE_ROOT", str(tmp_path / "cache"))
+    revision, files = deploy.model_files()
+    snapshot = tmp_path / "cache/whisper/models--Systran--faster-whisper-tiny/snapshots" / revision
+    snapshot.mkdir(parents=True)
+    for filename in files:
+        (snapshot / filename).write_text("corrupt")
+    with pytest.raises(ValueError, match="Unexpected faster-whisper-tiny file"):
+        deploy.stage_model(tmp_path / "work")
+    broken = tmp_path / "tiny.sha256"
+    broken.write_text("\n".join(deploy.MODEL_LOCK.read_text().splitlines()[1:]))
+    with pytest.raises(ValueError, match="Incomplete model lock"):
+        deploy.model_files(broken)

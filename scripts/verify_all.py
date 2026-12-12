@@ -7,11 +7,11 @@ Runs a suite of checks to validate:
 - Code quality (ruff)
 - Unit/fast tests (pytest)
 - BDD acceptance scenarios (pytest-bdd)
-- Docker image build + CLI smoke tests
-- Kubernetes manifest validation (kubectl dry-run)
+- Verified wheel, offline CPU batch and live REST/WebSocket container tests
+- Kubernetes rendering (local kubectl kustomize, no cluster required)
 
-Real-model smoke/e2e acceptance is run separately by `scripts/ci-local.sh` in
-full mode. Neither quick nor non-quick standalone verification selects that tier.
+The full Docker check uses the public tiny CPU fixture. The separate real-model
+pytest tier runs through `scripts/ci-local.sh` in full mode.
 
 Pre-flight: runs `uv sync --locked` with dev/full/diarization/integrations extras
 (and api unless `--skip-api` is provided).
@@ -381,97 +381,28 @@ def docker_smoke() -> None:
         print("⚠️  docker not found; skipping Docker smoke tests")
         return
 
-    # CPU image
-    print("\n🐋 Building CPU image...")
     run(
         [
-            "docker",
-            "build",
-            "-t",
-            "slower-whisper:test-cpu",
-            "-f",
-            "config/Dockerfile",
-            ".",
+            sys.executable,
+            "scripts/accept_containers.py",
+            "--local",
+            "--image",
+            "cpu-base",
+            "--image",
+            "api",
         ]
     )
-    print("✅ CPU image built")
-
-    print("\nTesting CLI in CPU image...")
-    run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "slower-whisper:test-cpu",
-            "--help",
-        ]
-    )
-    print("✅ CLI help works in CPU image")
-
-    # API image
-    print("\n🐋 Building API image...")
-    run(
-        [
-            "docker",
-            "build",
-            "-t",
-            "slower-whisper:test-api",
-            "-f",
-            "config/Dockerfile.api",
-            ".",
-        ]
-    )
-    print("✅ API image built (endpoint-level tests are optional)")
-
-    print("\n✅ Docker smoke tests complete")
+    print("✅ Offline CPU batch, REST and WebSocket checks passed")
 
 
 def validate_k8s() -> None:
-    """Validate Kubernetes manifests via kubectl dry-run=client."""
-    print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-    print("7️⃣  Kubernetes manifest validation")
-    print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-
+    """Render service and batch independently. Do not contact a current cluster."""
     if shutil.which("kubectl") is None:
-        print("⚠️  kubectl not found; skipping K8s validation")
+        print("⚠️  kubectl not found; skipping Kubernetes rendering")
         return
-
-    context_rc = run(
-        [
-            "kubectl",
-            "config",
-            "current-context",
-        ],
-        allow_failure=True,
-    )
-    if context_rc != 0:
-        print("⚠️  kubectl context unavailable; skipping K8s validation")
-        return
-
-    manifests = sorted(ROOT.glob("k8s/*.yaml"))
-    if not manifests:
-        print("⚠️  No k8s/*.yaml manifests found; skipping")
-        return
-
-    for manifest in manifests:
-        print(f"Validating {manifest.name}...")
-        rc = run(
-            [
-                "kubectl",
-                "apply",
-                "--dry-run=client",
-                "--validate=false",
-                "-f",
-                str(manifest),
-            ],
-            allow_failure=True,
-        )
-        if rc != 0:
-            print(f"❌ {manifest.name} failed validation")
-            raise SystemExit(rc)
-        print(f"  ✅ {manifest.name} OK")
-
-    print("\n✅ All Kubernetes manifests validate")
+    for configuration in ("k8s", "k8s/batch"):
+        run(["kubectl", "kustomize", configuration])
+    print("✅ API and batch Kubernetes configurations rendered")
 
 
 def feature_summary() -> None:

@@ -157,3 +157,10 @@ jobs:
           uv pip check --python "$envdir/bin/python"
           cd "$RUNNER_TEMP"
           "$envdir/bin/python" -I "$GITHUB_WORKSPACE/scripts/verify_code_examples.py"
+
+  images:
+    needs: build
+    uses: ./.github/workflows/docker-build.yml
+    with:
+      artifact-name: ${{ needs.build.outputs.artifact-name }}
+      manifest-sha256: ${{ needs.build.outputs.manifest-sha256 }}

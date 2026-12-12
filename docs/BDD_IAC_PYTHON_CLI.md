@@ -1,5 +1,7 @@
 # BDD & IaC Verification: Python CLI Migration
 
+> Historical development record. For current commands, use [Docker setup](DOCKER.md) and [Kubernetes](../k8s/README.md).
+
 **Date:** 2025-11-17
 **Status:** ✅ Complete
 **Purpose:** Cross-platform, versioned verification tooling

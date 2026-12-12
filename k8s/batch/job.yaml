@@ -1,0 +1,49 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: slower-whisper-batch
+  namespace: slower-whisper
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app: slower-whisper-batch
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: transcribe
+          image: slower-whisper:cpu-base
+          imagePullPolicy: IfNotPresent
+          args:
+            - transcribe
+            - --root
+            - /data
+            - --model
+            - base
+            - --device
+            - cpu
+            - --compute-type
+            - int8
+            - --skip-existing-json
+          resources:
+            requests: {cpu: "1", memory: 1Gi}
+            limits: {cpu: "2", memory: 4Gi}
+          volumeMounts:
+            - name: project
+              mountPath: /data
+            - name: models
+              mountPath: /cache
+      volumes:
+        - name: project
+          persistentVolumeClaim:
+            claimName: slower-whisper-data
+        - name: models
+          persistentVolumeClaim:
+            claimName: slower-whisper-batch-models
