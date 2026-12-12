@@ -58,7 +58,7 @@ dependencies = [
 # Stage 2a: Segment access, energy, pauses and speech rate
 enrich-basic = [
     "soundfile>=0.13.1",
-    "numpy>=2,<2.4",  # Keep compatible with numba 0.63.x in the emotion extra
+    "numpy>=2,<2.6",  # Keep compatible with numba 0.63.x in the emotion extra
 ]
 
 # Stage 2b: Prosody with Praat (best accuracy, ~36MB additional)
