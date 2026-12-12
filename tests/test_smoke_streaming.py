@@ -1,7 +1,7 @@
 """Smoke tests: WebSocket streaming session event envelope contract.
 
 These tests exercise the streaming protocol's event envelope guarantees
-using the mock ASR path (no real model needed). They verify:
+with an explicitly injected test model. They verify:
 - Event IDs are monotonically increasing
 - Required envelope fields are present
 - FINALIZED event appears at end-of-session
@@ -13,6 +13,7 @@ Marked as both smoke and e2e; included in the test-smoke CI job.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,10 +26,15 @@ from transcription.streaming_ws import (
 )
 
 
-def _make_pcm_silence(duration_sec: float, sample_rate: int = 16000) -> bytes:
-    """Generate silent PCM audio (16-bit mono) for the given duration."""
+class PrefixModel:
+    def transcribe(self, audio, **kwargs):
+        return [SimpleNamespace(start=0.0, end=len(audio) / 16000, text="measured prefix")], None
+
+
+def _make_pcm(duration_sec: float, sample_rate: int = 16000) -> bytes:
+    """Generate active PCM frames so the test model is called."""
     num_samples = int(sample_rate * duration_sec)
-    return b"\x00\x00" * num_samples
+    return b"\x00\x40" * num_samples
 
 
 def _run(coro):  # noqa: ANN001, ANN202
@@ -44,7 +50,7 @@ class TestStreamingEnvelopeContract:
 
     def test_session_lifecycle_events(self) -> None:
         """Session should emit SESSION_STARTED then SESSION_ENDED."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=PrefixModel())
         start_event = _run(session.start())
 
         assert start_event.type == ServerMessageType.SESSION_STARTED
@@ -61,13 +67,13 @@ class TestStreamingEnvelopeContract:
 
     def test_event_ids_monotonically_increasing(self) -> None:
         """All event_ids across the session must be strictly increasing."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=PrefixModel())
         all_events: list[EventEnvelope] = []
 
         all_events.append(_run(session.start()))
 
-        # Send enough audio to trigger mock events (>1s of audio)
-        audio = _make_pcm_silence(1.5)
+        # Send enough audio to trigger at least one model revision.
+        audio = _make_pcm(1.5)
         chunk_events = _run(session.process_audio_chunk(audio, sequence=1))
         all_events.extend(chunk_events)
 
@@ -76,7 +82,7 @@ class TestStreamingEnvelopeContract:
 
         # Verify monotonically increasing
         event_ids = [e.event_id for e in all_events]
-        assert len(event_ids) >= 2, f"Expected at least 2 events, got {len(event_ids)}"
+        assert len(event_ids) >= 4, f"Expected at least 4 events, got {len(event_ids)}"
         for i in range(1, len(event_ids)):
             assert event_ids[i] > event_ids[i - 1], (
                 f"event_id not increasing: {event_ids[i - 1]} -> {event_ids[i]}"
@@ -84,12 +90,12 @@ class TestStreamingEnvelopeContract:
 
     def test_envelope_required_fields(self) -> None:
         """Every envelope must have event_id, stream_id, ts_server, type, payload."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=PrefixModel())
         all_events: list[EventEnvelope] = []
 
         all_events.append(_run(session.start()))
 
-        audio = _make_pcm_silence(1.5)
+        audio = _make_pcm(1.5)
         all_events.extend(_run(session.process_audio_chunk(audio, sequence=1)))
         all_events.extend(_run(session.end()))
 
@@ -112,11 +118,11 @@ class TestStreamingEnvelopeContract:
 
     def test_finalized_event_at_end(self) -> None:
         """Ending a session with buffered audio must emit a FINALIZED event."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=PrefixModel())
         _run(session.start())
 
         # Send audio to build up a buffer
-        audio = _make_pcm_silence(2.0)
+        audio = _make_pcm(2.0)
         _run(session.process_audio_chunk(audio, sequence=1))
 
         end_events = _run(session.end())
@@ -127,6 +133,8 @@ class TestStreamingEnvelopeContract:
 
         # FINALIZED should have segment payload
         finalized = [e for e in end_events if e.type == ServerMessageType.FINALIZED]
+        assert len(finalized) == 1
+        assert finalized[0].payload["text"] == "measured prefix"
         for f in finalized:
             assert "segment" in f.payload
             seg = f.payload["segment"]
@@ -136,10 +144,10 @@ class TestStreamingEnvelopeContract:
 
     def test_session_ended_contains_stats(self) -> None:
         """SESSION_ENDED payload must include session stats."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=PrefixModel())
         _run(session.start())
 
-        audio = _make_pcm_silence(1.0)
+        audio = _make_pcm(1.0)
         _run(session.process_audio_chunk(audio, sequence=1))
 
         end_events = _run(session.end())
@@ -154,12 +162,12 @@ class TestStreamingEnvelopeContract:
 
     def test_multiple_chunks_ordering(self) -> None:
         """Sending multiple sequential chunks should maintain event ordering."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=PrefixModel())
         _run(session.start())
 
         all_events: list[EventEnvelope] = []
         for seq in range(1, 4):
-            audio = _make_pcm_silence(0.5)
+            audio = _make_pcm(0.5)
             events = _run(session.process_audio_chunk(audio, sequence=seq))
             all_events.extend(events)
 
@@ -172,7 +180,7 @@ class TestStreamingEnvelopeContract:
 
     def test_session_state_transitions(self) -> None:
         """Session state should follow CREATED -> ACTIVE -> ENDED."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=PrefixModel())
         assert session.state == SessionState.CREATED
 
         _run(session.start())

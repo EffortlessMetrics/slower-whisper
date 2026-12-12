@@ -13,6 +13,7 @@ Tests cover:
 from __future__ import annotations
 
 import base64
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -227,6 +228,11 @@ class TestSessionStats:
 # =============================================================================
 
 
+class _SessionModel:
+    def transcribe(self, audio, **kwargs):
+        return [SimpleNamespace(start=0.0, end=len(audio) / 16000, text="test words")], None
+
+
 class TestWebSocketStreamingSession:
     """Tests for WebSocketStreamingSession."""
 
@@ -268,16 +274,18 @@ class TestWebSocketStreamingSession:
     @pytest.mark.asyncio
     async def test_process_audio_chunk(self) -> None:
         """Test processing audio chunks."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=_SessionModel())
         await session.start()
 
         # 1 second of audio at 16kHz 16-bit mono = 32000 bytes
-        audio_data = b"\x00" * 32000
+        audio_data = b"\x00\x40" * 16000
         events = await session.process_audio_chunk(audio_data, sequence=1)
 
         assert session.stats.chunks_received == 1
         assert session.stats.bytes_received == 32000
-        assert len(events) >= 1  # Should emit at least one partial
+        (partial,) = events
+        assert partial.type == ServerMessageType.PARTIAL
+        assert partial.payload["segment"]["text"] == "test words"
 
     @pytest.mark.asyncio
     async def test_chunk_sequence_validation(self) -> None:
@@ -297,15 +305,19 @@ class TestWebSocketStreamingSession:
     @pytest.mark.asyncio
     async def test_session_end(self) -> None:
         """Test ending session returns FINALIZED and SESSION_ENDED events."""
-        session = WebSocketStreamingSession()
+        session = WebSocketStreamingSession(asr_model=_SessionModel())
         await session.start()
-        await session.process_audio_chunk(b"\x00" * 32000, sequence=1)
+        (partial,) = await session.process_audio_chunk(b"\x00\x40" * 16000, sequence=1)
 
         events = await session.end()
 
         assert session.state == SessionState.ENDED
-        assert any(e.type == ServerMessageType.FINALIZED for e in events)
-        assert any(e.type == ServerMessageType.SESSION_ENDED for e in events)
+        assert [e.type for e in events] == [
+            ServerMessageType.FINALIZED,
+            ServerMessageType.SESSION_ENDED,
+        ]
+        assert events[0].segment_id == partial.segment_id
+        assert events[0].payload["text"] == "test words"
 
         # Check SESSION_ENDED has stats
         ended_event = next(e for e in events if e.type == ServerMessageType.SESSION_ENDED)

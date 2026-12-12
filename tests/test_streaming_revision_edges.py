@@ -131,3 +131,29 @@ async def test_present_unsupported_feature_requires_exact_false() -> None:
         assert started.type.value == "SESSION_STARTED"
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_controller_abort_discards_active_audio_without_issuing_a_final() -> None:
+    runtime, engines = await ready_runtime()
+    controller = RevisionStreamingController(
+        WebSocketStreamingSession(),
+        runtime,
+        config=core_config(),
+        frame_samples=2,
+        classifier=SequenceClassifier([True]),
+    )
+    try:
+        await controller.start({})
+        assert await controller.process_audio_chunk(pcm(2) + b"\x00", 1) == []
+        assert controller.incremental.active_audio_bytes == 4
+        assert controller.framing_metrics.residual_bytes == 1
+        controller.abort()
+        controller.abort()
+        assert controller.incremental.active_audio_bytes == 0
+        assert controller.framing_metrics.residual_bytes == 0
+        assert controller.incremental.active_segment_id is None
+        assert controller.incremental.metrics.segments_finalized == 0
+        assert not engines[0].calls
+    finally:
+        await runtime.close()

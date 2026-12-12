@@ -24,6 +24,7 @@ from .exceptions import (
 )
 from .incremental_asr import (
     ASRRevision,
+    IncrementalASRBackend,
     IncrementalASRConfig,
     IncrementalASRSession,
 )
@@ -92,29 +93,21 @@ _UNSUPPORTED_FEATURE_FLAGS = (
 )
 
 
-class RevisionStreamingController:
-    """Run real incremental ASR through one existing WebSocket session."""
+class SessionASRController:
+    """Classify PCM and emit replacement revisions through one session's envelope counter."""
 
     def __init__(
         self,
         session: WebSocketStreamingSession,
-        runtime: ASRRuntime,
+        backend: IncrementalASRBackend,
         *,
         config: IncrementalASRConfig | None = None,
         classifier: SpeechClassifier | None = None,
         frame_samples: int = 320,
+        silence_seconds: float,
     ) -> None:
-        if not runtime.ready:
-            raise RuntimeNotReadyError(
-                "The process-owned ASR runtime is not ready",
-                context={"state": runtime.state.value},
-            )
         self.session = session
-        self.runtime = runtime
-        self.incremental = IncrementalASRSession(
-            RuntimeIncrementalASRBackend(runtime),
-            config=config,
-        )
+        self.incremental = IncrementalASRSession(backend, config=config)
         self.classifier = classifier or PCMChunkEnergyClassifier()
         self._pcm_frames = PCMFrameBuffer(
             frame_samples=frame_samples,
@@ -125,9 +118,7 @@ class RevisionStreamingController:
 
         frame_bytes = self.incremental.config.bytes_per_sample_frame
         requested_gap_bytes = int(
-            max(0.0, self.session.config.max_gap_sec)
-            * self.incremental.config.sample_rate
-            * frame_bytes
+            max(0.0, silence_seconds) * self.incremental.config.sample_rate * frame_bytes
         )
         bounded_gap_bytes = min(
             max(frame_bytes, requested_gap_bytes),
@@ -144,66 +135,41 @@ class RevisionStreamingController:
     def framing_metrics(self) -> PCMFramingMetrics:
         return self._pcm_frames.metrics
 
-    async def start(self, config_data: dict[str, Any]) -> EventEnvelope:
-        """Validate the stable surface before starting protocol state."""
-        mismatches = self._negotiation_mismatches(config_data)
-        if mismatches:
-            raise StreamingNegotiationError(
-                "Streaming audio configuration is unsupported",
-                context={"mismatches": mismatches},
-            )
-        return await self.session.start()
-
-    async def process_audio_chunk(
-        self,
-        audio_data: bytes,
-        sequence: int,
-    ) -> list[EventEnvelope]:
-        """Process one PCM chunk and return canonical revision envelopes."""
-        self._require_active()
-        self._validate_audio(audio_data)
-        self._validate_sequence(sequence)
-
-        self.session._last_chunk_sequence = sequence
-        self.session.stats.chunks_received += 1
-        self.session.stats.bytes_received += len(audio_data)
-
+    async def ingest_pcm(self, audio_data: bytes) -> list[EventEnvelope]:
+        """Process bounded slices, preserving residual samples across messages."""
         try:
             revisions: list[ASRRevision] = []
-            for frame in self._pcm_frames.feed(audio_data):
-                revisions.extend(await self._process_frame(frame))
-        except Exception as error:  # noqa: BLE001 - converted to typed terminal state
-            raise self._record_failure(error, phase="process_audio") from error
+            bound = self.incremental.config.max_chunk_bytes
+            for offset in range(0, len(audio_data), bound):
+                for frame in self._pcm_frames.feed(audio_data[offset : offset + bound]):
+                    revisions.extend(await self._process_frame(frame))
+        except Exception as error:
+            typed = self._record_failure(error, phase="process_audio")
+            if typed is error:
+                raise
+            raise typed from error
+        return self._revision_envelopes(revisions)
 
-        events = self._revision_envelopes(revisions)
-        self.session.stats.events_sent += len(events)
-        return events
-
-    async def end(self) -> list[EventEnvelope]:
-        """Finalize real ASR before emitting the protocol terminal event."""
-        self._require_active()
-        self.session.state = SessionState.ENDING
+    async def finish_pcm(self) -> list[EventEnvelope]:
+        """Classify the last complete samples and finalize one active utterance."""
         try:
             revisions: list[ASRRevision] = []
             for frame in self._pcm_frames.end():
                 revisions.extend(await self._process_frame(frame))
             revisions.extend(await self._flush_pending_silence(as_speech=False))
             revisions.extend(await self.incremental.end())
-        except Exception as error:  # noqa: BLE001 - converted to typed terminal state
-            raise self._record_failure(error, phase="end_session") from error
+        except Exception as error:
+            typed = self._record_failure(error, phase="end_session")
+            if typed is error:
+                raise
+            raise typed from error
+        return self._revision_envelopes(revisions)
 
-        events = self._revision_envelopes(revisions)
-        self.session.stats.end_time = time.time()
-        self.session.stats.events_sent += len(events) + 1
-        events.append(
-            self.session._create_envelope(
-                ServerMessageType.SESSION_ENDED,
-                {"stats": self.session.stats.to_dict()},
-            )
-        )
-        self.session.state = SessionState.ENDED
+    def _discard_audio(self) -> None:
+        self._pending_silence.clear()
+        self._pcm_frames.abort()
+        self.incremental.abort()
         self.session._audio_buffer.clear()
-        return events
 
     def terminal_error_event(self, error: Exception) -> EventEnvelope:
         """Create one sanitized terminal event through session envelope authority."""
@@ -213,8 +179,7 @@ class RevisionStreamingController:
             else self._record_failure(error, phase="route")
         )
         self._terminal_error = typed
-        self._pending_silence.clear()
-        self._pcm_frames.abort()
+        self._discard_audio()
         self.session.state = SessionState.ERROR
         self.session.stats.errors += 1
         self.session.stats.events_sent += 1
@@ -243,9 +208,7 @@ class RevisionStreamingController:
 
     def abort(self) -> None:
         """Release bounded per-connection buffers after transport loss."""
-        self._pending_silence.clear()
-        self._pcm_frames.abort()
-        self.session._audio_buffer.clear()
+        self._discard_audio()
         if self.session.state not in {SessionState.ENDED, SessionState.ERROR}:
             self.session.state = SessionState.ENDED
 
@@ -331,6 +294,101 @@ class RevisionStreamingController:
             )
         return events
 
+    def _record_failure(
+        self,
+        error: Exception,
+        *,
+        phase: str,
+    ) -> TranscriptionError:
+        if isinstance(error, TranscriptionError):
+            typed = error
+        else:
+            typed = ASRInferenceError(
+                "Streaming ASR failed",
+                context={
+                    "phase": phase,
+                    "violation": "unexpected_streaming_error",
+                },
+            )
+            typed.__cause__ = error
+        self._terminal_error = typed
+        self._discard_audio()
+        self.session.state = SessionState.ERROR
+        return typed
+
+
+class RevisionStreamingController(SessionASRController):
+    """Run real incremental ASR through one existing WebSocket session."""
+
+    def __init__(
+        self,
+        session: WebSocketStreamingSession,
+        runtime: ASRRuntime,
+        *,
+        config: IncrementalASRConfig | None = None,
+        classifier: SpeechClassifier | None = None,
+        frame_samples: int = 320,
+    ) -> None:
+        if not runtime.ready:
+            raise RuntimeNotReadyError(
+                "The process-owned ASR runtime is not ready",
+                context={"state": runtime.state.value},
+            )
+        self.runtime = runtime
+        super().__init__(
+            session,
+            RuntimeIncrementalASRBackend(runtime),
+            config=config,
+            classifier=classifier,
+            frame_samples=frame_samples,
+            silence_seconds=session.config.max_gap_sec,
+        )
+
+    async def start(self, config_data: dict[str, Any]) -> EventEnvelope:
+        """Validate the stable surface before starting protocol state."""
+        mismatches = self._negotiation_mismatches(config_data)
+        if mismatches:
+            raise StreamingNegotiationError(
+                "Streaming audio configuration is unsupported",
+                context={"mismatches": mismatches},
+            )
+        return await self.session.start()
+
+    async def process_audio_chunk(
+        self,
+        audio_data: bytes,
+        sequence: int,
+    ) -> list[EventEnvelope]:
+        """Process one PCM chunk and return canonical revision envelopes."""
+        self._require_active()
+        self._validate_audio(audio_data)
+        self._validate_sequence(sequence)
+
+        self.session._last_chunk_sequence = sequence
+        self.session.stats.chunks_received += 1
+        self.session.stats.bytes_received += len(audio_data)
+
+        events = await self.ingest_pcm(audio_data)
+        self.session.stats.events_sent += len(events)
+        return events
+
+    async def end(self) -> list[EventEnvelope]:
+        """Finalize real ASR before emitting the protocol terminal event."""
+        self._require_active()
+        self.session.state = SessionState.ENDING
+        events = await self.finish_pcm()
+        self.session.stats.end_time = time.time()
+        self.session.stats.events_sent += len(events) + 1
+        events.append(
+            self.session._create_envelope(
+                ServerMessageType.SESSION_ENDED,
+                {"stats": self.session.stats.to_dict()},
+            )
+        )
+        self.session.state = SessionState.ENDED
+        self.session._audio_buffer.clear()
+        return events
+
     def _negotiation_mismatches(
         self,
         config_data: dict[str, Any],
@@ -389,26 +447,3 @@ class RevisionStreamingController:
                 "Streaming session is not active",
                 context={"state": self.session.state.value},
             )
-
-    def _record_failure(
-        self,
-        error: Exception,
-        *,
-        phase: str,
-    ) -> TranscriptionError:
-        if isinstance(error, TranscriptionError):
-            typed = error
-        else:
-            typed = ASRInferenceError(
-                "Streaming ASR failed",
-                context={
-                    "phase": phase,
-                    "violation": "unexpected_streaming_error",
-                },
-            )
-            typed.__cause__ = error
-        self._terminal_error = typed
-        self._pending_silence.clear()
-        self._pcm_frames.abort()
-        self.session.state = SessionState.ERROR
-        return typed

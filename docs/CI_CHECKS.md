@@ -166,7 +166,7 @@ The `diarization-nightly` job runs real pyannote diarization (not the stub backe
 
 ### Streaming envelope smoke tests
 
-`tests/test_smoke_streaming.py` exercises the WebSocket streaming protocol's event envelope contract using the mock ASR path (no real model needed). These tests verify monotonic event IDs, required envelope fields, FINALIZED events, and session lifecycle. Marked `@pytest.mark.smoke` and `@pytest.mark.e2e`.
+`tests/test_smoke_streaming.py` injects a deterministic model into the Python session to check event order, envelope fields, replacement revisions and a single final per utterance. `tests/test_smoke_pcm.py` also runs the tiny CPU model. It compares file and PCM results, direct window splits and the same session audio delivered whole or in odd-sized byte packets.
 
 ---
 

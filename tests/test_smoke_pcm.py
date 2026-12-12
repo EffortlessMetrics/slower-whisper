@@ -73,3 +73,40 @@ def test_cpu_legacy_split_matches_two_independent_model_calls():
         assert reference
         assert [(c["start"], c["end"], c["text"]) for c in actual] == reference
     assert adapter.pending_duration_sec == 0
+
+
+@pytest.mark.smoke
+@pytest.mark.timeout(120)
+def test_direct_session_real_cpu_revisions_are_invariant_to_odd_byte_boundaries():
+    import asyncio
+
+    from transcription.streaming_asr import StreamingASRConfig
+    from transcription.streaming_ws import ServerMessageType, WebSocketStreamingSession
+
+    fixture = (
+        Path(__file__).resolve().parents[1] / "benchmarks/data/asr/audio/status_update_clean.wav"
+    )
+    with wave.open(str(fixture), "rb") as audio:
+        samples = audio.readframes(audio.getnframes())
+    model = TranscriptionEngine(
+        AsrConfig(model_name="tiny", device="cpu", compute_type="int8", language="en")
+    ).model
+    config = StreamingASRConfig(
+        min_chunk_duration_sec=4, vad_silence_duration_sec=2, language="en", beam_size=2
+    )
+
+    async def run(width):
+        session = WebSocketStreamingSession(asr_model=model, asr_config=config)
+        events = [await session.start()]
+        for sequence, offset in enumerate(range(0, len(samples), width)):
+            events.extend(
+                await session.process_audio_chunk(samples[offset : offset + width], sequence)
+            )
+        events.extend(await session.end())
+        assert events[-1].type == ServerMessageType.SESSION_ENDED
+        assert any(e.type == ServerMessageType.PARTIAL for e in events)
+        finals = [e for e in events if e.type == ServerMessageType.FINALIZED]
+        assert len(finals) == 1 and finals[0].payload["text"].strip()
+        return [(e.event_id, e.segment_id, e.type, e.payload) for e in events[1:-1]]
+
+    assert asyncio.run(run(len(samples))) == asyncio.run(run(537))

@@ -28,14 +28,16 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
-from .ids import EventIdCounter, SegmentIdCounter, generate_stream_id
+from .exceptions import TranscriptionError
+from .ids import EventIdCounter, generate_stream_id
 
 if TYPE_CHECKING:
     from .asr_engine import WhisperModelProtocol
     from .audio_health import AudioHealthAggregator
     from .conversation_physics import ConversationPhysicsTracker
-    from .streaming_asr import StreamingASRAdapter, StreamingASRConfig
+    from .streaming_asr import StreamingASRConfig
     from .streaming_callbacks import StreamCallbacks
+    from .streaming_revision_controller import SessionASRController
 
 logger = logging.getLogger(__name__)
 
@@ -516,8 +518,8 @@ class WebSocketStreamingSession:
     coordinating audio chunk processing, event generation, and lifecycle
     management.
 
-    The session integrates with the existing StreamingSession and optionally
-    StreamingEnrichmentSession for real-time transcription and enrichment.
+    Supplying a model enables revision-aware ASR. A session without a
+    model processes lifecycle and optional analysis events only.
 
     Attributes:
         stream_id: Unique identifier for this stream (str-{uuid4})
@@ -528,7 +530,7 @@ class WebSocketStreamingSession:
     Example:
         >>> session = WebSocketStreamingSession(config)
         >>> await session.start()
-        >>> async for event in session.process_audio_chunk(audio_data, sequence=1):
+        >>> for event in await session.process_audio_chunk(audio_data, sequence=1):
         ...     await websocket.send_json(event.to_dict())
         >>> final_events = await session.end()
     """
@@ -550,7 +552,7 @@ class WebSocketStreamingSession:
                              When provided and enable_diarization is True, the hook
                              is called periodically with accumulated audio.
             asr_model: Optional faster-whisper model instance for real transcription.
-                      If not provided, the session will emit mock transcription events.
+                      Omit it to run without transcription.
             asr_config: Optional StreamingASRConfig for ASR adapter behavior.
                        Only used when asr_model is provided.
             callbacks: Optional callbacks for streaming events (v2.1).
@@ -563,9 +565,6 @@ class WebSocketStreamingSession:
 
         # Event ID counter (monotonically increasing per stream)
         self._event_counter = EventIdCounter()
-
-        # Segment ID counter
-        self._segment_counter = SegmentIdCounter()
 
         # Audio buffer for accumulating chunks
         self._audio_buffer = bytearray()
@@ -582,13 +581,10 @@ class WebSocketStreamingSession:
         # Backpressure state
         self._backpressure_active = False
 
-        # Internal streaming session (lazy initialized on start)
-        self._streaming_session: Any = None
-
         # ASR adapter for real transcription (lazy initialized on start)
         self._asr_model = asr_model
         self._asr_config = asr_config
-        self._asr_adapter: StreamingASRAdapter | None = None
+        self._asr_adapter: SessionASRController | None = None
 
         # Incremental diarization state
         self._diarization_hook = diarization_hook
@@ -626,16 +622,12 @@ class WebSocketStreamingSession:
             self.stream_id,
             self.config,
             "enabled" if diarization_hook else "disabled",
-            "enabled" if asr_model else "mock",
+            "enabled" if asr_model is not None else "disabled",
         )
 
     def _next_event_id(self) -> int:
         """Generate next monotonically increasing event ID."""
         return self._event_counter.next()
-
-    def _next_segment_id(self) -> str:
-        """Generate next segment ID."""
-        return self._segment_counter.next()
 
     def _server_timestamp(self) -> int:
         """Get current server timestamp in milliseconds."""
@@ -877,23 +869,28 @@ class WebSocketStreamingSession:
         if self.state != SessionState.CREATED:
             raise RuntimeError(f"Cannot start session in state {self.state}")
 
-        # Import streaming components here to avoid circular imports
-        from .streaming import StreamConfig, StreamingSession
-
-        # Initialize base streaming session
-        stream_config = StreamConfig(max_gap_sec=self.config.max_gap_sec)
-        self._streaming_session = StreamingSession(stream_config)
-
-        # Initialize ASR adapter if model is provided
         if self._asr_model is not None:
-            from .streaming_asr import StreamingASRAdapter, StreamingASRConfig
+            from .incremental_asr import IncrementalASRConfig
+            from .streaming_asr import StreamingASRConfig
+            from .streaming_model import StreamingModel
+            from .streaming_revision_controller import (
+                PCMChunkEnergyClassifier,
+                SessionASRController,
+            )
 
-            # Use provided config or create default with session sample rate
-            asr_config = self._asr_config or StreamingASRConfig(sample_rate=self.config.sample_rate)
-            self._asr_adapter = StreamingASRAdapter(self._asr_model, asr_config)
-            logger.info(
-                "Initialized ASR adapter for session: stream_id=%s",
-                self.stream_id,
+            if self.config.sample_rate != 16_000 or self.config.audio_format != "pcm_s16le":
+                raise ValueError("Direct ASR requires 16 kHz mono S16LE PCM")
+            asr = self._asr_config or StreamingASRConfig()
+            minimum, maximum = asr.sample_bounds()
+            self._asr_adapter = SessionASRController(
+                self,
+                StreamingModel(self._asr_model, beam_size=asr.beam_size, language=asr.language),
+                config=IncrementalASRConfig(
+                    min_hypothesis_samples=max(1, minimum),
+                    max_utterance_samples=maximum,
+                ),
+                classifier=PCMChunkEnergyClassifier(threshold=asr.vad_energy_threshold),
+                silence_seconds=asr.vad_silence_duration_sec,
             )
 
         self.state = SessionState.ACTIVE
@@ -912,12 +909,8 @@ class WebSocketStreamingSession:
         """
         Process an audio chunk and return any resulting events.
 
-        This method decodes the audio chunk, feeds it through the ASR pipeline,
-        and generates PARTIAL or FINALIZED events based on the streaming session
-        state machine.
-
-        When an ASR model is configured, the adapter performs VAD-triggered
-        chunked transcription. Otherwise, mock events are generated for testing.
+        A caller-owned model produces replacement revisions for each utterance.
+        Without a model, audio contributes to statistics and any enabled analysis.
 
         Args:
             audio_data: Raw audio bytes (base64 decoded by caller)
@@ -933,6 +926,11 @@ class WebSocketStreamingSession:
         if self.state != SessionState.ACTIVE:
             raise RuntimeError(f"Cannot process chunk in state {self.state}")
 
+        if not isinstance(audio_data, bytes):
+            raise TypeError("audio_data must be bytes")
+        if isinstance(sequence, bool) or not isinstance(sequence, int):
+            raise TypeError("audio sequence must be an integer")
+
         # Validate sequence ordering
         if self._last_chunk_sequence is not None:
             if sequence <= self._last_chunk_sequence:
@@ -945,17 +943,16 @@ class WebSocketStreamingSession:
         self.stats.chunks_received += 1
         self.stats.bytes_received += len(audio_data)
 
-        # Accumulate audio data (for diarization and fallback)
-        self._audio_buffer.extend(audio_data)
+        # Only an explicitly enabled whole-recording hook consumes prior PCM.
+        if self.config.enable_diarization and self._diarization_hook is not None:
+            self._audio_buffer.extend(audio_data)
 
         events: list[EventEnvelope] = []
-
-        # Use real ASR if adapter is available
         if self._asr_adapter is not None:
-            events.extend(await self._process_audio_with_asr(audio_data))
-        else:
-            # Mock transcription for testing
-            events.extend(self._generate_mock_events())
+            try:
+                events.extend(await self._asr_adapter.ingest_pcm(audio_data))
+            except TranscriptionError as error:
+                return [self._asr_adapter.terminal_error_event(error)]
 
         # Check if we should trigger incremental diarization
         diarization_events = await self._maybe_trigger_diarization()
@@ -966,124 +963,6 @@ class WebSocketStreamingSession:
         events.extend(v21_events)
 
         self.stats.events_sent += len(events)
-        return events
-
-    async def _process_audio_with_asr(self, audio_data: bytes) -> list[EventEnvelope]:
-        """Process audio through the real ASR adapter.
-
-        Args:
-            audio_data: Raw PCM audio bytes.
-
-        Returns:
-            List of EventEnvelope objects from transcription results.
-        """
-        if self._asr_adapter is None or self._streaming_session is None:
-            return []
-
-        events: list[EventEnvelope] = []
-
-        try:
-            # Feed audio to ASR adapter
-            chunks = await self._asr_adapter.ingest_audio(audio_data)
-
-            # Process each transcription chunk through the streaming session
-            for chunk in chunks:
-                stream_events = self._streaming_session.ingest_chunk(chunk)
-
-                for stream_event in stream_events:
-                    segment = stream_event.segment
-                    segment_id = self._next_segment_id()
-
-                    # Determine event type based on stream event type
-                    from .streaming import StreamEventType
-
-                    if stream_event.type == StreamEventType.FINAL_SEGMENT:
-                        self.stats.segments_finalized += 1
-                        events.append(
-                            self._create_envelope(
-                                ServerMessageType.FINALIZED,
-                                {
-                                    "segment": {
-                                        "start": segment.start,
-                                        "end": segment.end,
-                                        "text": segment.text,
-                                        "speaker_id": segment.speaker_id,
-                                        "audio_state": None,
-                                    }
-                                },
-                                segment_id=segment_id,
-                                ts_audio_start=segment.start,
-                                ts_audio_end=segment.end,
-                            )
-                        )
-                    else:
-                        # PARTIAL_SEGMENT
-                        self.stats.segments_partial += 1
-                        events.append(
-                            self._create_envelope(
-                                ServerMessageType.PARTIAL,
-                                {
-                                    "segment": {
-                                        "start": segment.start,
-                                        "end": segment.end,
-                                        "text": segment.text,
-                                        "speaker_id": segment.speaker_id,
-                                    }
-                                },
-                                segment_id=segment_id,
-                                ts_audio_start=segment.start,
-                                ts_audio_end=segment.end,
-                            )
-                        )
-
-        except Exception as e:
-            # Log error but don't crash the pipeline (invariant 3)
-            logger.warning(
-                "ASR processing error (stream_id=%s): %s",
-                self.stream_id,
-                e,
-            )
-            self.stats.errors += 1
-
-        return events
-
-    def _generate_mock_events(self) -> list[EventEnvelope]:
-        """Generate mock transcription events for testing.
-
-        Used when no ASR model is configured.
-
-        Returns:
-            List of mock EventEnvelope objects.
-        """
-        events: list[EventEnvelope] = []
-
-        # Calculate approximate audio timestamps based on buffer size
-        # Assuming 16kHz 16-bit mono PCM (2 bytes per sample)
-        bytes_per_second = self.config.sample_rate * 2
-        buffer_duration = len(self._audio_buffer) / bytes_per_second
-
-        # Emit a partial event periodically (every ~1 second of audio)
-        if buffer_duration >= 1.0:
-            segment_id = self._next_segment_id()
-            self.stats.segments_partial += 1
-
-            events.append(
-                self._create_envelope(
-                    ServerMessageType.PARTIAL,
-                    {
-                        "segment": {
-                            "start": 0.0,
-                            "end": buffer_duration,
-                            "text": "[processing...]",
-                            "speaker_id": None,
-                        }
-                    },
-                    segment_id=segment_id,
-                    ts_audio_start=0.0,
-                    ts_audio_end=buffer_duration,
-                )
-            )
-
         return events
 
     def _process_v21_features(
@@ -1617,34 +1496,13 @@ class WebSocketStreamingSession:
         final_diarization_events = await self._trigger_final_diarization()
         events.extend(final_diarization_events)
 
-        # Flush ASR adapter if enabled
         if self._asr_adapter is not None:
-            events.extend(await self._flush_asr_adapter())
-        elif len(self._audio_buffer) > 0:
-            # Mock finalization when no ASR
-            bytes_per_second = self.config.sample_rate * 2
-            buffer_duration = len(self._audio_buffer) / bytes_per_second
-
-            segment_id = self._next_segment_id()
-            self.stats.segments_finalized += 1
-
-            events.append(
-                self._create_envelope(
-                    ServerMessageType.FINALIZED,
-                    {
-                        "segment": {
-                            "start": 0.0,
-                            "end": buffer_duration,
-                            "text": "[final segment]",
-                            "speaker_id": None,
-                            "audio_state": None,
-                        }
-                    },
-                    segment_id=segment_id,
-                    ts_audio_start=0.0,
-                    ts_audio_end=buffer_duration,
-                )
-            )
+            try:
+                events.extend(await self._asr_adapter.finish_pcm())
+            except TranscriptionError as error:
+                self.stats.events_sent += len(events)
+                events.append(self._asr_adapter.terminal_error_event(error))
+                return events
 
         # Finalize stats
         self.stats.end_time = time.time()
@@ -1666,82 +1524,6 @@ class WebSocketStreamingSession:
             self.stream_id,
             self.stats.to_dict(),
         )
-
-        return events
-
-    async def _flush_asr_adapter(self) -> list[EventEnvelope]:
-        """Flush the ASR adapter and finalize remaining audio.
-
-        Returns:
-            List of EventEnvelope objects from flushed transcription.
-        """
-        if self._asr_adapter is None or self._streaming_session is None:
-            return []
-
-        events: list[EventEnvelope] = []
-
-        try:
-            # Flush any remaining audio from the adapter
-            final_chunks = await self._asr_adapter.flush()
-
-            # Process each chunk through the streaming session
-            for chunk in final_chunks:
-                stream_events = self._streaming_session.ingest_chunk(chunk)
-                for stream_event in stream_events:
-                    segment = stream_event.segment
-                    segment_id = self._next_segment_id()
-                    self.stats.segments_finalized += 1
-
-                    events.append(
-                        self._create_envelope(
-                            ServerMessageType.FINALIZED,
-                            {
-                                "segment": {
-                                    "start": segment.start,
-                                    "end": segment.end,
-                                    "text": segment.text,
-                                    "speaker_id": segment.speaker_id,
-                                    "audio_state": None,
-                                }
-                            },
-                            segment_id=segment_id,
-                            ts_audio_start=segment.start,
-                            ts_audio_end=segment.end,
-                        )
-                    )
-
-            # Finalize any remaining partial in the streaming session
-            end_stream_events = self._streaming_session.end_of_stream()
-            for stream_event in end_stream_events:
-                segment = stream_event.segment
-                segment_id = self._next_segment_id()
-                self.stats.segments_finalized += 1
-
-                events.append(
-                    self._create_envelope(
-                        ServerMessageType.FINALIZED,
-                        {
-                            "segment": {
-                                "start": segment.start,
-                                "end": segment.end,
-                                "text": segment.text,
-                                "speaker_id": segment.speaker_id,
-                                "audio_state": None,
-                            }
-                        },
-                        segment_id=segment_id,
-                        ts_audio_start=segment.start,
-                        ts_audio_end=segment.end,
-                    )
-                )
-
-        except Exception as e:
-            logger.warning(
-                "ASR flush error (stream_id=%s): %s",
-                self.stream_id,
-                e,
-            )
-            self.stats.errors += 1
 
         return events
 

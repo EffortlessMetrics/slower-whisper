@@ -123,6 +123,25 @@ The `WebSocket Real ASR Contract` additionally proves that the public installed
 route uses this core with the process-owned engine, stable envelope identity,
 bounded silence, and sanitized terminal failure.
 
+## Direct Python sessions
+
+`WebSocketStreamingSession(asr_model=model)` uses a caller-owned model and the
+same framing, revision and finalization code as the service. Pass `asr_config`
+to choose the beam size, language, energy threshold and timing limits. Specify
+`pcm_s16le` at 16 kHz. A supplied model receives NumPy arrays by default. Set
+`supports_pcm = False` on a file-only model. Its temporary WAV stays alive
+until the result iterator finishes.
+
+The model receives complete active prefixes. Keep the highest revision of each
+segment ID, then commit its single final. Silence produces no model calls. A
+provider error, malformed result or incomplete final sample ends the session
+with one nonrecoverable `ERROR`. Stop using that session after an error.
+
+Omitting `asr_model` disables transcription. The session can still report
+lifecycle events, statistics and explicitly enabled analysis. Only the
+experimental whole-recording diarization hook retains previous chunks in the
+session. The hosted text route rejects live diarization.
+
 ## Direct use of the older adapter
 
 `StreamingASRAdapter` remains available to Python callers with their own model.
@@ -137,6 +156,10 @@ shorter than 400 ms. `reset()` starts a new sample clock.
 adapter stores an integer sample count and at most one pending window of PCM.
 Check `pending_duration_sec` to see how much audio it retains. The caller owns
 the original input message.
+
+The direct adapter raises `ASRInferenceError` or `ASROutputError` for a failed
+decode and discards that window. A valid empty decode returns an empty list.
+A file-only model can opt in with `supports_pcm = False`.
 
 This adapter can decode the same prefix more than once as the window grows.
 For packetization-independent revisions, final event identities and replay,

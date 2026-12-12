@@ -483,3 +483,17 @@ def test_revision_validates_identity_time_and_finality() -> None:
         "vad_boundary",
     )
     assert revision.to_seconds(16_000) == (0.5, 1.0)
+
+
+@pytest.mark.asyncio
+async def test_default_ids_are_unique_without_growing_per_segment_state() -> None:
+    backend = RecordingBackend()
+    session = IncrementalASRSession(
+        backend, config=IncrementalASRConfig(min_hypothesis_samples=2, max_utterance_samples=2)
+    )
+    results = await session.push_pcm(pcm(8192), speech=True)
+    assert len(results) == 4096
+    assert len({item.segment_id for item in results}) == len(results)
+    assert all(item.final for item in results)
+    assert session._seen_segment_ids is None
+    assert session.active_audio_bytes == 0

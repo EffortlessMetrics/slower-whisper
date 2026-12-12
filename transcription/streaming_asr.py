@@ -50,6 +50,26 @@ class StreamingASRConfig:
     language: str | None = None
     beam_size: int = 5
 
+    def sample_bounds(self) -> tuple[int, int]:
+        """Validate the PCM and VAD options and return sample counts for both adapters."""
+        if self.sample_rate != 16_000:
+            raise ValueError("StreamingASRAdapter requires 16 kHz PCM")
+        for field in ("min_chunk_duration_sec", "vad_silence_duration_sec"):
+            value = getattr(self, field)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{field} must be finite and nonnegative")
+        if not 0.0 <= self.vad_energy_threshold <= 1.0:
+            raise ValueError("vad_energy_threshold must be finite and within [0, 1]")
+        max_samples = self.max_chunk_duration_sec * self.sample_rate
+        if not math.isfinite(max_samples) or max_samples < 1:
+            raise ValueError("max_chunk_duration_sec must cover a finite, positive sample count")
+        minimum = self.min_chunk_duration_sec * self.sample_rate
+        if not math.isfinite(minimum) or not math.isfinite(
+            self.vad_silence_duration_sec * self.sample_rate
+        ):
+            raise ValueError("duration exceeds the sample range")
+        return min(int(max_samples), math.ceil(minimum)), int(max_samples)
+
 
 class StreamingASRAdapter:
     """Adapts batch faster-whisper for streaming use via VAD-triggered chunked transcription.
@@ -92,18 +112,7 @@ class StreamingASRAdapter:
         self.config = config or StreamingASRConfig()
 
         self._samples_per_sec = self.config.sample_rate
-        if self._samples_per_sec != 16_000:
-            raise ValueError("StreamingASRAdapter requires 16 kHz PCM")
-        for field in ("min_chunk_duration_sec", "vad_silence_duration_sec"):
-            value = getattr(self.config, field)
-            if not math.isfinite(value) or value < 0:
-                raise ValueError(f"{field} must be finite and nonnegative")
-        if not 0.0 <= self.config.vad_energy_threshold <= 1.0:
-            raise ValueError("vad_energy_threshold must be finite and within [0, 1]")
-        max_samples = self.config.max_chunk_duration_sec * self._samples_per_sec
-        if not math.isfinite(max_samples) or max_samples < 1:
-            raise ValueError("max_chunk_duration_sec must cover a finite, positive sample count")
-        self._max_samples = int(max_samples)
+        self._min_samples, self._max_samples = self.config.sample_bounds()
         self._decoder = StreamingModel(
             model, beam_size=self.config.beam_size, language=self.config.language
         )
@@ -168,7 +177,7 @@ class StreamingASRAdapter:
         """Select the part to decode and whether to retire the entire window."""
         if len(audio) >= self._max_samples:
             return audio, True
-        if len(audio) < self.config.min_chunk_duration_sec * self._samples_per_sec:
+        if len(audio) < self._min_samples:
             return None, False
 
         silence = int(self.config.vad_silence_duration_sec * self._samples_per_sec)
@@ -193,9 +202,7 @@ class StreamingASRAdapter:
         sample_count = len(self._pending_pcm) // 2
         if not sample_count:
             return []
-        if not flush and sample_count < min(
-            self._max_samples, self.config.min_chunk_duration_sec * self._samples_per_sec
-        ):
+        if not flush and sample_count < self._min_samples:
             return []
         samples = self._pcm_bytes_to_float32(self._pending_pcm)
         audio, final = (samples, True) if flush else self._process_vad(samples)

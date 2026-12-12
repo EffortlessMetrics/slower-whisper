@@ -178,7 +178,9 @@ class IncrementalASRSession:
         self._last_hypothesis_samples = 0
         self._last_hypothesis_text: str | None = None
         self._segment_number = 0
-        self._seen_segment_ids: set[str] = set()
+        # The built-in factory is monotonic. Only user-supplied factories
+        # need a history of prior IDs to enforce the uniqueness contract.
+        self._seen_segment_ids: set[str] | None = set() if segment_id_factory is not None else None
 
         self._model_calls = 0
         self._submitted_audio_samples = 0
@@ -247,7 +249,15 @@ class IncrementalASRSession:
         if self._active_segment_id is not None:
             revisions.append(await self._emit(final_reason="end_of_stream"))
         self._state = IncrementalASRState.ENDED
+        self._seen_segment_ids = None
         return tuple(revisions)
+
+    def abort(self) -> None:
+        """Discard the active utterance without inference or a spurious final."""
+        self._reset_active_utterance()
+        self._seen_segment_ids = None
+        if self._state is IncrementalASRState.ACTIVE:
+            self._state = IncrementalASRState.ENDED
 
     async def _consume_speech(self, pcm: bytes) -> tuple[ASRRevision, ...]:
         frame_bytes = self.config.bytes_per_sample_frame
@@ -293,9 +303,10 @@ class IncrementalASRSession:
         segment_id = self._segment_id_factory(self._segment_number)
         if not isinstance(segment_id, str) or not segment_id.strip():
             raise ValueError("segment_id_factory returned an invalid identifier")
-        if segment_id in self._seen_segment_ids:
-            raise ValueError("segment_id_factory returned a duplicate identifier")
-        self._seen_segment_ids.add(segment_id)
+        if self._seen_segment_ids is not None:
+            if segment_id in self._seen_segment_ids:
+                raise ValueError("segment_id_factory returned a duplicate identifier")
+            self._seen_segment_ids.add(segment_id)
         self._active_segment_id = segment_id
         self._active_start_sample = self._absolute_sample
         self._active_revision = 0
@@ -399,7 +410,7 @@ class IncrementalASRSession:
     def _fail(self, error: TranscriptionError) -> None:
         self._state = IncrementalASRState.FAILED
         self._failure = error
-        self._reset_active_utterance()
+        self.abort()
 
     def _require_active(self) -> None:
         if self._state is IncrementalASRState.ACTIVE:
