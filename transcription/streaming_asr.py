@@ -7,16 +7,17 @@ uses the revision-aware controller in streaming_revision_controller.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .exceptions import ASRInferenceError, ASROutputError
 from .streaming import StreamChunk
-from .streaming_pcm import pcm_s16le_to_float32, temporary_pcm_wav
+from .streaming_model import StreamingModel
+from .streaming_pcm import pcm_s16le_to_float32
 
 if TYPE_CHECKING:
     from .asr_engine import WhisperModelProtocol
@@ -48,20 +49,6 @@ class StreamingASRConfig:
     vad_silence_duration_sec: float = 0.8
     language: str | None = None
     beam_size: int = 5
-
-
-@dataclass
-class TranscriptionSegment:
-    """Internal representation of a transcribed segment.
-
-    Used to track partial and finalized transcription results
-    before conversion to StreamChunk.
-    """
-
-    start: float  # Seconds relative to the decoded window
-    end: float
-    text: str
-    is_final: bool = False
 
 
 class StreamingASRAdapter:
@@ -117,6 +104,9 @@ class StreamingASRAdapter:
         if not math.isfinite(max_samples) or max_samples < 1:
             raise ValueError("max_chunk_duration_sec must cover a finite, positive sample count")
         self._max_samples = int(max_samples)
+        self._decoder = StreamingModel(
+            model, beam_size=self.config.beam_size, language=self.config.language
+        )
         self._pending_pcm = bytearray()
         self._consumed_samples = 0
 
@@ -198,107 +188,6 @@ class StreamingASRAdapter:
 
         return audio, False
 
-    async def _transcribe_audio(
-        self,
-        audio: np.ndarray,
-    ) -> list[TranscriptionSegment]:
-        """Transcribe audio using faster-whisper model.
-
-        This method runs the blocking transcription in a thread pool to avoid
-        blocking the asyncio event loop.
-
-        Args:
-            audio: Float32 audio array (16kHz mono).
-
-        Returns:
-            List of TranscriptionSegment objects.
-        """
-        if len(audio) == 0:
-            return []
-
-        def _sync_transcribe() -> list[TranscriptionSegment]:
-            """Synchronous transcription worker."""
-            try:
-                # Build kwargs for transcribe
-                kwargs: dict[str, Any] = {
-                    "beam_size": self.config.beam_size,
-                }
-                if self.config.language:
-                    kwargs["language"] = self.config.language
-
-                # Check if model supports numpy array input
-                # Some older versions or mocks may not
-                # Note: faster-whisper accepts str | BinaryIO | np.ndarray but our
-                # WhisperModelProtocol only declares str for compatibility with
-                # the batch transcription path.
-                try:
-                    # Cast to Any to bypass the Protocol's str-only signature
-                    # faster-whisper actually accepts numpy arrays
-                    audio_input: Any = audio
-                    segments_iter, _info = self.model.transcribe(audio_input, **kwargs)
-                except TypeError:
-                    # Fall back to temp file approach
-                    logger.debug("Model doesn't accept numpy array, using temp file")
-                    return self._transcribe_via_tempfile(audio, kwargs)
-
-                # Collect segments
-                segments: list[TranscriptionSegment] = []
-                for seg in segments_iter:
-                    text = getattr(seg, "text", "").strip()
-                    if text:
-                        segments.append(
-                            TranscriptionSegment(
-                                start=float(getattr(seg, "start", 0.0)),
-                                end=float(getattr(seg, "end", 0.0)),
-                                text=text,
-                            )
-                        )
-
-                return segments
-
-            except Exception as e:
-                logger.warning("Transcription failed: %s", e)
-                return []
-
-        # Run in thread pool to avoid blocking event loop
-        return await asyncio.to_thread(_sync_transcribe)
-
-    def _transcribe_via_tempfile(
-        self,
-        audio: np.ndarray,
-        kwargs: dict[str, Any],
-    ) -> list[TranscriptionSegment]:
-        """Transcribe audio by writing to a temporary WAV file.
-
-        Fallback method when model doesn't support numpy array input.
-
-        Args:
-            audio: Float32 audio array.
-            kwargs: Additional transcribe kwargs.
-
-        Returns:
-            List of TranscriptionSegment objects.
-        """
-        # PCM decoded with 1/32768 round-trips exactly, including -32768.
-        pcm = (audio * 32768.0).clip(-32768, 32767).astype("<i2").tobytes()
-        with temporary_pcm_wav(pcm, self._samples_per_sec) as tmp_path:
-            # Transcribe from file
-            segments_iter, _info = self.model.transcribe(str(tmp_path), **kwargs)
-
-            segments: list[TranscriptionSegment] = []
-            for seg in segments_iter:
-                text = getattr(seg, "text", "").strip()
-                if text:
-                    segments.append(
-                        TranscriptionSegment(
-                            start=float(getattr(seg, "start", 0.0)),
-                            end=float(getattr(seg, "end", 0.0)),
-                            text=text,
-                        )
-                    )
-
-            return segments
-
     async def _decode_pending(self, *, flush: bool = False) -> list[StreamChunk]:
         """Project one window onto the original sample clock, including skipped silence."""
         sample_count = len(self._pending_pcm) // 2
@@ -311,11 +200,15 @@ class StreamingASRAdapter:
         samples = self._pcm_bytes_to_float32(self._pending_pcm)
         audio, final = (samples, True) if flush else self._process_vad(samples)
         start = self._consumed_samples / self._samples_per_sec
-        segments = await self._transcribe_audio(audio) if audio is not None else []
-
-        if final:
-            self._consumed_samples += sample_count
-            self._pending_pcm.clear()
+        try:
+            segments = await self._decoder.decode(audio) if audio is not None else []
+        except (ASRInferenceError, ASROutputError):
+            final = True
+            raise
+        finally:
+            if final:
+                self._consumed_samples += sample_count
+                self._pending_pcm.clear()
 
         return [
             {
@@ -325,6 +218,7 @@ class StreamingASRAdapter:
                 "speaker_id": None,
             }
             for segment in segments
+            if segment.text
         ]
 
     async def ingest_audio(self, pcm_bytes: bytes) -> list[StreamChunk]:

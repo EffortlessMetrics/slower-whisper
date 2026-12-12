@@ -16,15 +16,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
+from .asr_output import parse_asr_result
 from .cache import CachePaths
 from .config import AsrConfig
 from .exceptions import (
     ASRInferenceError,
     ASRModelLoadError,
-    ASROutputError,
     ASRUnavailableError,
 )
-from .models import Segment, Transcript, Word
+from .models import Transcript
 from .streaming_pcm import pcm_s16le_to_float32, temporary_pcm_wav
 
 if TYPE_CHECKING:
@@ -320,30 +320,6 @@ class TranscriptionEngine:
             "vad_parameters" in signature.parameters,
         )
 
-    def _materialize_segments(self, segments: Iterable[Any]) -> list[Any]:
-        """Consume lazy segments while distinguishing bad shape from lazy failure."""
-        if isinstance(segments, (str, bytes, bytearray, Mapping)):
-            raise ASROutputError(
-                "The ASR backend returned an invalid segment collection",
-                context={"violation": "segment_collection_type"},
-            )
-
-        try:
-            iterator = iter(segments)
-        except TypeError as exc:
-            raise ASROutputError(
-                "The ASR backend returned a non-iterable segment collection",
-                context={"violation": "segments_not_iterable"},
-            ) from exc
-
-        try:
-            return list(iterator)
-        except Exception as exc:  # noqa: BLE001 - lazy provider failure is inference
-            raise ASRInferenceError(
-                "ASR inference failed while consuming segment output",
-                context={"phase": "segment_iteration"},
-            ) from exc
-
     def _warn_vad_disabled(self) -> None:
         """Warn once if legacy backend signatures require dropping VAD arguments."""
         if self._warned_vad_unsupported:
@@ -447,168 +423,6 @@ class TranscriptionEngine:
             language = cfg_language.strip() if isinstance(cfg_language, str) else None
         return language or "unknown"
 
-    def _segment_output_error(
-        self,
-        index: int,
-        violation: str,
-        *,
-        cause: Exception | None = None,
-    ) -> ASROutputError:
-        error = ASROutputError(
-            "The ASR backend returned an invalid segment",
-            context={"segment_index": index, "violation": violation},
-        )
-        if cause is not None:
-            error.__cause__ = cause
-        return error
-
-    def _build_segments(
-        self, raw_segments: Iterable[Any], *, word_timestamps: bool | None = None
-    ) -> list[Segment]:
-        """Convert validated backend segments into the public model."""
-        validated: list[
-            tuple[
-                float,
-                float,
-                str,
-                list[Word] | None,
-                list[int] | None,
-                float,
-                float,
-                float,
-                float,
-                int,
-            ]
-        ] = []
-        extract_words = self.cfg.word_timestamps if word_timestamps is None else word_timestamps
-
-        for index, seg in enumerate(raw_segments):
-            try:
-                start = float(seg.start)
-                end = float(seg.end)
-            except Exception as exc:  # noqa: BLE001 - arbitrary backend object
-                raise self._segment_output_error(index, "required_shape", cause=exc) from exc
-
-            if not (math.isfinite(start) and math.isfinite(end)):
-                raise self._segment_output_error(index, "non_finite_timing")
-            if start < 0 or end < 0:
-                raise self._segment_output_error(index, "negative_timing")
-            if end < start:
-                raise self._segment_output_error(index, "end_before_start")
-
-            try:
-                raw_text = seg.text
-            except Exception as exc:  # noqa: BLE001
-                raise self._segment_output_error(index, "missing_text", cause=exc) from exc
-            if not isinstance(raw_text, str):
-                raise self._segment_output_error(index, "text_not_string")
-
-            try:
-                words: list[Word] | None = None
-                if extract_words:
-                    raw_words = getattr(seg, "words", None)
-                    if raw_words:
-                        words = self._build_words(raw_words, index)
-
-                raw_tokens = getattr(seg, "tokens", None)
-                tokens = list(raw_tokens) if raw_tokens is not None else None
-                avg_logprob = float(getattr(seg, "avg_logprob", 0.0))
-                compression_ratio = float(getattr(seg, "compression_ratio", 1.0))
-                no_speech_prob = float(getattr(seg, "no_speech_prob", 0.0))
-                temperature = float(getattr(seg, "temperature", 0.0))
-                seek = int(getattr(seg, "seek", 0))
-            except Exception as exc:  # noqa: BLE001
-                raise self._segment_output_error(
-                    index, "invalid_optional_fields", cause=exc
-                ) from exc
-
-            validated.append(
-                (
-                    start,
-                    end,
-                    raw_text.strip(),
-                    words,
-                    tokens,
-                    avg_logprob,
-                    compression_ratio,
-                    no_speech_prob,
-                    temperature,
-                    seek,
-                )
-            )
-
-        if not all(validated[i][0] <= validated[i + 1][0] for i in range(len(validated) - 1)):
-            validated = sorted(validated, key=lambda segment: (segment[0], segment[1]))
-
-        return [
-            Segment(
-                id=index,
-                start=start,
-                end=end,
-                text=text,
-                words=words,
-                tokens=tokens,
-                avg_logprob=avg_logprob,
-                compression_ratio=compression_ratio,
-                no_speech_prob=no_speech_prob,
-                temperature=temperature,
-                seek=seek,
-            )
-            for index, (
-                start,
-                end,
-                text,
-                words,
-                tokens,
-                avg_logprob,
-                compression_ratio,
-                no_speech_prob,
-                temperature,
-                seek,
-            ) in enumerate(validated)
-        ]
-
-    def _build_words(
-        self,
-        raw_words: Iterable[Any],
-        segment_index: int,
-    ) -> list[Word]:
-        """Convert backend word timestamps, skipping malformed optional words."""
-        words: list[Word] = []
-        for word_index, raw_word in enumerate(raw_words):
-            try:
-                word_text = getattr(raw_word, "word", "")
-                word_start = float(getattr(raw_word, "start", 0.0))
-                word_end = float(getattr(raw_word, "end", 0.0))
-                word_probability = float(getattr(raw_word, "probability", 1.0))
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Invalid word at segment %d, word %d: %s",
-                    segment_index,
-                    word_index,
-                    exc,
-                )
-                continue
-
-            if not (math.isfinite(word_start) and math.isfinite(word_end)):
-                logger.warning(
-                    "Skipping word with non-finite timing at segment %d, word %d",
-                    segment_index,
-                    word_index,
-                )
-                continue
-
-            word_probability = max(0.0, min(1.0, word_probability))
-            words.append(
-                Word(
-                    word=str(word_text) if word_text else "",
-                    start=word_start,
-                    end=word_end,
-                    probability=word_probability,
-                )
-            )
-        return words
-
     def transcribe_file(
         self, audio_path: Path, *, decoding_options: Mapping[str, Any] | None = None
     ) -> Transcript:
@@ -667,19 +481,9 @@ class TranscriptionEngine:
                 },
             ) from exc
 
-        if not isinstance(result, tuple) or len(result) != 2:
-            raise ASROutputError(
-                "The ASR backend returned an invalid transcription result",
-                context={"violation": "result_shape"},
-            )
-
-        raw_segments, info = result
-        segments = self._materialize_segments(raw_segments)
-        segment_objects = self._build_segments(
-            segments,
-            word_timestamps=decoding_options.get("word_timestamps")
-            if decoding_options is not None
-            else None,
+        words = decoding_options.get("word_timestamps") if decoding_options is not None else None
+        segment_objects, info = parse_asr_result(
+            result, word_timestamps=self.cfg.word_timestamps if words is None else words
         )
 
         duration_after_vad: float | None = None
