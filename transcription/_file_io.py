@@ -11,6 +11,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import IO
 
+from .exceptions import ConfigurationError
+
+
+def require_distinct_output(source: Path, destination: Path) -> None:
+    """Reject aliases before creating directories or processing a transcript."""
+    # A missing directory in new/../input.json can appear during export.
+    if destination.resolve() == source.resolve() or (
+        destination.exists() and source.exists() and destination.samefile(source)
+    ):
+        raise ConfigurationError("Choose an export destination different from the input.")
+
 
 @contextmanager
 def atomic_text(destination: Path, *, newline: str | None = None) -> Iterator[IO[str]]:

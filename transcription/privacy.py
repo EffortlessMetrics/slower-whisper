@@ -35,17 +35,16 @@ import logging
 import os
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
+from ._file_io import atomic_text, require_distinct_output
+from ._redaction import RedactedSegments
 from .exceptions import SlowerWhisperError
 from .models import Segment, Transcript
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +191,10 @@ class RedactionReport:
             "entities_found": self.entities_found,
             "entities_redacted": self.entities_redacted,
             "timestamp": self.timestamp,
-            "entity_details": self.entity_details,
+            "entity_details": [
+                {k: v for k, v in record.items() if k not in ("original_value", "value")}
+                for record in self.entity_details
+            ],
         }
 
     @classmethod
@@ -502,21 +504,12 @@ class Redactor:
         self.mode = RedactionMode(mode) if isinstance(mode, str) else mode
         self.hash_salt = hash_salt or secrets.token_hex(16)
         self.hash_length = hash_length
-        self._hash_cache: dict[str, str] = {}
 
     def _compute_hash(self, value: str, pii_type: PIIType) -> str:
         """Compute deterministic hash for a value."""
-        cache_key = f"{pii_type.value}:{value}"
-        if cache_key in self._hash_cache:
-            return self._hash_cache[cache_key]
-
-        # Use HMAC-SHA256 for deterministic but secure hashing
         salted = f"{self.hash_salt}:{pii_type.value}:{value}"
         hash_bytes = hashlib.sha256(salted.encode()).digest()
-        hash_str = base64.urlsafe_b64encode(hash_bytes).decode()[: self.hash_length]
-
-        self._hash_cache[cache_key] = hash_str
-        return hash_str
+        return base64.urlsafe_b64encode(hash_bytes).decode()[: self.hash_length]
 
     def _get_replacement(self, match: PIIMatch) -> str:
         """Get the replacement string for a PII match."""
@@ -583,13 +576,12 @@ class Redactor:
         original_hash = hashlib.sha256("\n".join(original_texts).encode()).hexdigest()
 
         # Detect and redact each segment
-        all_matches: list[PIIMatch] = []
+        copies = RedactedSegments(self.hash_salt if self.mode == RedactionMode.HASH else None)
         redacted_segments: list[Segment] = []
         entity_details: list[dict[str, Any]] = []
 
         for seg in transcript.segments:
             matches = detector.detect(seg.text)
-            all_matches.extend(matches)
 
             if matches:
                 result = self.redact(seg.text, matches)
@@ -602,7 +594,6 @@ class Redactor:
                             "type": match.type.value,
                             "start": match.start,
                             "end": match.end,
-                            "original_value": match.value,
                             "redacted_value": result.redaction_map.get(match.value, ""),
                             "confidence": match.confidence,
                             "source": match.source,
@@ -611,30 +602,14 @@ class Redactor:
             else:
                 redacted_text = seg.text
 
-            # Create new segment with redacted text
-            redacted_seg = Segment(
-                id=seg.id,
-                start=seg.start,
-                end=seg.end,
-                text=redacted_text,
-                speaker=seg.speaker,
-                tone=seg.tone,
-                audio_state=seg.audio_state,
-                words=seg.words,
-            )
-            redacted_segments.append(redacted_seg)
+            redacted_segments.append(copies.copy(seg, redacted_text))
 
-        # Create redacted transcript
+        # Omit source identifiers and derived text. A new transcript carries no
+        # original generation receipt, free-form metadata or source filename.
         redacted_transcript = Transcript(
-            file_name=transcript.file_name,
+            file_name="redacted.wav",
             language=transcript.language,
             segments=redacted_segments,
-            meta=transcript.meta,
-            annotations=transcript.annotations,
-            speakers=transcript.speakers,
-            turns=transcript.turns,
-            speaker_stats=transcript.speaker_stats,
-            chunks=transcript.chunks,
         )
 
         # Compute redacted hash
@@ -645,8 +620,8 @@ class Redactor:
         report = RedactionReport(
             original_hash=original_hash,
             redacted_hash=redacted_hash,
-            entities_found=len(all_matches),
-            entities_redacted=len(all_matches),
+            entities_found=len(entity_details),
+            entities_redacted=len(entity_details),
             timestamp=datetime.now(UTC).isoformat(),
             entity_details=entity_details,
         )
@@ -696,77 +671,6 @@ class SafeExporter:
         self.detector = detector or PIIDetector()
         self.redactor = redactor or Redactor(mode=RedactionMode.MASK)
 
-    def _hash_speaker_id(self, speaker_id: str, salt: str) -> str:
-        """Hash a speaker ID for pseudonymization."""
-        salted = f"{salt}:speaker:{speaker_id}"
-        hash_bytes = hashlib.sha256(salted.encode()).digest()
-        return f"spk_{base64.urlsafe_b64encode(hash_bytes).decode()[:8]}"
-
-    def _export_raw(self, transcript: Transcript) -> dict[str, Any]:
-        """Export transcript without modifications."""
-        import tempfile
-
-        from .writers import write_json
-
-        # Use existing writer to get consistent format
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-            temp_path = Path(f.name)
-
-        try:
-            write_json(transcript, temp_path)
-            with open(temp_path, encoding="utf-8") as f:
-                result: dict[str, Any] = json.load(f)
-                return result
-        finally:
-            temp_path.unlink(missing_ok=True)
-
-    def _export_redacted(self, transcript: Transcript) -> tuple[dict[str, Any], RedactionReport]:
-        """Export transcript with PII redacted."""
-        result = self.redactor.redact_transcript(transcript, self.detector)
-        data = self._export_raw(result.transcript)
-        return data, result.report
-
-    def _export_hashed(self, transcript: Transcript) -> tuple[dict[str, Any], RedactionReport]:
-        """Export transcript with speaker IDs and PII pseudonymized."""
-        # Use hash mode for redaction
-        hash_redactor = Redactor(mode=RedactionMode.HASH, hash_salt=self.redactor.hash_salt)
-        result = hash_redactor.redact_transcript(transcript, self.detector)
-
-        # Also hash speaker IDs
-        salt = hash_redactor.hash_salt
-        speaker_map: dict[str, str] = {}
-
-        for seg in result.transcript.segments:
-            if seg.speaker is not None:
-                original_id = (
-                    seg.speaker.get("id") if isinstance(seg.speaker, dict) else str(seg.speaker)
-                )
-                if original_id and original_id not in speaker_map:
-                    speaker_map[original_id] = self._hash_speaker_id(original_id, salt)
-
-                if isinstance(seg.speaker, dict) and "id" in seg.speaker:
-                    seg.speaker["id"] = speaker_map.get(seg.speaker["id"], seg.speaker["id"])
-
-        # Update speakers list if present
-        if result.transcript.speakers:
-            for speaker in result.transcript.speakers:
-                if isinstance(speaker, dict) and "id" in speaker:
-                    original_id = speaker["id"]
-                    if original_id in speaker_map:
-                        speaker["id"] = speaker_map[original_id]
-
-        # Update turns if present
-        if result.transcript.turns:
-            for turn in result.transcript.turns:
-                if hasattr(turn, "speaker_id") and turn.speaker_id in speaker_map:
-                    turn.speaker_id = speaker_map[turn.speaker_id]
-                elif isinstance(turn, dict) and "speaker_id" in turn:
-                    if turn["speaker_id"] in speaker_map:
-                        turn["speaker_id"] = speaker_map[turn["speaker_id"]]
-
-        data = self._export_raw(result.transcript)
-        return data, result.report
-
     def _export_minimal(self, transcript: Transcript) -> dict[str, Any]:
         """Export transcript with text only, no metadata."""
         return {
@@ -799,38 +703,41 @@ class SafeExporter:
             include_report: Whether to include redaction report (default: True).
 
         Returns:
-            RedactionReport if mode is redacted or hashed and include_report is True,
-            otherwise None.
+            Report for redacted or hashed modes, otherwise None. The include_report
+            option controls the separate JSON file.
         """
-        mode = ExportMode(mode) if isinstance(mode, str) else mode
-        report: RedactionReport | None = None
+        from .writers import write_json
 
-        if mode == ExportMode.RAW:
-            data = self._export_raw(transcript)
-        elif mode == ExportMode.REDACTED:
-            data, report = self._export_redacted(transcript)
-        elif mode == ExportMode.HASHED:
-            data, report = self._export_hashed(transcript)
-        elif mode == ExportMode.MINIMAL:
-            data = self._export_minimal(transcript)
-        else:
-            raise PrivacyError(f"Unknown export mode: {mode}")
+        mode = ExportMode(mode)
+        output_path = Path(output_path)
+        report = None
+        destination = None
+        content = transcript
+        if mode in (ExportMode.REDACTED, ExportMode.HASHED):
+            if include_report:
+                destination = output_path.with_suffix(".redaction_report.json")
+                require_distinct_output(output_path, destination)
+                if destination.is_dir():
+                    raise PrivacyError("Choose a writable file for the redaction report.")
+            redactor = self.redactor
+            if mode == ExportMode.HASHED:
+                redactor = Redactor(mode=RedactionMode.HASH, hash_salt=self.redactor.hash_salt)
+            result = redactor.redact_transcript(transcript, self.detector)
+            content = result.transcript
+            report = result.report
 
-        # Write main output
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        if mode == ExportMode.MINIMAL:
+            with atomic_text(output_path) as stream:
+                json.dump(self._export_minimal(transcript), stream, ensure_ascii=False, indent=2)
+        else:
+            # The writer attaches receipts to the object it serializes. Keep
+            # the caller's raw transcript unchanged even in explicit raw mode.
+            write_json(replace(content), output_path)
 
-        # Write report if applicable
-        if report is not None and include_report:
-            report_path = output_path.with_suffix(".redaction_report.json")
-            report_path.write_text(
-                json.dumps(report.to_dict(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-
+        if destination is not None and report is not None:
+            with atomic_text(destination) as stream:
+                json.dump(report.to_dict(), stream, ensure_ascii=False, indent=2)
         return report
 
 
@@ -1243,43 +1150,32 @@ def _handle_detect(args: Any) -> int:
     return 0
 
 
+def _check_destinations(source: Path, output: Path, *, report: bool) -> None:
+    require_distinct_output(source, output)
+    if report:
+        require_distinct_output(source, output.with_suffix(".redaction_report.json"))
+
+
 def _handle_redact(args: Any) -> int:
     """Handle privacy redact command."""
-    from .writers import load_transcript_from_json, write_json
+    from .writers import load_transcript_from_json
 
-    transcript = load_transcript_from_json(args.transcript)
-
-    # Configure entity types
-    entity_types = None
-    if args.types:
-        entity_types = {PIIType(t) for t in args.types}
-
-    detector = PIIDetector(entity_types=entity_types)
-    redactor = Redactor(mode=args.mode)
-
-    result = redactor.redact_transcript(transcript, detector)
-
-    # Determine output path
-    output_path = args.output
-    if output_path is None:
-        stem = args.transcript.stem
-        output_path = args.transcript.parent / f"{stem}_redacted.json"
-
-    # Write redacted transcript
-    write_json(result.transcript, output_path)
-    print(f"Redacted transcript written to: {output_path}")
-
-    # Write report unless disabled
+    source = args.transcript
+    output = args.output or source.with_name(f"{source.stem}_redacted.json")
+    _check_destinations(source, output, report=not args.no_report)
+    entity_types = {PIIType(t) for t in args.types} if args.types else None
+    exporter = SafeExporter(PIIDetector(entity_types=entity_types), Redactor(mode=args.mode))
+    report = exporter.export(
+        load_transcript_from_json(source),
+        mode=ExportMode.REDACTED,
+        output_path=output,
+        include_report=not args.no_report,
+    )
+    print(f"Redacted transcript written to: {output}")
     if not args.no_report:
-        report_path = output_path.with_suffix(".redaction_report.json")
-        report_path.write_text(
-            json.dumps(result.report.to_dict(), indent=2),
-            encoding="utf-8",
-        )
-        print(f"Redaction report written to: {report_path}")
-
-    print(f"\nSummary: {result.report.entities_found} PII entities found and redacted.")
-
+        print(f"Redaction report written to: {output.with_suffix('.redaction_report.json')}")
+    if report is not None:
+        print(f"\nSummary: {report.entities_found} PII entities found and redacted.")
     return 0
 
 
@@ -1287,8 +1183,12 @@ def _handle_export(args: Any) -> int:
     """Handle privacy export command."""
     from .writers import load_transcript_from_json
 
+    _check_destinations(
+        args.transcript,
+        args.output,
+        report=not args.no_report and args.mode in ("redacted", "hashed"),
+    )
     transcript = load_transcript_from_json(args.transcript)
-
     exporter = SafeExporter()
     report = exporter.export(
         transcript,
