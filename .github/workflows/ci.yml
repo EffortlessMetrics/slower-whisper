@@ -16,9 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       benchmark_gate:
-        description: 'Run benchmarks in gate mode (fail on regression)'
+        description: 'Enforce the ASR smoke accuracy thresholds regardless of report track'
         required: false
-        default: 'false'
+        default: false
         type: boolean
       benchmark_track:
         description: 'Benchmark track to run (asr, diarization, streaming, semantic, emotion, all)'
@@ -715,7 +715,7 @@ jobs:
     # Only run on schedule, main branch push, or manual trigger with gate enabled
     if: |
       github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.benchmark_gate == 'true') ||
+      (github.event_name == 'workflow_dispatch' && inputs.benchmark_gate) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
     needs: [lint, format, test]
 
@@ -754,19 +754,9 @@ jobs:
       - name: Create benchmark results directory
         run: mkdir -p benchmark-results
 
-      - name: Determine benchmark track
-        id: track
-        run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            TRACK="${{ inputs.benchmark_track || 'asr' }}"
-          else
-            TRACK="asr"
-          fi
-          echo "track=$TRACK" >> $GITHUB_OUTPUT
-          echo "Running benchmark track: $TRACK"
-
       - name: Run benchmark with gate mode (ASR smoke)
         id: benchmark-gate-run
+        shell: bash
         run: |
           echo "Running ASR benchmark in gate mode..."
           uv run slower-whisper benchmark run \
@@ -777,18 +767,6 @@ jobs:
             --threshold cer=0.05 \
             --output benchmark-results/asr-gate-results.json \
             2>&1 | tee benchmark-results/gate-output.log
-        continue-on-error: ${{ github.event_name == 'pull_request' }}
-
-      - name: Compare with baselines
-        id: baseline-compare
-        run: |
-          echo "Comparing with stored baselines..."
-          uv run slower-whisper benchmark compare \
-            --track asr \
-            --dataset smoke \
-            --output benchmark-results/comparison.json \
-            2>&1 | tee -a benchmark-results/gate-output.log
-        continue-on-error: true
 
       - name: Generate gate summary
         if: always()
@@ -798,7 +776,7 @@ jobs:
           echo "**Run Date:** $(date -Iseconds)" >> benchmark-results/GATE_SUMMARY.md
           echo "**Commit:** ${{ github.sha }}" >> benchmark-results/GATE_SUMMARY.md
           echo "**Trigger:** ${{ github.event_name }}" >> benchmark-results/GATE_SUMMARY.md
-          echo "**Track:** ${{ steps.track.outputs.track }}" >> benchmark-results/GATE_SUMMARY.md
+          echo "**Track:** asr" >> benchmark-results/GATE_SUMMARY.md
           echo "" >> benchmark-results/GATE_SUMMARY.md
 
           if [ "${{ steps.benchmark-gate-run.outcome }}" == "success" ]; then
@@ -812,7 +790,7 @@ jobs:
           echo "" >> benchmark-results/GATE_SUMMARY.md
           echo "### Output Log" >> benchmark-results/GATE_SUMMARY.md
           echo '```' >> benchmark-results/GATE_SUMMARY.md
-          cat benchmark-results/gate-output.log 2>/dev/null || echo "No output log available"
+          cat benchmark-results/gate-output.log >> benchmark-results/GATE_SUMMARY.md 2>/dev/null || echo "No output log available" >> benchmark-results/GATE_SUMMARY.md
           echo '```' >> benchmark-results/GATE_SUMMARY.md
 
           cat benchmark-results/GATE_SUMMARY.md
