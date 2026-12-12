@@ -116,6 +116,7 @@ def exercise(
                 "test_store_blank_text.py",
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
+                "test_benchmark_receipts.py",
             ]
             options = ["-W", "error"]
             if real:
@@ -188,6 +189,56 @@ def exercise(
                 *options,
                 checks,
             )
+        if profile == "base" and real:
+            # The fixture is staged like a user's external dataset. Neither artifact
+            # ships the source checkout, its benchmarks package or model weights.
+            install("jiwer")
+            fixtures = work / "benchmarks"
+            for directory in ("datasets/asr/smoke", "data/asr/audio"):
+                shutil.copytree(
+                    ROOT / "benchmarks" / directory, fixtures / directory, dirs_exist_ok=True
+                )
+            env.update(
+                SLOWER_WHISPER_BENCHMARK_FIXTURES=str(fixtures),
+                SLOWER_WHISPER_MODEL="tiny",
+                SLOWER_WHISPER_DEVICE="cpu",
+                SLOWER_WHISPER_COMPUTE_TYPE="int8",
+            )
+            output = results / f"{label}-benchmark.json"
+            run(
+                isolated.parent / "slower-whisper",
+                "benchmark",
+                "run",
+                "--track",
+                "asr",
+                "--dataset",
+                "smoke",
+                "--limit",
+                "1",
+                "--output",
+                output,
+            )
+            measured = json.loads(output.read_text(encoding="utf-8"))
+            receipt = measured["receipt"]
+            expected = {
+                "tool_version": document["version"],
+                "git_commit": document["commit"],
+                "build_id": document["build_id"],
+                "model": "tiny",
+                "backend": "faster-whisper",
+                "device": "cpu",
+                "compute_type": "int8",
+                "evidence": "synthetic_smoke",
+                "measurement": "measured",
+            }
+            if (
+                not receipt.get("dataset_digest")
+                or not receipt.get("manifest_digest")
+                or any(receipt.get(key) != value for key, value in expected.items())
+            ):
+                raise RuntimeError(
+                    "Installed benchmark did not identify the accepted build and smoke runtime"
+                )
 
 
 def main() -> None:

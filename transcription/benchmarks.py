@@ -60,6 +60,12 @@ class EvalSample:
     metadata: dict[str, Any] | None = None
 
 
+def benchmark_fixtures() -> Path:
+    """Versioned manifests and fixtures can be staged separately from external corpora."""
+    override = os.environ.get("SLOWER_WHISPER_BENCHMARK_FIXTURES")
+    return Path(override).expanduser() if override else Path(__file__).parent.parent / "benchmarks"
+
+
 def get_benchmarks_root() -> Path:
     """Get the benchmarks cache directory.
 
@@ -489,9 +495,8 @@ def iter_commonvoice(
     """
     # Manifest is in the project benchmarks directory, not the cache
     # Look relative to this module's location
-    module_dir = Path(__file__).parent.parent
     manifest_path = (
-        module_dir / "benchmarks" / "datasets" / "asr" / f"commonvoice_{subset}" / "manifest.json"
+        benchmark_fixtures() / "datasets" / "asr" / f"commonvoice_{subset}" / "manifest.json"
     )
 
     if not manifest_path.exists():
@@ -719,8 +724,7 @@ def iter_smoke_asr(
         ...     print(f"{sample.id}: {sample.reference_transcript[:40]}...")
     """
     # Manifest is in the project benchmarks directory
-    module_dir = Path(__file__).parent.parent
-    manifest_path = module_dir / "benchmarks" / "datasets" / "asr" / "smoke" / "manifest.json"
+    manifest_path = benchmark_fixtures() / "datasets" / "asr" / "smoke" / "manifest.json"
 
     if not manifest_path.exists():
         raise FileNotFoundError(
@@ -837,10 +841,7 @@ def _iter_diarization_manifest_samples(
 
 def iter_smoke_diarization(limit: int | None = None) -> Iterable[EvalSample]:
     """Iterate over speech-based diarization smoke samples."""
-    module_dir = Path(__file__).parent.parent
-    manifest_path = (
-        module_dir / "benchmarks" / "datasets" / "diarization" / "smoke" / "manifest.json"
-    )
+    manifest_path = benchmark_fixtures() / "datasets" / "diarization" / "smoke" / "manifest.json"
     yield from _iter_diarization_manifest_samples(
         manifest_path=manifest_path,
         dataset_label="diarization-smoke",
@@ -850,9 +851,8 @@ def iter_smoke_diarization(limit: int | None = None) -> Iterable[EvalSample]:
 
 def iter_smoke_diarization_tones(limit: int | None = None) -> Iterable[EvalSample]:
     """Iterate over legacy tone-based diarization smoke samples."""
-    module_dir = Path(__file__).parent.parent
     manifest_path = (
-        module_dir / "benchmarks" / "datasets" / "diarization" / "smoke_tones" / "manifest.json"
+        benchmark_fixtures() / "datasets" / "diarization" / "smoke_tones" / "manifest.json"
     )
     yield from _iter_diarization_manifest_samples(
         manifest_path=manifest_path,
@@ -1125,16 +1125,11 @@ def list_available_benchmarks() -> dict[str, dict[str, Any]]:
     datasets = {
         # ASR datasets
         "smoke": {
-            "path": str(Path(__file__).parent.parent / "benchmarks" / "datasets" / "asr" / "smoke"),
+            "path": str(benchmark_fixtures() / "datasets" / "asr" / "smoke"),
             "available": (
-                Path(__file__).parent.parent
-                / "benchmarks"
-                / "datasets"
-                / "asr"
-                / "smoke"
-                / "manifest.json"
+                benchmark_fixtures() / "datasets" / "asr" / "smoke" / "manifest.json"
             ).exists(),
-            "setup_doc": "Committed to repository - always available",
+            "setup_doc": "Stage the repository benchmarks directory with SLOWER_WHISPER_BENCHMARK_FIXTURES",
             "description": "Minimal ASR smoke tests for CI (synthetic TTS audio)",
             "tasks": ["asr"],
         },
@@ -1147,20 +1142,9 @@ def list_available_benchmarks() -> dict[str, dict[str, Any]]:
             "splits": ["test-clean", "dev-clean", "test-other", "dev-other"],
         },
         "commonvoice_en_smoke": {
-            "path": str(
-                Path(__file__).parent.parent
-                / "benchmarks"
-                / "datasets"
-                / "asr"
-                / "commonvoice_en_smoke"
-            ),
+            "path": str(benchmark_fixtures() / "datasets" / "asr" / "commonvoice_en_smoke"),
             "available": (
-                Path(__file__).parent.parent
-                / "benchmarks"
-                / "datasets"
-                / "asr"
-                / "commonvoice_en_smoke"
-                / "manifest.json"
+                benchmark_fixtures() / "datasets" / "asr" / "commonvoice_en_smoke" / "manifest.json"
             ).exists(),
             "setup_doc": "Manifest-based dataset",
             "description": "Common Voice English smoke test subset for quick ASR evaluation",
@@ -1168,38 +1152,20 @@ def list_available_benchmarks() -> dict[str, dict[str, Any]]:
         },
         # Diarization datasets
         "diarization-smoke": {
-            "path": str(
-                Path(__file__).parent.parent / "benchmarks" / "datasets" / "diarization" / "smoke"
-            ),
+            "path": str(benchmark_fixtures() / "datasets" / "diarization" / "smoke"),
             "available": (
-                Path(__file__).parent.parent
-                / "benchmarks"
-                / "datasets"
-                / "diarization"
-                / "smoke"
-                / "manifest.json"
+                benchmark_fixtures() / "datasets" / "diarization" / "smoke" / "manifest.json"
             ).exists(),
-            "setup_doc": "Committed to repository - always available",
+            "setup_doc": "Stage the repository benchmarks directory with SLOWER_WHISPER_BENCHMARK_FIXTURES",
             "description": "Minimal diarization smoke tests for CI (synthetic speech)",
             "tasks": ["diarization"],
         },
         "smoke_tones": {
-            "path": str(
-                Path(__file__).parent.parent
-                / "benchmarks"
-                / "datasets"
-                / "diarization"
-                / "smoke_tones"
-            ),
+            "path": str(benchmark_fixtures() / "datasets" / "diarization" / "smoke_tones"),
             "available": (
-                Path(__file__).parent.parent
-                / "benchmarks"
-                / "datasets"
-                / "diarization"
-                / "smoke_tones"
-                / "manifest.json"
+                benchmark_fixtures() / "datasets" / "diarization" / "smoke_tones" / "manifest.json"
             ).exists(),
-            "setup_doc": "Committed to repository - always available",
+            "setup_doc": "Stage the repository benchmarks directory with SLOWER_WHISPER_BENCHMARK_FIXTURES",
             "description": "Legacy deterministic tone fixtures for diarization protocol checks",
             "tasks": ["diarization"],
         },

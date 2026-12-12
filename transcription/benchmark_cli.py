@@ -24,8 +24,7 @@ import re
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -36,6 +35,46 @@ if TYPE_CHECKING:
     from .diarization import Diarizer
     from .models import Transcript
 
+from .benchmark.baselines import (
+    BASELINE_SCHEMA_VERSION as BASELINE_SCHEMA_VERSION,
+)
+from .benchmark.baselines import (
+    DEFAULT_REGRESSION_THRESHOLD as DEFAULT_REGRESSION_THRESHOLD,
+)
+from .benchmark.baselines import (
+    BaselineComparison as BaselineComparison,
+)
+from .benchmark.baselines import (
+    BaselineFile as BaselineFile,
+)
+from .benchmark.baselines import (
+    BaselineMetric as BaselineMetric,
+)
+from .benchmark.baselines import (
+    BaselineReceipt as BaselineReceipt,
+)
+from .benchmark.baselines import (
+    ComparisonResult as ComparisonResult,
+)
+from .benchmark.baselines import (
+    compare_with_baseline as compare_with_baseline,
+)
+from .benchmark.baselines import (
+    create_baseline_from_result as create_baseline_from_result,
+)
+from .benchmark.results import (
+    BenchmarkMetric as BenchmarkMetric,
+)
+from .benchmark.results import (
+    BenchmarkReceipt as BenchmarkReceipt,
+)
+from .benchmark.results import (
+    BenchmarkResult as BenchmarkResult,
+)
+from .benchmark.results import (
+    write_document,
+)
+from .benchmark.runner import BenchmarkRunner as BenchmarkRunner
 from .benchmark.semantic_metrics import (
     compute_action_metrics,
     compute_risk_metrics,
@@ -43,6 +82,7 @@ from .benchmark.semantic_metrics import (
 )
 from .benchmarks import (
     EvalSample,
+    benchmark_fixtures,
     get_benchmarks_root,
     iter_ami_meetings,
     iter_callhome,
@@ -117,224 +157,8 @@ BENCHMARK_TRACKS: dict[str, TrackConfig] = {
 
 
 # =============================================================================
-# Benchmark Results
-# =============================================================================
-
-
-@dataclass
-class BenchmarkMetric:
-    """A single evaluation metric."""
-
-    name: str
-    value: float | None
-    unit: str = ""
-    description: str = ""
-    measured_count: int | None = None
-    total_count: int | None = None
-    reason: str | None = None  # Why metric is None (e.g., "missing_api_key")
-
-
-@dataclass
-class BenchmarkReceipt:
-    """Provenance information for a benchmark run.
-
-    Provides traceability for benchmark results including tool version,
-    config hash, and git commit for reproducibility.
-    """
-
-    tool_version: str
-    config_hash: str = ""
-    git_commit: str | None = None
-    mode: str = ""  # For semantic track: "tags", "summary", "both"
-
-
-@dataclass
-class BenchmarkResult:
-    """Results from a benchmark run."""
-
-    track: str
-    dataset: str
-    split: str
-    samples_evaluated: int
-    samples_failed: int
-    metrics: list[BenchmarkMetric]
-    timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
-    config: dict[str, Any] = field(default_factory=dict)
-    errors: list[str] = field(default_factory=list)
-    system_info: dict[str, Any] = field(default_factory=dict)
-    receipt: BenchmarkReceipt | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for JSON serialization."""
-        result = {
-            "track": self.track,
-            "dataset": self.dataset,
-            "split": self.split,
-            "samples_evaluated": self.samples_evaluated,
-            "samples_failed": self.samples_failed,
-            "metrics": [asdict(m) for m in self.metrics],
-            "timestamp": self.timestamp,
-            "config": self.config,
-            "errors": self.errors,
-            "system_info": self.system_info,
-        }
-        if self.receipt is not None:
-            result["receipt"] = asdict(self.receipt)
-        return result
-
-
-# =============================================================================
 # Baseline File Format (#137)
 # =============================================================================
-
-BASELINE_SCHEMA_VERSION = 1
-DEFAULT_REGRESSION_THRESHOLD = 0.10  # 10% regression allowed
-
-
-@dataclass
-class BaselineMetric:
-    """A metric in a baseline file with optional threshold."""
-
-    value: float
-    unit: str = ""
-    threshold: float | None = None  # Regression threshold (e.g., 0.10 = 10%)
-
-
-@dataclass
-class BaselineReceipt:
-    """Provenance information for a baseline."""
-
-    tool_version: str
-    model: str = ""
-    device: str = ""
-    compute_type: str = ""
-    git_commit: str | None = None
-
-
-@dataclass
-class BaselineFile:
-    """A baseline file for comparing benchmark results.
-
-    Location: benchmarks/baselines/<track>/<dataset>.json
-
-    Example:
-        {
-            "schema_version": 1,
-            "track": "asr",
-            "dataset": "librispeech-test-clean",
-            "created_at": "2026-01-07T12:00:00Z",
-            "metrics": {
-                "wer": {"value": 0.045, "unit": "ratio", "threshold": 0.05}
-            },
-            "receipt": {
-                "tool_version": "1.9.2",
-                "model": "large-v3"
-            }
-        }
-    """
-
-    schema_version: int
-    track: str
-    dataset: str
-    created_at: str
-    metrics: dict[str, BaselineMetric]
-    receipt: BaselineReceipt
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for JSON serialization."""
-        return {
-            "schema_version": self.schema_version,
-            "track": self.track,
-            "dataset": self.dataset,
-            "created_at": self.created_at,
-            "metrics": {
-                name: {
-                    "value": m.value,
-                    "unit": m.unit,
-                    **({"threshold": m.threshold} if m.threshold is not None else {}),
-                }
-                for name, m in self.metrics.items()
-            },
-            "receipt": asdict(self.receipt),
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> BaselineFile:
-        """Create from dictionary (JSON deserialization)."""
-        metrics = {}
-        for name, m in data.get("metrics", {}).items():
-            metrics[name] = BaselineMetric(
-                value=m["value"],
-                unit=m.get("unit", ""),
-                threshold=m.get("threshold"),
-            )
-
-        receipt_data = data.get("receipt", {})
-        receipt = BaselineReceipt(
-            tool_version=receipt_data.get("tool_version", ""),
-            model=receipt_data.get("model", ""),
-            device=receipt_data.get("device", ""),
-            compute_type=receipt_data.get("compute_type", ""),
-            git_commit=receipt_data.get("git_commit"),
-        )
-
-        return cls(
-            schema_version=data.get("schema_version", 1),
-            track=data["track"],
-            dataset=data["dataset"],
-            created_at=data.get("created_at", ""),
-            metrics=metrics,
-            receipt=receipt,
-        )
-
-
-@dataclass
-class ComparisonResult:
-    """Result of comparing a metric against baseline."""
-
-    metric_name: str
-    current_value: float
-    baseline_value: float
-    regression: float  # (current - baseline) / baseline
-    threshold: float | None
-    passed: bool  # True if regression <= threshold (or no threshold)
-    unit: str = ""
-
-
-@dataclass
-class BaselineComparison:
-    """Full comparison of benchmark results against baseline."""
-
-    track: str
-    dataset: str
-    baseline_created_at: str
-    comparison_timestamp: str
-    results: list[ComparisonResult]
-    overall_passed: bool  # All metrics passed
-    mode: Literal["report", "gate"]  # report = never fail, gate = fail on regression
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for JSON serialization."""
-        return {
-            "track": self.track,
-            "dataset": self.dataset,
-            "baseline_created_at": self.baseline_created_at,
-            "comparison_timestamp": self.comparison_timestamp,
-            "results": [
-                {
-                    "metric": r.metric_name,
-                    "current": r.current_value,
-                    "baseline": r.baseline_value,
-                    "regression": r.regression,
-                    "threshold": r.threshold,
-                    "passed": r.passed,
-                    "unit": r.unit,
-                }
-                for r in self.results
-            ],
-            "overall_passed": self.overall_passed,
-            "mode": self.mode,
-        }
 
 
 def get_baselines_dir() -> Path:
@@ -356,8 +180,7 @@ def get_baselines_dir() -> Path:
 
     # Use project root's benchmarks/baselines directory
     # This is the package's parent directory (transcription -> project root)
-    project_root = Path(__file__).parent.parent
-    return project_root / "benchmarks" / "baselines"
+    return benchmark_fixtures() / "baselines"
 
 
 def get_baseline_path(track: str, dataset: str) -> Path:
@@ -383,8 +206,11 @@ def load_baseline(track: str, dataset: str) -> BaselineFile | None:
     try:
         with open(path) as f:
             data = json.load(f)
-        return BaselineFile.from_dict(data)
-    except (json.JSONDecodeError, KeyError, OSError) as e:
+        baseline = BaselineFile.from_dict(data)
+        if (baseline.track, baseline.dataset) != (track, dataset):
+            raise ValueError("Baseline path does not match the retained result")
+        return baseline
+    except (ValueError, TypeError, AttributeError, KeyError, OSError) as e:
         logger.warning(f"Failed to load baseline from {path}: {e}")
         return None
 
@@ -399,268 +225,14 @@ def save_baseline(baseline: BaselineFile) -> Path:
         Path where baseline was saved
     """
     path = get_baseline_path(baseline.track, baseline.dataset)
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    with open(path, "w") as f:
-        json.dump(baseline.to_dict(), f, indent=2)
+    baseline.verify()
+    write_document(path, baseline.to_dict())
 
     return path
 
 
-def create_baseline_from_result(
-    result: BenchmarkResult,
-    thresholds: dict[str, float] | None = None,
-) -> BaselineFile:
-    """Create a baseline file from benchmark results.
-
-    Args:
-        result: Benchmark results to use as baseline
-        thresholds: Optional dict of metric_name -> threshold (e.g., {"wer": 0.10})
-
-    Returns:
-        BaselineFile ready to save
-    """
-    thresholds = thresholds or {}
-
-    # Get version info
-    try:
-        from . import __version__
-    except ImportError:
-        __version__ = "unknown"
-
-    # Get git commit if available
-    git_commit = None
-    try:
-        import subprocess
-
-        git_result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if git_result.returncode == 0:
-            git_commit = git_result.stdout.strip()
-    except Exception:
-        pass
-
-    # Build metrics dict
-    metrics = {}
-    for m in result.metrics:
-        if m.value is not None:
-            metrics[m.name] = BaselineMetric(
-                value=m.value,
-                unit=m.unit,
-                threshold=thresholds.get(m.name),
-            )
-
-    # Build receipt from system info
-    receipt = BaselineReceipt(
-        tool_version=__version__,
-        model=result.config.get("model", ""),
-        device=result.system_info.get("cuda_device", "cpu"),
-        compute_type=result.config.get("compute_type", ""),
-        git_commit=git_commit,
-    )
-
-    return BaselineFile(
-        schema_version=BASELINE_SCHEMA_VERSION,
-        track=result.track,
-        dataset=result.dataset,
-        created_at=datetime.now().isoformat(),
-        metrics=metrics,
-        receipt=receipt,
-    )
-
-
-def compare_with_baseline(
-    result: BenchmarkResult,
-    baseline: BaselineFile,
-    mode: Literal["report", "gate"] = "report",
-    default_threshold: float = DEFAULT_REGRESSION_THRESHOLD,
-) -> BaselineComparison:
-    """Compare benchmark results against a baseline.
-
-    Args:
-        result: Current benchmark results
-        baseline: Baseline to compare against
-        mode: "report" (never fail) or "gate" (fail on regression)
-        default_threshold: Default regression threshold if metric has none
-
-    Returns:
-        BaselineComparison with per-metric results
-    """
-    comparison_results = []
-
-    for metric in result.metrics:
-        if metric.value is None:
-            continue
-
-        baseline_metric = baseline.metrics.get(metric.name)
-        if baseline_metric is None:
-            logger.debug(f"Metric {metric.name} not in baseline, skipping comparison")
-            continue
-
-        # Calculate regression
-        if baseline_metric.value == 0:
-            regression = 0.0 if metric.value == 0 else float("inf")
-        else:
-            regression = (metric.value - baseline_metric.value) / baseline_metric.value
-
-        # Determine threshold
-        threshold = baseline_metric.threshold
-        if threshold is None:
-            threshold = default_threshold
-
-        # Check if passed (for metrics where lower is better, regression > 0 is bad)
-        passed = regression <= threshold
-
-        comparison_results.append(
-            ComparisonResult(
-                metric_name=metric.name,
-                current_value=metric.value,
-                baseline_value=baseline_metric.value,
-                regression=regression,
-                threshold=threshold,
-                passed=passed,
-                unit=metric.unit,
-            )
-        )
-
-    overall_passed = all(r.passed for r in comparison_results)
-
-    return BaselineComparison(
-        track=result.track,
-        dataset=result.dataset,
-        baseline_created_at=baseline.created_at,
-        comparison_timestamp=datetime.now().isoformat(),
-        results=comparison_results,
-        overall_passed=overall_passed,
-        mode=mode,
-    )
-
-
-# =============================================================================
 # Benchmark Runners (Scaffolding)
 # =============================================================================
-
-
-class BenchmarkRunner:
-    """Base class for benchmark runners."""
-
-    def __init__(self, track: str, dataset: str, split: str = "test"):
-        self.track = track
-        self.dataset = dataset
-        self.split = split
-
-    def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        """Load evaluation samples for this benchmark."""
-        raise NotImplementedError
-
-    def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
-        """Evaluate a single sample and return metrics."""
-        raise NotImplementedError
-
-    def aggregate_metrics(self, sample_results: list[dict[str, Any]]) -> list[BenchmarkMetric]:
-        """Aggregate per-sample metrics into summary metrics."""
-        raise NotImplementedError
-
-    def run(self, limit: int | None = None, verbose: bool = False) -> BenchmarkResult:
-        """Run the benchmark and return results."""
-        samples = self.get_samples(limit=limit)
-        sample_results = []
-        errors = []
-
-        for i, sample in enumerate(samples):
-            if verbose:
-                logger.info(f"[{i + 1}/{len(samples)}] Processing {sample.id}...")
-
-            try:
-                result = self.evaluate_sample(sample)
-                sample_results.append(result)
-            except Exception as e:
-                logger.warning(f"Failed to evaluate {sample.id}: {e}")
-                errors.append(f"{sample.id}: {str(e)}")
-
-        metrics = self.aggregate_metrics(sample_results)
-        receipt = self._generate_receipt()
-
-        return BenchmarkResult(
-            track=self.track,
-            dataset=self.dataset,
-            split=self.split,
-            samples_evaluated=len(sample_results),
-            samples_failed=len(errors),
-            metrics=metrics,
-            errors=errors,
-            system_info=self._get_system_info(),
-            receipt=receipt,
-        )
-
-    def _generate_receipt(self) -> BenchmarkReceipt:
-        """Generate provenance receipt for the benchmark run.
-
-        Returns:
-            BenchmarkReceipt with tool version, config hash, and git commit
-        """
-        import hashlib
-
-        # Get tool version
-        try:
-            from . import __version__
-        except ImportError:
-            __version__ = "unknown"
-
-        # Generate config hash from track, dataset, split
-        config_str = f"{self.track}:{self.dataset}:{self.split}"
-        config_hash = hashlib.sha256(config_str.encode()).hexdigest()[:12]
-
-        # Get git commit if available
-        git_commit = self._get_git_commit()
-
-        return BenchmarkReceipt(
-            tool_version=__version__,
-            config_hash=config_hash,
-            git_commit=git_commit,
-        )
-
-    def _get_git_commit(self) -> str | None:
-        """Get the current git commit hash if available."""
-        import subprocess
-
-        try:
-            result = subprocess.run(
-                ["git", "rev-parse", "--short", "HEAD"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0:
-                return result.stdout.strip()
-        except Exception:
-            pass
-        return None
-
-    def _get_system_info(self) -> dict[str, Any]:
-        """Collect system information for reproducibility."""
-        import platform
-
-        info: dict[str, Any] = {
-            "platform": platform.platform(),
-            "python_version": platform.python_version(),
-        }
-
-        # Try to get GPU info
-        try:
-            import torch
-
-            info["cuda_available"] = torch.cuda.is_available()
-            if torch.cuda.is_available():
-                info["cuda_device"] = torch.cuda.get_device_name(0)
-        except ImportError:
-            info["cuda_available"] = False
-
-        return info
 
 
 class ASRBenchmarkRunner(BenchmarkRunner):
@@ -681,6 +253,7 @@ class ASRBenchmarkRunner(BenchmarkRunner):
 
     def __init__(self, track: str, dataset: str, split: str = "test"):
         super().__init__(track, dataset, split)
+        self.options.update(normalization="lower-strip-punctuation-v1", aggregation="sample-mean")
         self.engine = None
         self.jiwer = None
 
@@ -707,6 +280,7 @@ class ASRBenchmarkRunner(BenchmarkRunner):
                 task="transcribe",
                 language="en",  # LibriSpeech is English-only
             )
+            self.options["requested_asr"] = asdict(config)
             self.engine = TranscriptionEngine(config)
         except ImportError as e:
             logger.error(f"ASR dependencies not available: {e}")
@@ -739,7 +313,10 @@ class ASRBenchmarkRunner(BenchmarkRunner):
 
         if not self.jiwer:
             raise ImportError("jiwer package is required for ASR evaluation")
+        if sample.reference_transcript is None:
+            raise ValueError("ASR evaluation requires a reference transcript")
 
+        self._record_asr(self.engine)
         # 1. Transcribe
         logger.debug(f"Transcribing {sample.id}...")
         try:
@@ -824,6 +401,10 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
         self._pyannote_mode_override: str | None = None
         if dataset in {"smoke", "smoke_tones"} and not os.getenv("SLOWER_WHISPER_PYANNOTE_MODE"):
             self._pyannote_mode_override = "stub"
+        self.options["pyannote_mode"] = self._pyannote_mode_override or os.getenv(
+            "SLOWER_WHISPER_PYANNOTE_MODE", "auto"
+        )
+        self.options["aggregation"] = "sample-mean"
 
     @property
     def diarizer(self):
@@ -887,6 +468,18 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
         # 1. Run diarization
         with self._with_mode_override():
             turns = self.diarizer.run(sample.audio_path)
+        if self.diarizer._pipeline_is_stub:
+            self.runtime["backend"] = "stub"
+        else:
+            self.runtime.update(
+                backend="pyannote.audio",
+                model=os.environ.get(
+                    "SLOWER_WHISPER_PYANNOTE_MODEL", "pyannote/speaker-diarization-3.1"
+                ),
+            )
+            device = getattr(self.diarizer._pipeline, "device", None)
+            if device is not None:
+                self.runtime["device"] = str(device)
 
         # 2. Prepare reference annotation
         ref = Annotation()
@@ -1028,6 +621,8 @@ class StreamingBenchmarkRunner(BenchmarkRunner):
             asr_config = AsrConfig()
             self._engine = TranscriptionEngine(asr_config)
 
+        self._record_asr(self._engine)
+        self.options["method"] = "decoded-segment-replay"
         # Initialize streaming enrichment session
         # We disable enrichment features to focus on core streaming mechanics,
         # but using the session ensures we exercise the streaming pipeline.
@@ -1164,11 +759,17 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
         super().__init__(track, dataset, split)
         self.mode = mode
         self.llm_delay_s = max(0.0, float(llm_delay_s))
+        self.options.update(mode=self.mode, llm_delay_s=self.llm_delay_s)
+        if self.mode in ("both", "summary"):
+            self.options["summary_model"] = "claude-3-5-sonnet-20241022"
         self._annotator = KeywordSemanticAnnotator()
         # Gold labels are in project's benchmarks/gold/semantic directory
         self._gold_dir = self._get_gold_dir()
         # Directory containing sample transcript JSON files with proper segments
         self._samples_dir = self._get_samples_dir()
+
+    def _reference_dirs(self) -> tuple[Path, ...]:
+        return (self._gold_dir, self._samples_dir) if self.mode in ("tags", "both") else ()
 
     def _get_gold_dir(self) -> Path:
         """Get the directory containing gold semantic labels.
@@ -1176,8 +777,7 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
         Returns the gold directory from benchmarks/gold/semantic/ in the project
         (version-controlled test fixtures, not cache data).
         """
-        project_root = Path(__file__).parent.parent
-        return project_root / "benchmarks" / "gold" / "semantic"
+        return benchmark_fixtures() / "gold" / "semantic"
 
     def _get_samples_dir(self) -> Path:
         """Get the directory containing sample transcript JSON files.
@@ -1186,37 +786,12 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
         which contains properly segmented transcript JSON files for evaluation.
         """
         # Project root's benchmarks/data/speaker_analytics_samples directory
-        project_root = Path(__file__).parent.parent
-        return project_root / "benchmarks" / "data" / "speaker_analytics_samples"
+        return benchmark_fixtures() / "data" / "speaker_analytics_samples"
 
     def get_samples(self, limit: int | None = None) -> list[EvalSample]:
         if self.dataset == "ami":
             return list(iter_ami_meetings(split=self.split, limit=limit, require_summary=True))
         raise ValueError(f"Dataset {self.dataset} not supported for semantic track")
-
-    def _generate_receipt(self) -> BenchmarkReceipt:
-        """Generate provenance receipt with semantic-specific mode info."""
-        import hashlib
-
-        # Get tool version
-        try:
-            from . import __version__
-        except ImportError:
-            __version__ = "unknown"
-
-        # Generate config hash including mode for semantic track
-        config_str = f"{self.track}:{self.dataset}:{self.split}:{self.mode}"
-        config_hash = hashlib.sha256(config_str.encode()).hexdigest()[:12]
-
-        # Get git commit if available
-        git_commit = self._get_git_commit()
-
-        return BenchmarkReceipt(
-            tool_version=__version__,
-            config_hash=config_hash,
-            git_commit=git_commit,
-            mode=self.mode,
-        )
 
     def _load_gold_labels(self, meeting_id: str) -> dict[str, Any] | None:
         """Load gold labels from benchmarks/gold/semantic/{meeting_id}.json if exists."""
@@ -1307,6 +882,7 @@ class SemanticBenchmarkRunner(BenchmarkRunner):
 
         # Run annotator
         annotated = self._annotator.annotate(transcript)
+        self.runtime["backend"] = "keyword-annotator"
         semantic = (annotated.annotations or {}).get("semantic", {})
 
         # --- TOPICS ---
@@ -1468,10 +1044,11 @@ Transcript:
 Summary:"""
 
             gen_response = client.messages.create(
-                model="claude-3-5-sonnet-20241022",
+                model=self.options["summary_model"],
                 max_tokens=500,
                 messages=[{"role": "user", "content": gen_prompt}],
             )
+            self.runtime.update(provider="anthropic", model=self.options["summary_model"])
             candidate_summary = gen_response.content[0].text
 
             # Judge summary
@@ -1509,7 +1086,7 @@ Respond in JSON format:
 {{"faithfulness": <score 0-10>, "coverage": <score 0-10>, "clarity": <score 0-10>, "comments": "<1-2 sentence analysis>"}}"""
 
             judge_response = client.messages.create(
-                model="claude-3-5-sonnet-20241022",
+                model=self.options["summary_model"],
                 max_tokens=300,
                 messages=[{"role": "user", "content": judge_prompt}],
             )
@@ -1662,7 +1239,16 @@ class EmotionBenchmarkRunner(BenchmarkRunner):
     def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
         import librosa
 
-        from .emotion import get_emotion_recognizer
+        from .emotion import EMOTION_AVAILABLE, get_emotion_recognizer, identify_emotion_sources
+
+        if not sample.reference_emotions:
+            return {"id": sample.id, "reason": "missing_reference"}
+        if not EMOTION_AVAILABLE:
+            return {"id": sample.id, "reason": "model_unavailable"}
+        sources = identify_emotion_sources(None, False, True, None, None)
+        source = sources.categorical
+        if source is None:
+            return {"id": sample.id, "reason": "model_unavailable"}
 
         # Load audio at 16kHz (wav2vec2 expected sample rate)
         try:
@@ -1672,9 +1258,20 @@ class EmotionBenchmarkRunner(BenchmarkRunner):
             raise
 
         # Get recognizer and predict
-        recognizer = get_emotion_recognizer()
+        recognizer = get_emotion_recognizer(sources=sources)
         result = recognizer.extract_emotion_categorical(audio, sr=16000)
 
+        self.runtime.update(
+            backend="transformers",
+            device=sources.device,
+            model=source.name if source.revision else "local-checkpoint",
+            model_revision=source.fingerprint,
+            compute_type="float16-autocast"
+            if sources.device == "cuda"
+            and os.getenv("SLOWER_WHISPER_EMOTION_AUTOMIXED", "1") == "1"
+            else "float32",
+        )
+        self.options["sample_rate"] = 16000
         predicted_raw = result["categorical"]["primary"]
 
         # Reference is a list of strings (IEMOCAP may have multiple annotators)
@@ -1707,9 +1304,21 @@ class EmotionBenchmarkRunner(BenchmarkRunner):
         if not sample_results:
             return []
 
-        correct = sum(1 for r in sample_results if r["correct"])
         total = len(sample_results)
-        accuracy = correct / total if total > 0 else 0.0
+        measured = [r for r in sample_results if r.get("reference") and r.get("predicted")]
+        if not measured:
+            return [
+                BenchmarkMetric(
+                    name,
+                    None,
+                    "%",
+                    measured_count=0,
+                    total_count=total,
+                    reason=sample_results[0].get("reason", "missing_prediction"),
+                )
+                for name in ("accuracy", "f1_weighted")
+            ]
+        accuracy = sum(1 for r in measured if r["correct"]) / len(measured)
 
         metrics = [
             BenchmarkMetric(
@@ -1717,6 +1326,8 @@ class EmotionBenchmarkRunner(BenchmarkRunner):
                 value=accuracy * 100,
                 unit="%",
                 description="Classification accuracy",
+                measured_count=len(measured),
+                total_count=total,
             ),
         ]
 
@@ -1725,8 +1336,8 @@ class EmotionBenchmarkRunner(BenchmarkRunner):
             from sklearn.metrics import f1_score
 
             # Extract predictions and references (skip samples with missing reference)
-            y_true = [r["reference"] for r in sample_results if r["reference"]]
-            y_pred = [r["predicted"] for r in sample_results if r["reference"]]
+            y_true = [r["reference"].lower() for r in measured]
+            y_pred = [r["predicted"] for r in measured]
 
             if y_true and y_pred:
                 # Use weighted average to account for class imbalance
@@ -1737,10 +1348,21 @@ class EmotionBenchmarkRunner(BenchmarkRunner):
                         value=f1_weighted * 100,
                         unit="%",
                         description="Weighted F1 score (accounts for class imbalance)",
+                        measured_count=len(measured),
+                        total_count=total,
                     )
                 )
         except ImportError:
-            logger.debug("sklearn not available; skipping F1 computation")
+            metrics.append(
+                BenchmarkMetric(
+                    "f1_weighted",
+                    None,
+                    "%",
+                    measured_count=0,
+                    total_count=total,
+                    reason="missing_sklearn",
+                )
+            )
 
         return metrics
 
@@ -1855,19 +1477,19 @@ def _perform_dry_run_validation(track: str, dataset: str) -> int:
     CHECK = "\u2713"  # checkmark
     WARN = "\u26a0"  # warning sign
 
-    project_root = Path(__file__).parent.parent
+    fixtures = benchmark_fixtures()
 
     print(f"Dry-run validation for {track}/{dataset}:")
 
     # Find manifest path based on track/dataset
     if dataset == "commonvoice_en_smoke":
-        manifest_dir = project_root / "benchmarks" / "datasets" / "asr" / "commonvoice_en_smoke"
+        manifest_dir = fixtures / "datasets" / "asr" / "commonvoice_en_smoke"
         manifest_path = manifest_dir / "manifest.json"
     elif dataset == "smoke":
         if track == "asr":
-            manifest_dir = project_root / "benchmarks" / "datasets" / "asr" / "smoke"
+            manifest_dir = fixtures / "datasets" / "asr" / "smoke"
         elif track == "diarization":
-            manifest_dir = project_root / "benchmarks" / "datasets" / "diarization" / "smoke"
+            manifest_dir = fixtures / "datasets" / "diarization" / "smoke"
         else:
             print(f"{WARN} Manifest found: No (unsupported track '{track}' for smoke dataset)")
             return 1
@@ -1876,7 +1498,7 @@ def _perform_dry_run_validation(track: str, dataset: str) -> int:
         if track != "diarization":
             print(f"{WARN} Manifest found: No (dataset '{dataset}' only valid for diarization)")
             return 1
-        manifest_dir = project_root / "benchmarks" / "datasets" / "diarization" / "smoke_tones"
+        manifest_dir = fixtures / "datasets" / "diarization" / "smoke_tones"
         manifest_path = manifest_dir / "manifest.json"
     elif dataset == "librispeech":
         # LibriSpeech doesn't use a manifest file in the same way
@@ -2024,7 +1646,7 @@ def _perform_dry_run_validation(track: str, dataset: str) -> int:
 
     # Provide staging command
     if dataset == "commonvoice_en_smoke":
-        staging_script = project_root / "benchmarks" / "scripts" / "stage_commonvoice.py"
+        staging_script = fixtures / "scripts" / "stage_commonvoice.py"
         print(f"To stage audio: python {staging_script}")
     else:
         print(f"To stage audio: See documentation for {dataset}")
@@ -2049,6 +1671,9 @@ def _print_gate_report(comparison: BaselineComparison) -> None:
     print(f"\nTrack: {comparison.track}")
     print(f"Dataset: {comparison.dataset}")
     print(f"Baseline: {comparison.baseline_created_at}")
+
+    for reason in comparison.reasons:
+        print(f"Cannot establish a pass ({reason})")
 
     # Separate failed metrics for summary reporting
     failed_metrics = [r for r in comparison.results if not r.passed]
@@ -2223,6 +1848,11 @@ def handle_benchmark_run(
             print("\nReceipt:")
             print(f"  tool_version: {result.receipt.tool_version}")
             print(f"  config_hash: {result.receipt.config_hash}")
+            print(f"  run_id: {result.receipt.run_id}")
+            print(f"  evidence: {result.receipt.evidence}")
+            print(f"  measurement: {result.receipt.measurement}")
+            if result.receipt.backend:
+                print(f"  backend: {result.receipt.backend}")
             if result.receipt.git_commit:
                 print(f"  git_commit: {result.receipt.git_commit}")
             if result.receipt.mode:
@@ -2230,9 +1860,7 @@ def handle_benchmark_run(
 
         # Save results if output specified
         if output:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            with open(output, "w") as f:
-                json.dump(result.to_dict(), f, indent=2)
+            result.write(output)
             print(f"\nResults saved to: {output}")
 
         # Gate mode: compare against baseline and fail on regression
@@ -2242,8 +1870,7 @@ def handle_benchmark_run(
                 baseline_path = get_baseline_path(track, dataset)
                 print(f"\nWarning: No baseline found at {baseline_path}", file=sys.stderr)
                 print("Gate mode requires a baseline. Run 'benchmark save-baseline' first.")
-                print("Continuing without gate check...")
-                return 0 if result.samples_failed == 0 else 1
+                return 1
 
             # Apply threshold overrides to baseline metrics
             if threshold_overrides:
@@ -2259,7 +1886,7 @@ def handle_benchmark_run(
             if not comparison.overall_passed:
                 return 1
 
-        return 0 if result.samples_failed == 0 else 1
+        return 0 if result.samples_evaluated and result.samples_failed == 0 else 1
 
     except FileNotFoundError as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -2407,9 +2034,7 @@ def handle_baseline_save(
 
         # Optionally save full results
         if output:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            with open(output, "w") as f:
-                json.dump(result.to_dict(), f, indent=2)
+            result.write(output)
             print(f"\nFull results saved to: {output}")
 
         return 0
@@ -2539,6 +2164,8 @@ def handle_baseline_compare(
 
         print("-" * 60)
 
+        for reason in comparison.reasons:
+            print(f"Cannot establish a pass ({reason})")
         overall_status = "PASSED" if comparison.overall_passed else "FAILED"
         print(f"\nOverall: {overall_status}")
 
@@ -2548,9 +2175,7 @@ def handle_baseline_compare(
 
         # Save comparison if output specified
         if output:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            with open(output, "w") as f:
-                json.dump(comparison.to_dict(), f, indent=2)
+            write_document(output, comparison.to_dict())
             print(f"\nComparison saved to: {output}")
 
         # Return appropriate exit code
