@@ -46,6 +46,23 @@ This guide covers how to configure slower-whisper for transcription (Stage 1) an
 | `dimensional_model_name` | string | `null` | N/A | `SLOWER_WHISPER_ENRICH_DIMENSIONAL_MODEL_NAME` | Override emotion model |
 | `categorical_model_name` | string | `null` | N/A | `SLOWER_WHISPER_ENRICH_CATEGORICAL_MODEL_NAME` | Override categorical model |
 
+### Emotion checkpoints
+
+Both model options accept a Hugging Face model ID or a local checkpoint
+directory with its feature extractor, configuration and safetensors weights.
+The CPU or CUDA selection applies to the full enrichment operation. Changing
+the device or either model selects a new recognizer for subsequent operations.
+
+The default [dimensional model](https://huggingface.co/audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim)
+uses arousal, dominance and valence in that order. Its model card specifies
+research use and a CC BY-NC-SA 4.0 license. The default
+[categorical model](https://huggingface.co/ehcalabres/wav2vec2-lg-xlsr-en-speech-emotion-recognition)
+maps its scores through the checkpoint's label table. Both require a
+Wav2Vec2 encoder, mean pooling, a hidden-size dense layer and tanh before
+the trained output projection. A missing classifier or incompatible labels
+produce a failed extraction status. Without the emotion extra, the audio
+pipeline marks the feature as skipped and leaves its scores absent.
+
 ---
 
 ## Table of Contents

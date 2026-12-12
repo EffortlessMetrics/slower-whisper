@@ -294,6 +294,9 @@ def _enrich_directory_impl(
                 enable_emotion=config.enable_emotion,
                 enable_categorical_emotion=config.enable_categorical_emotion,
                 compute_baseline=True,
+                device=config.device,
+                dimensional_model_name=config.dimensional_model_name,
+                categorical_model_name=config.categorical_model_name,
             )
             enriched = run_speaker_analytics(enriched, config)
             enriched = run_semantic_annotator(enriched, config)
@@ -374,6 +377,9 @@ def _enrich_transcript_impl(
             enable_emotion=config.enable_emotion,
             enable_categorical_emotion=config.enable_categorical_emotion,
             compute_baseline=True,
+            device=config.device,
+            dimensional_model_name=config.dimensional_model_name,
+            categorical_model_name=config.categorical_model_name,
         )
         enriched = run_speaker_analytics(enriched, config)
         enriched = run_semantic_annotator(enriched, config)
