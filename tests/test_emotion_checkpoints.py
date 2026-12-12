@@ -72,14 +72,17 @@ def test_enrichment_uses_both_configured_trained_heads(tmp_path, monkeypatch):
         audio.setnchannels(1)
         audio.setsampwidth(2)
         audio.setframerate(16_000)
-        audio.writeframes((1000 * np.sin(np.arange(16000) * 0.02)).astype("<i2").tobytes())
+        audio.writeframes((1000 * np.sin(np.arange(16000) * 0.02)).astype("<i2").tobytes() * 2)
 
     transcript = Transcript(
-        file_name=path.name, language="en", segments=[Segment(id=0, start=0, end=1, text="tone")]
+        file_name=path.name,
+        language="en",
+        segments=[Segment(id=i, start=i, end=i + 1, text="tone") for i in range(2)],
     )
     config = EnrichmentConfig(
         device="cpu",
         enable_prosody=False,
+        max_workers=2,
         enable_emotion=True,
         enable_categorical_emotion=True,
         dimensional_model_name=str(dim),
@@ -87,6 +90,8 @@ def test_enrichment_uses_both_configured_trained_heads(tmp_path, monkeypatch):
     )
     enriched = enrich_transcript(transcript, path, config)
     state = enriched.segments[0].audio_state
+    assert enriched.meta["audio_enrichment"]["effective_workers"] == 2
+    assert state == enriched.segments[1].audio_state
     assert state["extraction_status"]["errors"] == []
     values = state["emotion"]
     logits = np.tanh(1.0) * np.array([1.0, 0.5, 0.25]) + [0, 0.1, 0.2]

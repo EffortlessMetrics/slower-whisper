@@ -11,6 +11,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Added
 
+- Enrichment reuses prosody measurements for the baseline and supports [bounded segment concurrency](docs/PERFORMANCE.md#segment-enrichment) with `--max-workers`. The default is one worker.
 - `slower-whisper transcribe --dry-run` and `slower-whisper enrich --dry-run` preview per-file work and total audio duration without writing project files.
 
 ### Changed
@@ -26,6 +27,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Fixed
 
+- Empty configuration files preserve environment settings for transcription and enrichment.
 - Preserve unreadable batch outputs on resume. Preserve subtitle timing, text and cue boundaries on export.
 - Use trained emotion classifiers and report incompatible checkpoints. Test the advertised optional profiles from both distributions.
 

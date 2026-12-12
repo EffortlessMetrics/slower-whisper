@@ -13,37 +13,34 @@ returns partial results when some features cannot be extracted.
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from ._concurrency import ordered_results
 from .audio_rendering import render_audio_state
 from .audio_utils import AudioSegmentExtractor
 from .emotion import DummyEmotionRecognizer, EmotionRecognizerLike, get_emotion_recognizer
+from .enrichment_config import validate_workers
 from .models import AUDIO_STATE_VERSION, Segment, Transcript
-from .prosody import compute_speaker_baseline, extract_prosody
+from .prosody import apply_prosody_levels, baseline_from_prosody, extract_prosody
 
 logger = logging.getLogger(__name__)
 
 
-def _enrich_segment_with_extractor(
-    extractor: AudioSegmentExtractor | None,
-    wav_path: Path,
-    segment: Segment,
-    enable_prosody: bool = True,
-    enable_emotion: bool = True,
-    enable_categorical_emotion: bool = False,
-    speaker_baseline: dict[str, Any] | None = None,
-    recognizer: EmotionRecognizerLike | None = None,
-) -> dict[str, Any]:
-    """
-    Internal helper that reuses an existing AudioSegmentExtractor.
+@dataclass(slots=True)
+class _Measurement:
+    state: dict[str, Any]
+    audio: np.ndarray | None = None
+    rate: int = 0
 
-    If extractor is None, creates a new one (fallback for robustness).
-    This avoids repeated file opens when processing multiple segments.
-    """
-    # Initialize result structure with schema version for downstream consumers
-    audio_state: dict[str, Any] = {
+
+def _empty_state() -> dict[str, Any]:
+    """Each segment has independent status and error containers."""
+    return {
         "_schema_version": AUDIO_STATE_VERSION,
         "prosody": None,
         "emotion": None,
@@ -56,6 +53,16 @@ def _enrich_segment_with_extractor(
         },
     }
 
+
+def _measure(
+    extractor: AudioSegmentExtractor | None,
+    wav_path: Path,
+    segment: Segment,
+    enable_prosody: bool,
+    speaker_baseline: dict[str, Any] | None = None,
+) -> _Measurement:
+    """Read one segment and measure prosody. Workers never own models or mutate the transcript."""
+    audio_state = _empty_state()
     try:
         # Use provided extractor or create new one as fallback
         if extractor is None:
@@ -80,7 +87,7 @@ def _enrich_segment_with_extractor(
         error_msg = f"Failed to extract audio segment: {e}"
         logger.error(error_msg, exc_info=True)
         audio_state["extraction_status"]["errors"].append(error_msg)
-        return audio_state
+        return _Measurement(audio_state)
 
     # Extract prosodic features
     if enable_prosody:
@@ -103,6 +110,21 @@ def _enrich_segment_with_extractor(
             audio_state["extraction_status"]["prosody"] = "failed"
             audio_state["extraction_status"]["errors"].append(error_msg)
 
+    return _Measurement(audio_state, audio_data, sample_rate)
+
+
+def _add_emotion(
+    measurement: _Measurement,
+    segment: Segment,
+    enable_emotion: bool,
+    enable_categorical_emotion: bool,
+    recognizer: EmotionRecognizerLike | None,
+) -> None:
+    """Keep model calls on the owning thread in transcript order, including for CUDA."""
+    if measurement.audio is None:
+        return
+    audio_data, sample_rate = measurement.audio, measurement.rate
+    audio_state = measurement.state
     # Extract emotional features
     emotion_data = {}
     if enable_emotion or enable_categorical_emotion:
@@ -144,6 +166,8 @@ def _enrich_segment_with_extractor(
     if emotion_data:
         audio_state["emotion"] = emotion_data
 
+
+def _render(audio_state: dict[str, Any]) -> None:
     # Render audio state as text annotation
     try:
         render_input = _build_render_input(audio_state)
@@ -155,7 +179,28 @@ def _enrich_segment_with_extractor(
         audio_state["extraction_status"]["errors"].append(error_msg)
         audio_state["rendering"] = "[audio: neutral]"
 
-    return audio_state
+
+def _enrich_segment_with_extractor(
+    extractor: AudioSegmentExtractor | None,
+    wav_path: Path,
+    segment: Segment,
+    enable_prosody: bool = True,
+    enable_emotion: bool = True,
+    enable_categorical_emotion: bool = False,
+    speaker_baseline: dict[str, Any] | None = None,
+    recognizer: EmotionRecognizerLike | None = None,
+) -> dict[str, Any]:
+    """
+    Internal helper that reuses an existing AudioSegmentExtractor.
+
+    If extractor is None, creates a new one (fallback for robustness).
+    This avoids repeated file opens when processing multiple segments.
+    """
+    measurement = _measure(extractor, wav_path, segment, enable_prosody, speaker_baseline)
+    if measurement.audio is not None:
+        _add_emotion(measurement, segment, enable_emotion, enable_categorical_emotion, recognizer)
+        _render(measurement.state)
+    return measurement.state
 
 
 def enrich_segment_audio(
@@ -234,6 +279,7 @@ def enrich_transcript_audio(
     enable_categorical_emotion: bool = False,
     compute_baseline: bool = True,
     *,
+    max_workers: int = 1,
     device: str | None = None,
     dimensional_model_name: str | None = None,
     categorical_model_name: str | None = None,
@@ -251,8 +297,9 @@ def enrich_transcript_audio(
         enable_prosody: If True, extract prosodic features.
         enable_emotion: If True, extract dimensional emotion features.
         enable_categorical_emotion: If True, also extract categorical emotions.
-        compute_baseline: If True, compute speaker baseline from all segments
-                         for relative normalization.
+        compute_baseline: Use the existing sample of segments for relative levels.
+        max_workers: Limit concurrent audio reads and prosody measurements. Model
+                     calls remain on the calling thread. One runs serially.
         device: Emotion device. When omitted, select CUDA if available.
         dimensional_model_name: Compatible dimensional checkpoint ID or directory.
         categorical_model_name: Compatible categorical checkpoint ID or directory.
@@ -283,6 +330,7 @@ def enrich_transcript_audio(
         >>> print(enriched.segments[0].audio_state["rendering"])
         [audio: neutral]
     """
+    validate_workers(max_workers)
     if not transcript.segments:
         logger.warning("Transcript has no segments to enrich")
         return transcript
@@ -295,113 +343,81 @@ def enrich_transcript_audio(
         enable_categorical_emotion,
     )
 
-    recognizer = None
-    if enable_emotion or enable_categorical_emotion:
-        recognizer = get_emotion_recognizer(
-            device=device,
-            dimensional_model_name=dimensional_model_name,
-            categorical_model_name=categorical_model_name,
-        )
+    # The extractor shares file metadata only. Each read opens its own soundfile handle.
+    try:
+        shared_extractor = AudioSegmentExtractor(wav_path)
+    except Exception as exc:
+        logger.error("Failed to create audio extractor for %s: %s", wav_path, exc)
+        # A file-level failure affects all segments. Report it once per segment
+        # without opening the same missing file repeatedly or initializing models.
+        workers = 0
+        for segment in transcript.segments:
+            segment.audio_state = _empty_state()
+            segment.audio_state["extraction_status"]["errors"].append(
+                f"Failed to extract audio segment: {exc}"
+            )
+    else:
 
-    # Compute speaker baseline if requested
+        def measure(segment: Segment) -> _Measurement:
+            return _measure(shared_extractor, wav_path, segment, enable_prosody)
+
+        recognizer = None
+        workers = min(max_workers, len(transcript.segments))
+        measurements = ordered_results(measure, transcript.segments, workers=workers)
+        for segment, measured in zip(transcript.segments, measurements, strict=True):
+            if measured.audio is not None and (enable_emotion or enable_categorical_emotion):
+                if recognizer is None:
+                    recognizer = get_emotion_recognizer(
+                        device=device,
+                        dimensional_model_name=dimensional_model_name,
+                        categorical_model_name=categorical_model_name,
+                    )
+                _add_emotion(
+                    measured, segment, enable_emotion, enable_categorical_emotion, recognizer
+                )
+            segment.audio_state = measured.state
+            # Only compact feature dictionaries survive until the baseline pass.
+            del measured
+
     speaker_baseline: dict[str, Any] | None = None
     baseline_error: str | None = None
     if compute_baseline and enable_prosody:
-        try:
-            logger.info("Computing speaker baseline statistics...")
-            extractor = AudioSegmentExtractor(wav_path)
+        # Preserve the original sampling stride and the exact numeric inputs, but
+        # reuse the measurements instead of decoding and analyzing these slices twice.
+        stride = max(1, len(transcript.segments) // 20)
+        samples = [
+            p
+            for seg in transcript.segments[::stride]
+            if (p := (seg.audio_state or {}).get("prosody")) is not None
+        ]
+        if samples:
+            try:
+                speaker_baseline = baseline_from_prosody(samples)
+            except Exception as exc:
+                baseline_error = f"Failed to compute speaker baseline: {exc}"
+                logger.exception(baseline_error)
+        else:
+            baseline_error = "Could not compute speaker baseline (no valid segments extracted)"
+            logger.warning(baseline_error)
 
-            # Sample up to 20 segments for baseline (or all if fewer)
-            sample_size = min(20, len(transcript.segments))
-            sample_indices = range(
-                0, len(transcript.segments), max(1, len(transcript.segments) // sample_size)
-            )
-
-            segments_data = []
-            for idx in sample_indices:
-                seg = transcript.segments[idx]
-                try:
-                    audio, sr = extractor.extract_segment(seg.start, seg.end, clamp=True)
-                    segments_data.append({"audio": audio, "sr": sr, "text": seg.text})
-                except Exception as e:
-                    logger.warning(
-                        "Failed to extract segment %d for baseline computation: %s",
-                        idx,
-                        e,
-                        exc_info=True,
-                    )
-                    continue
-
-            if segments_data:
-                speaker_baseline = compute_speaker_baseline(segments_data)
-                logger.info("Speaker baseline computed from %d segments", len(segments_data))
-                logger.debug("Baseline stats: %s", speaker_baseline)
-            else:
-                baseline_error = "Could not compute speaker baseline (no valid segments extracted)"
-                logger.warning(baseline_error)
-
-        except Exception as e:
-            baseline_error = f"Failed to compute speaker baseline: {e}"
-            logger.error(baseline_error, exc_info=True)
-
-    # Enrich each segment - reuse a single AudioSegmentExtractor for efficiency
-    success_count = 0
-    partial_count = 0
-    failed_count = 0
-
-    # Create a single extractor to reuse across all segments (avoids repeated file opens)
-    try:
-        shared_extractor = AudioSegmentExtractor(wav_path)
-    except Exception as e:
-        logger.error("Failed to create audio extractor for %s: %s", wav_path, e, exc_info=True)
-        shared_extractor = None
-
-    for idx, segment in enumerate(transcript.segments):
-        logger.debug("Enriching segment %d/%d: %s", idx + 1, len(transcript.segments), segment.id)
-
-        try:
-            audio_state = _enrich_segment_with_extractor(
-                shared_extractor,
-                wav_path,
-                segment,
-                enable_prosody=enable_prosody,
-                enable_emotion=enable_emotion,
-                enable_categorical_emotion=enable_categorical_emotion,
-                speaker_baseline=speaker_baseline,
-                recognizer=recognizer,
-            )
-
-            # Attach audio_state to segment
-            segment.audio_state = audio_state
-
-            # Count success/partial/failure
-            status = audio_state.get("extraction_status", {})
-            errors = status.get("errors", [])
-
-            if not errors:
-                success_count += 1
-            elif any(
-                status.get(k) == "success"
-                for k in ("prosody", "emotion_dimensional", "emotion_categorical")
-            ):
-                partial_count += 1
-            else:
-                failed_count += 1
-
-        except Exception as e:
-            logger.error("Failed to enrich segment %s: %s", segment.id, e, exc_info=True)
-            segment.audio_state = {
-                "_schema_version": AUDIO_STATE_VERSION,
-                "prosody": None,
-                "emotion": None,
-                "rendering": "[audio: neutral]",
-                "extraction_status": {
-                    "prosody": "failed",
-                    "emotion_dimensional": "failed",
-                    "emotion_categorical": "failed",
-                    "errors": [str(e)],
-                },
-            }
+    success_count = partial_count = failed_count = 0
+    for segment in transcript.segments:
+        state = segment.audio_state
+        assert state is not None
+        if speaker_baseline is not None and state["prosody"] is not None:
+            apply_prosody_levels(state["prosody"], speaker_baseline)
+        status = state["extraction_status"]
+        successful = any(
+            status[key] == "success"
+            for key in ("prosody", "emotion_dimensional", "emotion_categorical")
+        )
+        if successful or not status["errors"]:
+            _render(state)
+        if not status["errors"]:
+            success_count += 1
+        elif successful:
+            partial_count += 1
+        else:
             failed_count += 1
 
     # Update transcript metadata
@@ -411,6 +427,8 @@ def enrich_transcript_audio(
     enrichment_meta: dict[str, Any] = {
         "enriched_at": datetime.now(UTC).isoformat(),
         "total_segments": len(transcript.segments),
+        "max_workers": max_workers,
+        "effective_workers": workers,
         "success_count": success_count,
         "partial_count": partial_count,
         "failed_count": failed_count,

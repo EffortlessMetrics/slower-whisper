@@ -100,6 +100,8 @@ print(meeting.full_text)
 
 ## Enrichment
 
+Set `EnrichmentConfig(max_workers=2)` to overlap audio reads and prosody work within each recording. The default is 1 and the maximum is 32. Model inference remains ordered on the calling thread. See [segment measurements](PERFORMANCE.md#segment-enrichment).
+
 ### Enrich Directory (Batch)
 
 ```python

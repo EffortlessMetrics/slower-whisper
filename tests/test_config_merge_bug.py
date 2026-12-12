@@ -453,3 +453,14 @@ class TestConfigMergeBugFix:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize("contents", ["{}", '{"unrecognized": true}'])
+def test_files_without_options_do_not_reset_environment(tmp_path, monkeypatch, contents):
+    """An empty options layer must have no effect on either command."""
+    options = tmp_path / "options.json"
+    options.write_text(contents)
+    monkeypatch.setenv("SLOWER_WHISPER_ENRICH_MAX_WORKERS", "6")
+    monkeypatch.setenv("SLOWER_WHISPER_MODEL", "tiny")
+    assert EnrichmentConfig.from_sources(config_file=options).max_workers == 6
+    assert TranscriptionConfig.from_sources(config_file=options).model == "tiny"

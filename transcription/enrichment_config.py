@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +24,12 @@ from .exceptions import ConfigurationError
 
 if TYPE_CHECKING:
     from .post_process import PostProcessConfig
+
+
+def validate_workers(workers: int) -> None:
+    """Limit how many independent audio buffers and tasks can be in flight."""
+    if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= 32:
+        raise ConfigurationError("max_workers must be an integer between 1 and 32")
 
 
 @dataclass(slots=True)
@@ -63,11 +69,14 @@ class EnrichmentConfig:
     # Turn building configuration
     pause_threshold: float | None = None  # Minimum pause (seconds) to split turns
 
+    max_workers: int = 1
+
     # Internal field to track which config values were explicitly set
     _source_fields: set[str] = field(default_factory=set, init=False, repr=False)
 
     def __post_init__(self):
         """Validate configuration values."""
+        validate_workers(self.max_workers)
         if self.pause_threshold is not None and self.pause_threshold < 0.0:
             raise ConfigurationError(f"pause_threshold must be >= 0.0, got {self.pause_threshold}")
         if self.turn_taking_policy not in ("aggressive", "balanced", "conservative"):
@@ -169,25 +178,7 @@ class EnrichmentConfig:
                 )
 
         # Filter out unknown fields
-        valid_fields = {
-            "skip_existing",
-            "enable_prosody",
-            "enable_emotion",
-            "enable_categorical_emotion",
-            "enable_turn_metadata",
-            "enable_speaker_stats",
-            "enable_semantic_annotator",
-            "enable_safety_layer",
-            "enable_role_inference",
-            "enable_topic_segmentation",
-            "enable_prosody_v2",
-            "enable_environment_classifier",
-            "turn_taking_policy",
-            "device",
-            "dimensional_model_name",
-            "categorical_model_name",
-            "pause_threshold",
-        }
+        valid_fields = {f.name for f in fields(cls) if f.init and f.name != "semantic_annotator"}
         filtered_data = {k: v for k, v in data.items() if k in valid_fields}
 
         try:
@@ -211,6 +202,7 @@ class EnrichmentConfig:
         - {prefix}ENABLE_TURN_METADATA -> enable_turn_metadata
         - {prefix}ENABLE_SPEAKER_STATS -> enable_speaker_stats
         - {prefix}DEVICE -> device
+        - {prefix}MAX_WORKERS -> max_workers
         - {prefix}DIMENSIONAL_MODEL_NAME -> dimensional_model_name
         - {prefix}CATEGORICAL_MODEL_NAME -> categorical_model_name
 
@@ -259,6 +251,12 @@ class EnrichmentConfig:
                         f"Invalid {prefix}{env_suffix}: {value}. "
                         "Must be true/false, 1/0, yes/no, or on/off"
                     )
+
+        if (workers := os.getenv(f"{prefix}MAX_WORKERS")) is not None:
+            try:
+                config_dict["max_workers"] = int(workers)
+            except ValueError as exc:
+                raise ValueError(f"Invalid {prefix}MAX_WORKERS. Expected an integer.") from exc
 
         # Device field
         if device := os.getenv(f"{prefix}DEVICE"):
@@ -379,7 +377,7 @@ class EnrichmentConfig:
             )
         """
         # Step 1: Start with defaults
-        config = cls()
+        config: EnrichmentConfig = cls()
 
         # Step 2: Override with environment variables
         env_config = cls.from_env(prefix=env_prefix)
@@ -388,62 +386,14 @@ class EnrichmentConfig:
         # Step 3: Override with config file if provided
         if config_file is not None:
             file_config = cls.from_file(config_file)
-            config = _merge_enrich_configs(config, file_config)
+            if file_config._source_fields:
+                config = _merge_enrich_configs(config, file_config)
 
-        # Step 4: Override with explicit keyword arguments (only if not None)
-        # Filter out None values to distinguish between "not set" and "set to None"
-        filtered_overrides = {k: v for k, v in overrides.items() if v is not None}
-
-        if filtered_overrides:
-            # Create a new config with overrides applied
-            override_config = cls(
-                skip_existing=filtered_overrides.get("skip_existing", config.skip_existing),
-                enable_prosody=filtered_overrides.get("enable_prosody", config.enable_prosody),
-                enable_emotion=filtered_overrides.get("enable_emotion", config.enable_emotion),
-                enable_categorical_emotion=filtered_overrides.get(
-                    "enable_categorical_emotion", config.enable_categorical_emotion
-                ),
-                enable_turn_metadata=filtered_overrides.get(
-                    "enable_turn_metadata", config.enable_turn_metadata
-                ),
-                enable_speaker_stats=filtered_overrides.get(
-                    "enable_speaker_stats", config.enable_speaker_stats
-                ),
-                enable_semantic_annotator=filtered_overrides.get(
-                    "enable_semantic_annotator", config.enable_semantic_annotator
-                ),
-                enable_safety_layer=filtered_overrides.get(
-                    "enable_safety_layer", config.enable_safety_layer
-                ),
-                enable_role_inference=filtered_overrides.get(
-                    "enable_role_inference", config.enable_role_inference
-                ),
-                enable_topic_segmentation=filtered_overrides.get(
-                    "enable_topic_segmentation", config.enable_topic_segmentation
-                ),
-                enable_prosody_v2=filtered_overrides.get(
-                    "enable_prosody_v2", config.enable_prosody_v2
-                ),
-                enable_environment_classifier=filtered_overrides.get(
-                    "enable_environment_classifier", config.enable_environment_classifier
-                ),
-                turn_taking_policy=filtered_overrides.get(
-                    "turn_taking_policy", config.turn_taking_policy
-                ),
-                device=filtered_overrides.get("device", config.device),
-                dimensional_model_name=filtered_overrides.get(
-                    "dimensional_model_name", config.dimensional_model_name
-                ),
-                categorical_model_name=filtered_overrides.get(
-                    "categorical_model_name", config.categorical_model_name
-                ),
-                pause_threshold=filtered_overrides.get("pause_threshold", config.pause_threshold),
-                semantic_annotator=filtered_overrides.get(
-                    "semantic_annotator", config.semantic_annotator
-                ),
-            )
-            config = override_config
-
+        # Preserve the existing convention that None denotes an absent CLI override.
+        options = {f.name for f in fields(cls) if f.init}
+        selected = {k: v for k, v in overrides.items() if k in options and v is not None}
+        if selected:
+            config = replace(config, **selected)
         return config
 
     @property

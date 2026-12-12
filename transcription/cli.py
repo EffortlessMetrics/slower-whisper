@@ -277,6 +277,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to EnrichmentConfig JSON file. Precedence: CLI flags > config file > env vars > defaults.",
     )
     p_enrich.add_argument(
+        "--max-workers",
+        type=int,
+        default=None,
+        help="Concurrent audio reads and prosody calculations (1 to 32, default 1). Emotion inference stays serial.",
+    )
+    p_enrich.add_argument(
         "--skip-existing",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -688,6 +694,8 @@ def _config_from_enrich_args(args: argparse.Namespace) -> EnrichmentConfig:
     # Extract CLI overrides into a dict (only non-None values)
     cli_overrides = {}
 
+    if args.max_workers is not None:
+        cli_overrides["max_workers"] = args.max_workers
     if args.skip_existing is not None:
         cli_overrides["skip_existing"] = args.skip_existing
     if args.enable_prosody is not None:

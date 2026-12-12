@@ -13,6 +13,7 @@ categorical levels for easier interpretation.
 
 import logging
 import re
+from collections.abc import Iterable
 from typing import Any
 
 import numpy as np
@@ -22,7 +23,6 @@ logger = logging.getLogger(__name__)
 # Optional imports with graceful fallback
 try:
     import parselmouth
-    from parselmouth.praat import call
 
     PARSELMOUTH_AVAILABLE = True
 except ImportError:
@@ -154,12 +154,14 @@ def extract_pitch_features(audio: np.ndarray, sr: int) -> dict[str, Any]:
         sound = parselmouth.Sound(audio, sampling_frequency=sr)
 
         # Extract pitch using autocorrelation (standard Praat method)
-        pitch = call(sound, "To Pitch", 0.0, 75, 600)  # 75-600 Hz range
+        # Native methods avoid dispatching a Praat command at every 10 ms step.
+        # Keep the same sampling instants and linear interpolation in hertz.
+        pitch = sound.to_pitch(pitch_floor=75, pitch_ceiling=600)
 
         # Get pitch values at regular intervals
         pitch_values = []
         for t in np.arange(sound.xmin, sound.xmax, 0.01):  # 10ms steps
-            f0 = call(pitch, "Get value at time", t, "Hertz", "Linear")
+            f0 = pitch.get_value_at_time(t)
             if f0 and not np.isnan(f0) and f0 > 0:
                 pitch_values.append(f0)
 
@@ -517,19 +519,6 @@ def extract_prosody(
         result["pitch"]["std_hz"] = pitch_features["std_hz"]
         result["pitch"]["contour"] = pitch_features["contour"]
 
-        # Categorize pitch level
-        if pitch_features["mean_hz"] is not None:
-            if speaker_baseline and "pitch_median" in speaker_baseline:
-                result["pitch"]["level"] = normalize_to_baseline(
-                    pitch_features["mean_hz"],
-                    speaker_baseline["pitch_median"],
-                    speaker_baseline.get("pitch_std"),
-                )
-            else:
-                result["pitch"]["level"] = categorize_value(
-                    pitch_features["mean_hz"], PITCH_THRESHOLDS
-                )
-
         # Categorize pitch variation
         if pitch_features["std_hz"] is not None:
             if pitch_features["std_hz"] < 15:
@@ -542,19 +531,6 @@ def extract_prosody(
         # Extract energy features
         energy_features = extract_energy_features(audio, sr)
         result["energy"]["db_rms"] = energy_features["db_rms"]
-
-        # Categorize energy level
-        if energy_features["db_rms"] is not None:
-            if speaker_baseline and "energy_median" in speaker_baseline:
-                result["energy"]["level"] = normalize_to_baseline(
-                    energy_features["db_rms"],
-                    speaker_baseline["energy_median"],
-                    speaker_baseline.get("energy_std"),
-                )
-            else:
-                result["energy"]["level"] = categorize_value(
-                    energy_features["db_rms"], ENERGY_THRESHOLDS
-                )
 
         # Categorize energy variation
         if energy_features["rms_std"] is not None and energy_features["rms_mean"] is not None:
@@ -576,19 +552,6 @@ def extract_prosody(
         result["rate"]["syllables_per_sec"] = rate_features["syllables_per_sec"]
         result["rate"]["words_per_sec"] = rate_features["words_per_sec"]
 
-        # Categorize speech rate
-        if rate_features["syllables_per_sec"] is not None:
-            if speaker_baseline and "rate_median" in speaker_baseline:
-                result["rate"]["level"] = normalize_to_baseline(
-                    rate_features["syllables_per_sec"],
-                    speaker_baseline["rate_median"],
-                    speaker_baseline.get("rate_std"),
-                )
-            else:
-                result["rate"]["level"] = categorize_value(
-                    rate_features["syllables_per_sec"], RATE_THRESHOLDS
-                )
-
         # Extract pause features
         pause_features = extract_pause_features(audio, sr, duration)
         result["pauses"]["count"] = pause_features["count"]
@@ -603,7 +566,58 @@ def extract_prosody(
     except Exception:
         logger.error("Error in prosody extraction", exc_info=True)
 
+    apply_prosody_levels(result, speaker_baseline)
     return result
+
+
+# Group, measured field and absolute thresholds for each level in the public schema.
+_LEVELS = (
+    ("pitch", "mean_hz", PITCH_THRESHOLDS),
+    ("energy", "db_rms", ENERGY_THRESHOLDS),
+    ("rate", "syllables_per_sec", RATE_THRESHOLDS),
+)
+
+
+def apply_prosody_levels(prosody: dict[str, Any], baseline: dict[str, Any] | None) -> None:
+    """Set categories from existing measurements, without re-reading the audio."""
+    for group, field, thresholds in _LEVELS:
+        value = prosody.get(group, {}).get(field)
+        if value is None:
+            continue
+        if baseline and f"{group}_median" in baseline:
+            level = normalize_to_baseline(
+                value, baseline[f"{group}_median"], baseline.get(f"{group}_std")
+            )
+        else:
+            level = categorize_value(value, thresholds)
+        prosody[group]["level"] = level
+
+
+def baseline_from_prosody(
+    measurements: Iterable[dict[str, Any]],
+    min_samples_for_good: int = 5,
+    min_samples_for_low: int = 2,
+) -> dict[str, Any]:
+    """Summarize each available measurement independently, in input order."""
+    values: dict[str, list[float]] = {group: [] for group, _, _ in _LEVELS}
+    for result in measurements:
+        for group, field, _ in _LEVELS:
+            value = result.get(group, {}).get(field)
+            if value is not None:
+                values[group].append(value)
+    sample_count = min((len(data) for data in values.values() if data), default=0)
+    if sample_count >= min_samples_for_good:
+        quality = "good"
+    elif sample_count >= min_samples_for_low:
+        quality = "low_samples"
+    else:
+        quality = "insufficient"
+    baseline: dict[str, Any] = {"sample_count": sample_count, "quality": quality}
+    for group, data in values.items():
+        if data:
+            baseline[f"{group}_median"] = float(np.median(data))
+            baseline[f"{group}_std"] = float(np.std(data))
+    return baseline
 
 
 def compute_speaker_baseline(
@@ -636,57 +650,14 @@ def compute_speaker_baseline(
             'quality': 'good' | 'low_samples' | 'insufficient'
         }
     """
-    pitch_values = []
-    energy_values = []
-    rate_values = []
 
-    for segment in segments_data:
-        audio = segment["audio"]
-        sr = segment["sr"]
-        text = segment.get("text", "")
-        duration = len(audio) / sr
+    def measurements() -> Iterable[dict[str, Any]]:
+        for segment in segments_data:
+            audio, sr = segment["audio"], segment["sr"]
+            yield {
+                "pitch": extract_pitch_features(audio, sr),
+                "energy": extract_energy_features(audio, sr),
+                "rate": extract_speech_rate(audio, sr, segment.get("text", ""), len(audio) / sr),
+            }
 
-        # Extract features
-        pitch_features = extract_pitch_features(audio, sr)
-        if pitch_features["mean_hz"] is not None:
-            pitch_values.append(pitch_features["mean_hz"])
-
-        energy_features = extract_energy_features(audio, sr)
-        if energy_features["db_rms"] is not None:
-            energy_values.append(energy_features["db_rms"])
-
-        rate_features = extract_speech_rate(audio, sr, text, duration)
-        if rate_features["syllables_per_sec"] is not None:
-            rate_values.append(rate_features["syllables_per_sec"])
-
-    # Determine sample count (use the minimum across all feature types)
-    sample_counts = [len(pitch_values), len(energy_values), len(rate_values)]
-    valid_counts = [c for c in sample_counts if c > 0]
-    sample_count = min(valid_counts) if valid_counts else 0
-
-    # Determine quality based on sample count
-    if sample_count >= min_samples_for_good:
-        quality = "good"
-    elif sample_count >= min_samples_for_low:
-        quality = "low_samples"
-    else:
-        quality = "insufficient"
-
-    baseline: dict[str, Any] = {
-        "sample_count": sample_count,
-        "quality": quality,
-    }
-
-    if pitch_values:
-        baseline["pitch_median"] = float(np.median(pitch_values))
-        baseline["pitch_std"] = float(np.std(pitch_values))
-
-    if energy_values:
-        baseline["energy_median"] = float(np.median(energy_values))
-        baseline["energy_std"] = float(np.std(energy_values))
-
-    if rate_values:
-        baseline["rate_median"] = float(np.median(rate_values))
-        baseline["rate_std"] = float(np.std(rate_values))
-
-    return baseline
+    return baseline_from_prosody(measurements(), min_samples_for_good, min_samples_for_low)

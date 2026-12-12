@@ -156,6 +156,8 @@
               "format": "date-time"
             },
             "total_segments": {"type": "integer"},
+            "max_workers": {"type": "integer", "minimum": 1, "maximum": 32},
+            "effective_workers": {"type": "integer", "minimum": 0, "maximum": 32},
             "success_count": {"type": "integer"},
             "partial_count": {"type": "integer"},
             "failed_count": {"type": "integer"},
