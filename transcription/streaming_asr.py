@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .streaming import StreamChunk
+from .streaming_pcm import pcm_s16le_to_float32
 
 if TYPE_CHECKING:
     from .asr_engine import WhisperModelProtocol
@@ -165,13 +166,7 @@ class StreamingASRAdapter:
         Returns:
             Numpy float32 array with values normalized to [-1.0, 1.0].
         """
-        # Convert bytes to int16 array
-        int16_array = np.frombuffer(pcm_bytes, dtype=np.int16)
-
-        # Normalize to float32 [-1.0, 1.0]
-        float32_array = int16_array.astype(np.float32) / 32768.0
-
-        return float32_array
+        return pcm_s16le_to_float32(pcm_bytes)
 
     def _calculate_energy(self, audio: np.ndarray) -> float:
         """Calculate RMS energy of audio segment.

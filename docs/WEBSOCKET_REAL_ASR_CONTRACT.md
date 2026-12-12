@@ -77,9 +77,17 @@ room for an error event.
 
 ## Runtime ownership
 
-Each hypothesis writes the exact active PCM prefix to a temporary mono 16 kHz
-WAV and enters `ASRRuntime.transcribe_file()`. The process runtime remains the
-authority for:
+Each hypothesis passes the exact active prefix to `ASRRuntime.run_inference()`.
+The inference worker converts the mono little-endian samples to float32 by
+dividing by 32,768. The built-in engine accepts that array directly. An injected
+engine offering only `transcribe_file` receives a private temporary WAV inside
+the same inference slot. Models injected into `TranscriptionEngine` through
+`backend_factory` also retain their path interface unless they explicitly set
+`supports_pcm = True` to receive a one-dimensional NumPy float32 array.
+An error from a PCM-capable engine propagates without a second attempt through
+the file interface.
+
+The process runtime owns these responsibilities.
 
 - the one selected engine instance;
 - device and compute selection;
@@ -88,7 +96,8 @@ authority for:
 - typed inference and output failure.
 
 The adapter validates that the public sample interval exactly matches the PCM
-payload before runtime work.
+payload before runtime work. Repeated cancellation cannot release a slot or
+allow shutdown to close the engine while its native worker is still running.
 
 ## Failure truth
 
@@ -122,7 +131,7 @@ Before promoting the public route, verification on Python 3.12 and 3.13 must cov
 - exact source formatting and typing;
 - one process engine reused by streaming hypotheses;
 - stable revision identity and envelope ordering;
-- real PCM-to-WAV shape;
+- exact PCM conversion, real WAV and PCM result parity, and compatibility with file-only engines;
 - bounded silence and exact sample-span validation;
 - unsupported negotiation distinguished from runtime readiness;
 - sanitized inference and unexpected failure;

@@ -129,3 +129,19 @@ def test_invalid_server_framing_configuration(field: str, value: object) -> None
 def test_frame_cannot_exceed_the_core_input_bound() -> None:
     with pytest.raises(ValueError, match="fit"):
         PCMFrameBuffer(frame_samples=320, max_chunk_bytes=638)
+
+
+def test_pcm_conversion_preserves_every_signed_little_endian_sample():
+    import numpy as np
+
+    from transcription.streaming_pcm import pcm_s16le_to_float32
+
+    values = np.arange(-32768, 32768, dtype=np.int32)
+    source = values.astype("<i2").tobytes()
+    samples = pcm_s16le_to_float32(source)
+    assert samples.dtype == np.float32
+    assert samples.flags.c_contiguous
+    np.testing.assert_array_equal(samples, values / 32768)
+    assert pcm_s16le_to_float32(b"").size == 0
+    with pytest.raises(ValueError, match="complete"):
+        pcm_s16le_to_float32(b"\x12")

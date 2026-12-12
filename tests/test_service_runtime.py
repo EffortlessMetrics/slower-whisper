@@ -352,7 +352,10 @@ async def test_close_waits_for_active_inference_and_rejects_new_work(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_cancelled_inference_remains_active_until_worker_finishes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cancellations", [1, 3])
+async def test_cancelled_inference_remains_active_until_worker_finishes(
+    tmp_path: Path, cancellations: int
+) -> None:
     created: list[FakeEngine] = []
 
     def factory(cfg: AsrConfig) -> FakeEngine:
@@ -385,9 +388,11 @@ async def test_cancelled_inference_remains_active_until_worker_finishes(tmp_path
         )
     )
     assert await asyncio.to_thread(started.wait, 1)
-    inference_task.cancel()
-    await asyncio.sleep(0)
-    assert runtime.status()["active_inferences"] == 1
+    for _ in range(cancellations):
+        inference_task.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert runtime.status()["active_inferences"] == 1
 
     close_task = asyncio.create_task(runtime.close())
     await asyncio.sleep(0)

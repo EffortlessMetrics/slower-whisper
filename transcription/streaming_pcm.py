@@ -7,9 +7,45 @@ unpadded; an incomplete final sample is a typed terminal input error.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .exceptions import RuntimeNotReadyError, StreamingNegotiationError
+
+if TYPE_CHECKING:
+    import numpy as np
+
+
+def pcm_s16le_to_float32(pcm: bytes) -> np.ndarray:
+    """Decode complete mono S16LE samples on the same scale as faster-whisper."""
+    import numpy as np
+
+    if len(pcm) % 2:
+        raise ValueError("PCM must contain complete 16-bit samples")
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    samples *= 1.0 / 32768.0
+    return samples
+
+
+@contextmanager
+def temporary_pcm_wav(pcm: bytes, sample_rate: int) -> Iterator[Path]:
+    """Keep a private WAV alive only while a file-only backend consumes it."""
+    import tempfile
+    import wave
+
+    if len(pcm) % 2:
+        raise ValueError("PCM must contain complete 16-bit samples")
+    with tempfile.TemporaryDirectory(prefix="slower-whisper-stream-") as directory:
+        path = Path(directory) / "active-prefix.wav"
+        with wave.open(str(path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(sample_rate)
+            wav.writeframes(pcm)
+        yield path
 
 
 @dataclass(frozen=True, slots=True)
