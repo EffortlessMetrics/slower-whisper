@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -227,24 +227,44 @@ def test_packaged_provider_uses_rendered_text_and_never_invents_roles(tmp_path, 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "mocked")
     monkeypatch.setattr(summary, "import_module", Mock(side_effect=ImportError()))
     assert summary.main([str(target)]) == 1
-    sdk = Mock()
+    sdk = MagicMock()
     monkeypatch.setattr(summary, "import_module", lambda name: sdk)
-    send = sdk.Anthropic.return_value.messages.create
+    session = sdk.Anthropic.return_value
+    send = session.__enter__.return_value.messages.create
+    send.return_value.stop_reason = "end_turn"
     send.return_value.content = [
         SimpleNamespace(type="text", text="First"),
         SimpleNamespace(type="other"),
         SimpleNamespace(type="text", text="Second"),
     ]
     assert summary.analyze_conversation(str(target)) == "First\nSecond"
+    session.__exit__.assert_called_once_with(None, None, None)
     content = send.call_args.kwargs["messages"][0]["content"]
     assert "Discuss the agenda" in content
     assert all(label not in content for label in ("private_filename", "Agent", "Customer"))
     assert summary.main(["--no-audio-cues", str(target)]) == 0
-    send.return_value.content = []
+    for reason in (None, "max_tokens", "refusal"):
+        send.return_value.stop_reason = reason
+        assert summary.main([str(target)]) == 1
+    send.return_value.stop_reason = "end_turn"
+    send.return_value.content = [SimpleNamespace(type="text")]
     assert summary.main([str(target)]) == 1
     send.side_effect = RuntimeError("unavailable")
     assert summary.main([str(target)]) == 1
+    assert session.__exit__.call_args.args[0] is RuntimeError
     write(target, segments=[])
     send.reset_mock()
     assert summary.main([str(target)]) == 1
     send.assert_not_called()
+
+
+def test_empty_rendering_stops_before_provider_setup(tmp_path, monkeypatch):
+    target = tmp_path / "local.json"
+    write(target)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "mocked")
+    monkeypatch.setattr(summary, "render_conversation_for_llm", lambda *args, **kwargs: " ")
+    provider = Mock()
+    monkeypatch.setattr(summary, "import_module", provider)
+    with pytest.raises(ValueError, match="did not render"):
+        summary.analyze_conversation(str(target))
+    provider.assert_not_called()
