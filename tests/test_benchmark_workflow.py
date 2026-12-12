@@ -143,3 +143,11 @@ def test_read_only_pull_requests_keep_results_without_attempting_comments(steps)
     assert steps["report"]["if"] == "always()"
     assert "GITHUB_STEP_SUMMARY" in steps["report"]["run"]
     assert not steps["verify"].get("continue-on-error")
+
+
+def test_upload_names_are_distinct_on_reruns(steps):
+    name = steps["upload"]["with"]["name"]
+    assert "benchmark-gate-results" in name and "benchmark-results" in name
+    assert "github.run_attempt != '1'" in name
+    assert "format('-attempt-{0}', github.run_attempt)" in name
+    assert not steps["upload"]["with"].get("overwrite")

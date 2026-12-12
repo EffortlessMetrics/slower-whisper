@@ -209,7 +209,7 @@ The script runs the locked development environment. First use downloads the publ
 
 ### Inspect the evidence
 
-Open the Actions summary or download `benchmark-results` (30 days) or `benchmark-gate-results` (90 days). The directory defaults to `benchmark-results` locally. Override it with `RESULTS_DIR` or `--output`.
+Open the Actions summary or download `benchmark-results` (30 days) or `benchmark-gate-results` (90 days). A rerun appends `-attempt-N` so its upload has a unique name within the same run. The verifier selects the new upload by artifact ID and checks its digest. The directory defaults to `benchmark-results` locally. Override it with `RESULTS_DIR` or `--output`.
 
 - `SUMMARY.md` lists measurements, coverage, tolerances and any comparison failures.
 - `<track>-results.json` is the [canonical benchmark result](BENCHMARKS.md#output-format).

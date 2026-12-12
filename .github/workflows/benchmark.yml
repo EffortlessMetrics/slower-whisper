@@ -105,12 +105,18 @@ jobs:
           if [[ -n "$LIMIT" ]]; then args+=(--limit "$LIMIT"); fi
           ./scripts/ci-benchmarks.sh "${args[@]}"
 
+      - name: Record the benchmark model inventory
+        if: ${{ steps.measure.outcome == 'success' && (inputs.track == 'all' || inputs.track == 'asr' || inputs.track == 'streaming') }}
+        run: |
+          cd "$HOME/.cache/slower-whisper/whisper/models--Systran--faster-whisper-base/snapshots/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"
+          sha256sum -- *
+
       - name: Upload results, comparisons and candidate baselines
         id: upload
         if: ${{ !cancelled() && hashFiles('benchmark-results/SUMMARY.md') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.gate_mode && 'benchmark-gate-results' || 'benchmark-results' }}
+          name: ${{ inputs.gate_mode && 'benchmark-gate-results' || 'benchmark-results' }}${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
           path: benchmark-results/
           if-no-files-found: error
           retention-days: ${{ inputs.gate_mode && 90 || 30 }}
