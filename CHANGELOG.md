@@ -11,6 +11,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Changed
 
+- Deployment images install a verified wheel. The API has one worker. Batch jobs finish after transcription. Use the [Docker](docs/DOCKER.md) and [Kubernetes](k8s/README.md) guides to migrate existing deployments.
 - Live transcription uses 16 kHz mono PCM S16LE, bounded delivery and single-process reconnect. Session management and handoff require an attachment credential. Live diarization and enrichment remain deferred.
 - The experimental SSE endpoint for complete uploads is deprecated. It now emits one finalized record per completed segment and a terminal result. See [batch SSE](docs/STREAMING_API.md#rest-sse-api).
 - The faster-whisper migration wrapper documents supported options, forwards per-call settings and leaves unknown language probability unset.

@@ -1,124 +1,55 @@
----
-# CronJob for scheduled transcription runs
-# Example: Process new audio files every 6 hours
+# Optional suspended template. Install separately after provisioning the batch claims.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: slower-whisper-cron
+  name: slower-whisper-batch
   namespace: slower-whisper
-  labels:
-    app: slower-whisper
-    component: scheduled-processor
 spec:
-  # Schedule: every 6 hours
-  schedule: "0 */6 * * *"
-
-  # Timezone (requires Kubernetes 1.25+)
-  # timeZone: "America/New_York"
-
-  # Job history limits
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 3
-
-  # Concurrency policy
-  concurrencyPolicy: Forbid  # Don't run multiple instances concurrently
-
-  # Job deadline
-  startingDeadlineSeconds: 3600  # Start within 1 hour or skip
-
+  suspend: true
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
   jobTemplate:
-    metadata:
-      labels:
-        app: slower-whisper
-        component: scheduled-processor
     spec:
-      backoffLimit: 2
-      activeDeadlineSeconds: 21600  # 6 hours max runtime
-
+      backoffLimit: 1
       template:
         metadata:
           labels:
-            app: slower-whisper
-            component: scheduled-processor
+            app: slower-whisper-batch
         spec:
-          restartPolicy: OnFailure
-
-          nodeSelector:
-            kubernetes.io/hostname: gpu-node
-
-          tolerations:
-            - key: nvidia.com/gpu
-              operator: Exists
-              effect: NoSchedule
-
+          restartPolicy: Never
+          automountServiceAccountToken: false
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
             fsGroup: 1000
-
           containers:
-            - name: slower-whisper
-              image: your-registry/slower-whisper:latest
+            - name: transcribe
+              image: slower-whisper:cpu-base
               imagePullPolicy: IfNotPresent
-
-              envFrom:
-                - configMapRef:
-                    name: slower-whisper-config
-
-              env:
-                - name: HF_HOME
-                  value: /cache/huggingface
-                - name: CUDA_VISIBLE_DEVICES
-                  value: "0"
-
-              command:
-                - /bin/bash
-                - -c
-                - |
-                  set -e
-
-                  echo "Starting scheduled transcription run at $(date)"
-
-                  # Check for new audio files
-                  if [ -z "$(ls -A /data/raw_audio 2>/dev/null)" ]; then
-                    echo "No audio files found. Exiting."
-                    exit 0
-                  fi
-
-                  # Run transcription
-                  uv run slower-whisper transcribe \
-                    --model ${WHISPER_MODEL} \
-                    --device ${WHISPER_DEVICE} \
-                    --language ${WHISPER_LANGUAGE} \
-                    --project-dir /data
-
-                  # Run enrichment
-                  if [ "${ENABLE_AUDIO_ENRICHMENT}" = "true" ]; then
-                    uv run slower-whisper enrich \
-                      --device ${WHISPER_DEVICE} \
-                      --project-dir /data
-                  fi
-
-                  echo "Scheduled run complete at $(date)"
-
+              args:
+                - transcribe
+                - --root
+                - /data
+                - --model
+                - base
+                - --device
+                - cpu
+                - --compute-type
+                - int8
+                - --skip-existing-json
               resources:
-                limits:
-                  nvidia.com/gpu: 1
-                  cpu: "8"
-                  memory: "32Gi"
-                requests:
-                  nvidia.com/gpu: 1
-                  cpu: "4"
-                  memory: "16Gi"
-
+                requests: {cpu: "1", memory: 1Gi}
+                limits: {cpu: "2", memory: 4Gi}
               volumeMounts:
-                - name: data-volume
+                - name: project
                   mountPath: /data
-                - name: model-cache
-                  mountPath: /cache/huggingface
-
+                - name: models
+                  mountPath: /cache
           volumes:
-            - name: data-volume
+            - name: project
               persistentVolumeClaim:
                 claimName: slower-whisper-data
-            - name: model-cache
+            - name: models
               persistentVolumeClaim:
-                claimName: slower-whisper-models
+                claimName: slower-whisper-batch-models

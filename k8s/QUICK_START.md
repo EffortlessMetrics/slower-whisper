@@ -1,304 +1,53 @@
-# Kubernetes Quick Start Guide
+# Kubernetes quick start
 
-This is a condensed guide to get slower-whisper running on Kubernetes quickly.
-
-## Prerequisites Checklist
-
-- [ ] Kubernetes cluster with GPU nodes
-- [ ] NVIDIA GPU Operator or device plugin installed
-- [ ] kubectl configured and working
-- [ ] Docker installed locally (for building image)
-- [ ] Access to a container registry
-
-## 5-Minute Deployment
-
-### 1. Build Container Image
+Run the commands from the repository root. Start with validation, which needs no cluster credentials.
 
 ```bash
-cd k8s/
-
-# Option A: Use the build script
-./build-and-push.sh your-registry.com latest
-
-# Option B: Manual build
-docker build -t your-registry.com/slower-whisper:latest -f Dockerfile ..
-docker push your-registry.com/slower-whisper:latest
+./scripts/validate_k8s.sh
+kubectl kustomize k8s
+kubectl kustomize k8s/batch
 ```
 
-### 2. Configure Deployment
+## Prepare images and storage
 
-Edit these files:
+Build and check the local images with `./scripts/docker_smoke_test.sh`. Load `slower-whisper:api` and `slower-whisper:cpu-base` into your development cluster or supply verified registry digests using the `images` field in a Kustomize overlay. Applying the unmodified files assumes these tags are already available to the nodes. A private registry helper, `k8s/build-and-push.sh REGISTRY TAG api`, asks for confirmation before pushing the tested image. Repeat with `cpu-base` for a batch project.
 
-**`deployment.yaml`** - Update line 87:
-```yaml
-image: your-registry.com/slower-whisper:latest
-```
+The examples use a default storage class with ReadWriteOnce claims. Review the requested sizes and ensure volumes are writable by UID and GID 1000. Keep the model caches separate. The initial model load needs access to the public weights or a populated cache.
 
-**`deployment.yaml`** - Update line 29 with your GPU node name:
-```yaml
-nodeSelector:
-  kubernetes.io/hostname: your-gpu-node-name  # Find with: kubectl get nodes
-```
+## Run the API
 
-**`configmap.yaml`** - Optional: change model or language:
-```yaml
-WHISPER_MODEL: "large-v3"  # or "base", "small", "medium"
-WHISPER_LANGUAGE: "en"     # or "auto" for auto-detection
-```
-
-### 3. Deploy to Kubernetes
+After selecting the intended cluster and image, apply the API bundle and wait for readiness.
 
 ```bash
-# Deploy everything at once
-kubectl apply -f namespace.yaml
-kubectl apply -f pvc.yaml
-kubectl apply -f configmap.yaml
-kubectl apply -f gpu-resource-quota.yaml
-kubectl apply -f deployment.yaml
-
-# Or use Kustomize (one command)
-kubectl apply -k .
+kubectl apply -k k8s
+kubectl -n slower-whisper rollout status deployment/slower-whisper-api --timeout=12m
+kubectl -n slower-whisper port-forward service/slower-whisper-api 8000:8000
 ```
 
-### 4. Verify Deployment
+In another terminal, verify the bound endpoint.
 
 ```bash
-# Check if pod is running
-kubectl get pods -n slower-whisper
-
-# Should show: STATUS = Running
-# NAME                              READY   STATUS    RESTARTS   AGE
-# slower-whisper-xxxxxxxxxx-xxxxx   1/1     Running   0          2m
-
-# View logs
-kubectl logs -n slower-whisper -l app=slower-whisper -f
+curl --fail http://127.0.0.1:8000/health/live
+curl --fail http://127.0.0.1:8000/health/ready
 ```
 
-### 5. Process Audio Files
+See [API requests](../docs/API_SERVICE.md) and [process lifetime](README.md#api).
+
+## Run a batch
+
+The batch bundle needs the namespace. It can run independently of the API. Prepare the claims before creating the Job.
 
 ```bash
-# Get pod name
-POD=$(kubectl get pod -n slower-whisper -l app=slower-whisper -o jsonpath='{.items[0].metadata.name}')
-
-# Upload audio file
-kubectl cp your-audio.wav slower-whisper/$POD:/data/raw_audio/
-
-# Run transcription
-kubectl exec -n slower-whisper $POD -- \
-  uv run slower-whisper transcribe --model large-v3 --device cuda
-
-# Download results
-kubectl cp slower-whisper/$POD:/data/whisper_json/your-audio.json ./results/
+kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/batch/pvc.yaml
 ```
 
-## Common Commands Reference
-
-### Pod Management
+Populate the `slower-whisper-data` claim with recordings under `raw_audio/` through your storage provider or an existing data mover. Detach any writer before starting the Job.
 
 ```bash
-# List pods
-kubectl get pods -n slower-whisper
-
-# Describe pod (for troubleshooting)
-kubectl describe pod -n slower-whisper -l app=slower-whisper
-
-# Shell into pod
-kubectl exec -it -n slower-whisper deployment/slower-whisper -- bash
-
-# View logs (follow)
-kubectl logs -n slower-whisper -l app=slower-whisper -f
-
-# Restart deployment
-kubectl rollout restart deployment slower-whisper -n slower-whisper
+kubectl apply -k k8s/batch
+kubectl -n slower-whisper wait --for=condition=complete job/slower-whisper-batch --timeout=60m
+kubectl -n slower-whisper logs job/slower-whisper-batch
 ```
 
-### File Operations
-
-```bash
-# Upload single file
-kubectl cp local-file.wav slower-whisper/$POD:/data/raw_audio/
-
-# Upload directory
-kubectl cp ./local-dir/ slower-whisper/$POD:/data/raw_audio/
-
-# Download transcripts
-kubectl cp slower-whisper/$POD:/data/whisper_json/ ./results/
-
-# List files in pod
-kubectl exec -n slower-whisper $POD -- ls -la /data/raw_audio/
-```
-
-### Running Jobs
-
-```bash
-# Deploy as one-time job instead of deployment
-kubectl apply -f job.yaml
-
-# Monitor job
-kubectl get jobs -n slower-whisper -w
-
-# View job logs
-kubectl logs -n slower-whisper job/slower-whisper-job -f
-
-# Delete completed job
-kubectl delete job slower-whisper-job -n slower-whisper
-```
-
-### Configuration Changes
-
-```bash
-# Edit ConfigMap
-kubectl edit configmap slower-whisper-config -n slower-whisper
-
-# Or apply updated file
-kubectl apply -f configmap.yaml
-
-# Restart pods to pick up changes
-kubectl rollout restart deployment slower-whisper -n slower-whisper
-```
-
-## Deployment Patterns
-
-### Pattern 1: Long-Running Service (Default)
-
-Use `deployment.yaml` for continuous operation:
-
-```bash
-kubectl apply -f deployment.yaml
-```
-
-**When to use:**
-- Continuous monitoring of audio directory
-- Running as HTTP API (future enhancement)
-- Always-on processing
-
-### Pattern 2: Batch Job
-
-Use `job.yaml` for one-time processing:
-
-```bash
-kubectl apply -f job.yaml
-```
-
-**When to use:**
-- Process a batch of files once
-- Scheduled processing (combine with CronJob)
-- CI/CD pipeline integration
-
-### Pattern 3: Scheduled Processing
-
-Use `cronjob.yaml` for recurring jobs:
-
-```bash
-kubectl apply -f cronjob.yaml
-```
-
-**When to use:**
-- Process new files every N hours
-- Automated nightly transcription
-- Regular batch processing
-
-## Troubleshooting Quick Fixes
-
-### Pod won't start (Pending state)
-
-```bash
-# Check why
-kubectl describe pod -n slower-whisper -l app=slower-whisper
-
-# Common fixes:
-# - No GPU available: Check GPU nodes with 'kubectl get nodes'
-# - PVC not bound: Check with 'kubectl get pvc -n slower-whisper'
-# - Resource quota: Check with 'kubectl describe resourcequota -n slower-whisper'
-```
-
-### GPU not detected
-
-```bash
-# Verify GPU in pod
-kubectl exec -n slower-whisper deployment/slower-whisper -- nvidia-smi
-
-# If fails, check NVIDIA device plugin:
-kubectl get daemonset -n kube-system | grep nvidia
-```
-
-### Out of memory
-
-```bash
-# Quick fix: Use smaller model
-kubectl set env deployment/slower-whisper WHISPER_MODEL=base -n slower-whisper
-
-# Or increase memory limit in deployment.yaml:
-# memory: "64Gi"  # Increase this
-```
-
-### Models won't download
-
-```bash
-# Check internet access
-kubectl exec -n slower-whisper deployment/slower-whisper -- curl -I https://huggingface.co
-
-# If behind proxy, set HTTP_PROXY in deployment.yaml
-```
-
-## Resource Sizing Guide
-
-### Small Jobs (< 1 hour audio)
-- Model: `base` or `small`
-- GPU: 1x any NVIDIA GPU
-- Memory: 8-16 GB
-- Storage: 20 GB
-
-### Medium Jobs (1-10 hours audio)
-- Model: `medium` or `large-v3`
-- GPU: 1x Tesla T4 or better
-- Memory: 16-32 GB
-- Storage: 50-100 GB
-
-### Large Jobs (> 10 hours audio)
-- Model: `large-v3`
-- GPU: 1x Tesla V100/A100
-- Memory: 32-64 GB
-- Storage: 100-500 GB
-
-## Next Steps
-
-1. **Monitor resource usage:**
-   ```bash
-   kubectl top pod -n slower-whisper
-   ```
-
-2. **Set up automated backups:**
-   ```bash
-   # Add to CronJob to backup transcripts
-   kubectl cp slower-whisper/$POD:/data/whisper_json/ ./backups/$(date +%Y%m%d)/
-   ```
-
-3. **Scale for multiple GPUs:**
-   - Edit `deployment.yaml`: Set `replicas: 2`
-   - Ensure you have 2+ GPU nodes available
-
-4. **Add monitoring:**
-   - Install Prometheus for metrics
-   - Set up Grafana dashboards
-   - Configure log aggregation
-
-## Getting Help
-
-- Full documentation: See [README.md](README.md)
-- Project documentation: See [../README.md](../README.md)
-- Kubernetes docs: https://kubernetes.io/docs/
-- NVIDIA GPU Operator: https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/
-
-## Cleanup
-
-```bash
-# Delete everything
-kubectl delete namespace slower-whisper
-
-# Or delete individually
-kubectl delete -f deployment.yaml
-kubectl delete -f configmap.yaml
-kubectl delete -f pvc.yaml  # Warning: deletes all data!
-kubectl delete -f namespace.yaml
-```
+Choose a timeout appropriate for the workload. If the Job stops early, inspect the pod events and logs before retrying. Output remains on the project claim. Deleting a claim or the whole namespace can permanently remove data.

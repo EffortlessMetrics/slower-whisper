@@ -41,47 +41,40 @@ def test_unit_selector_preserves_separate_bdd_acceptance(monkeypatch: pytest.Mon
     assert calls.index(unit) < calls.index(bdd)
 
 
-def test_docker_uses_relocated_files_and_repository_context(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_docker_runs_release_probe_from_repo_with_both_cpu_targets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    root = tmp_path / "repository"
-    config = root / "config"
-    config.mkdir(parents=True)
-    for name in ("Dockerfile", "Dockerfile.api"):
-        (config / name).write_text("FROM scratch\n", encoding="utf-8")
-    elsewhere = tmp_path / "unrelated-working-directory"
-    elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)
-    monkeypatch.setattr(verify_all, "ROOT", root)
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(verify_all.shutil, "which", lambda _: "/usr/bin/docker")
-    calls: list[list[str]] = []
+    calls = []
 
     def fake_process(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert Path(kwargs["cwd"]) == verify_all.ROOT
+        assert (verify_all.ROOT / cmd[1]).is_file()
         calls.append(cmd)
-        assert Path(kwargs["cwd"]) == root
-        if cmd[1] == "build":
-            dockerfile = root / cmd[cmd.index("-f") + 1]
-            assert dockerfile.is_file(), f"Dockerfile does not exist: {dockerfile}"
-            assert (root / cmd[-1]).resolve() == root
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(verify_all.subprocess, "run", fake_process)
     verify_all.docker_smoke()
-    assert [cmd[1] for cmd in calls] == ["build", "run", "build"]
-    assert [cmd[cmd.index("-f") + 1] for cmd in calls if cmd[1] == "build"] == [
-        "config/Dockerfile",
-        "config/Dockerfile.api",
+    assert calls == [
+        [
+            sys.executable,
+            "scripts/accept_containers.py",
+            "--local",
+            "--image",
+            "cpu-base",
+            "--image",
+            "api",
+        ]
     ]
 
 
-def test_cpu_full_docker_bootstrap_resolves_torch_across_indexes() -> None:
-    dockerfile = (verify_all.ROOT / "config" / "Dockerfile").read_text(encoding="utf-8")
-    full_branch = dockerfile.split('elif [ "$INSTALL_MODE" = "full" ]; then', 1)[1]
-    torch_bootstrap = full_branch.split("uv pip install --system", 2)[1]
-
-    assert '--index-url "${TORCH_CPU_INDEX}"' in torch_bootstrap
-    assert '--extra-index-url "${PYPI_INDEX}"' in torch_bootstrap
-    assert "--index-strategy unsafe-best-match" in torch_bootstrap
+def test_kubernetes_render_never_depends_on_a_live_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(verify_all.shutil, "which", lambda _: "/bin/kubectl")
+    monkeypatch.setattr(verify_all, "run", calls.append)
+    verify_all.validate_k8s()
+    assert calls == [["kubectl", "kustomize", "k8s"], ["kubectl", "kustomize", "k8s/batch"]]
 
 
 def test_docker_unavailable_does_not_attempt_subprocess(
@@ -108,7 +101,7 @@ def test_docker_build_failure_is_not_reported_as_success(
         verify_all.docker_smoke()
     assert exc.value.code == 17
     assert len(calls) == 1
-    assert "CPU image built" not in capsys.readouterr().out
+    assert "checks passed" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("failure", [ModuleNotFoundError("pyannote"), ValueError("no spec")])

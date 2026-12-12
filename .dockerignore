@@ -1,0 +1,10 @@
+# Deployment builds see only a single wheel, pinned constraints and the installer.
+**
+!config/
+config/*
+!config/Dockerfile
+!config/install-wheel.sh
+!dist/
+dist/*
+!dist/*.whl
+!dist/constraints.txt

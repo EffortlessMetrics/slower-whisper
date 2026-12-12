@@ -1,5 +1,7 @@
 # BDD & IaC Lock-In Guide
 
+> Historical development record. For current commands, use [Docker setup](DOCKER.md) and [Kubernetes](../k8s/README.md).
+
 **Purpose:** Transform existing BDD scenarios and IaC artifacts from "we have them" to "they are first-class contracts that guarantee system behavior and deployment readiness."
 
 **Current State:** ✅ Excellent foundation

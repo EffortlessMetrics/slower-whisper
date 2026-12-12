@@ -1,8 +1,4 @@
----
 apiVersion: v1
 kind: Namespace
 metadata:
   name: slower-whisper
-  labels:
-    app: slower-whisper
-    environment: production
