@@ -30,9 +30,9 @@ Runs on every push to `main` and on all pull requests.
    - Installs system dependencies (ffmpeg, libsndfile1)
 
 5. **Heavy Tests** (`test-heavy`)
-   - Only runs on `main` branch or manual workflow dispatch
-   - Tests that require downloading emotion recognition models
-   - Set to `continue-on-error: true` to not block CI
+   - Checks strict test collection on every PR with the locked dev and emotion extras
+   - Runs the selected tests with real emotion models on `main` and manual dispatch
+   - Collection and model failures fail the job
 
 6. **Integration Tests** (`test-integration`)
    - Runs after lint and format checks pass
@@ -68,8 +68,10 @@ Runs on every push to `main` and on all pull requests.
     - Fails if metrics regress beyond tolerance thresholds
 
 14. **Diarization Nightly** (`diarization-nightly`)
-    - Weekly schedule job running real pyannote diarization tests
-    - Requires `HF_TOKEN` secret for model access
+    - Scheduled and manual runs check for `HF_TOKEN` before installing the gated model stack
+    - An absent secret produces a warning and a skipped job. No DER is claimed.
+    - With access configured, all samples must have real measurements. Mean DER must be
+      at most 1.0 and speaker-count accuracy at least 50%. No stub results are accepted.
 
 15. **Docs** (`docs`)
     - Validates documentation build and link integrity
@@ -230,7 +232,7 @@ Current `main` requirements:
 
 ### 🤖 `verify.yml` - Verification CLI (quick + full)
 
-Runs the `slower-whisper-verify` CLI inside the Nix dev shell.
+Runs `scripts/verify_all.py` inside the Nix dev shell.
 
 **Triggers:**
 - Pull requests and pushes to `main` (quick mode)
@@ -238,7 +240,7 @@ Runs the `slower-whisper-verify` CLI inside the Nix dev shell.
 
 **Jobs:**
 1. **Verify (quick)** — `nix run .#verify -- --quick`
-2. **Verify (full)** — `nix develop .# --command uv run slower-whisper-verify` (includes Docker + K8s; uses `HF_TOKEN` secret for real pyannote)
+2. **Verify (full)** — `nix develop .# --command uv run python scripts/verify_all.py` (includes Docker + K8s; uses `HF_TOKEN` secret for real pyannote)
 
 **Caches:**
 - `.venv` and `.cache/uv` (Python deps)
@@ -255,7 +257,7 @@ Runs the `slower-whisper-verify` CLI inside the Nix dev shell.
 ### Heavy tests timing out?
 
 - Increase timeout in workflow file
-- Or disable heavy tests on CI (already set to continue-on-error)
+- Check model access and the cache in `~/.cache/slower-whisper/emotion`
 
 ### Codecov upload failing?
 
