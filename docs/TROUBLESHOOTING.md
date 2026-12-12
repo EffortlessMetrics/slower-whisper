@@ -87,18 +87,25 @@ python -c "import librosa, transformers, torch; print('OK')"
 
 ---
 
-### Import errors with numpy 2.x
+### Import errors with NumPy 2.x
 
-**Problem:** `AttributeError: module 'numpy' has no attribute 'X'` (usually from an old audio dependency pinned to numpy 1.x)
+If the traceback for a removed NumPy attribute points to an old librosa, upgrade librosa in the environment that imports it. The `enrich-basic` and `enrich-prosody` extras do not install or upgrade that package.
 
-**Solution:** Reinstall with the current audio stack (numpy 2.x compatible)
+For emotion recognition, use the locked environment in a checkout.
+
 ```bash
-# uv (preferred)
-uv sync --extra enrich-basic
-
-# or pip
-python -m pip install -U 'slower-whisper[enrich-basic]'
+uv sync --locked --extra emotion
+uv run --locked --extra emotion python -c "import librosa; print(librosa.__version__)"
 ```
+
+For a pip installation, request the resampler explicitly and check its version.
+
+```bash
+python -m pip install --upgrade 'slower-whisper[emotion]' 'librosa>=0.11.0'
+python -c "import librosa; print(librosa.__version__)"
+```
+
+For prosody alone, use a clean environment with `slower-whisper[enrich-prosody]` and run the [prosody check](AUDIO_ENRICHMENT.md#step-2-check-prosody).
 
 ---
 

@@ -174,41 +174,44 @@ python -m pip install 'slower-whisper[enrich-prosody]'
 
 To include emotion recognition and its resampler, use `python -m pip install 'slower-whisper[enrich-prosody,emotion]'`. The `full` extra includes speaker diarization as well.
 
-### Step 2: Model Downloads
+### Step 2. Check prosody
 
-Emotion recognition models are downloaded automatically on first use via Hugging Face. The models require internet access on first run:
+Run this CPU check with `enrich-prosody`. It measures a synthetic 200 Hz tone with a silent interval. The text supplies the syllables for the rate calculation.
 
 ```bash
-# Dimensional emotion model (~1.2 GB)
-# audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim
+python - <<'PY'
+import numpy as np
+from transcription.prosody import extract_prosody
 
-# Categorical emotion model (~1.2 GB)
-# ehcalabres/wav2vec2-lg-xlsr-en-speech-emotion-recognition
+sr = 16000
+audio = (0.3 * np.sin(2 * np.pi * 200 * np.arange(2 * sr) / sr)).astype(np.float32)
+audio[12000:20000] = 0
+features = extract_prosody(audio, sr, "Check the sound after the pause.")
+assert 195 < features["pitch"]["mean_hz"] < 205
+assert np.isfinite(features["energy"]["db_rms"])
+assert features["rate"]["syllables_per_sec"] > 0
+assert features["pauses"]["count"] >= 1
+print("Pitch, energy, rate and pause checks passed.")
+PY
 ```
 
-Model files are cached in `~/.cache/huggingface/hub/` by default.
+### Step 3. Check emotion only if you installed `emotion`
 
-### Step 3: Verify Installation
+On first use, the default models download from Hugging Face. Allow about 2.5 GB for `audeering/wav2vec2-large-robust-12-ft-emotion-msp-dim` and `ehcalabres/wav2vec2-lg-xlsr-en-speech-emotion-recognition`. The following test runs both models on synthetic input. The predictions on noise have no emotional meaning.
 
 ```bash
-# Quick test of emotion extraction
-python -c "
-from transcription.emotion import extract_emotion_dimensional, extract_emotion_categorical
+python - <<'PY'
 import numpy as np
+from transcription.emotion import extract_emotion_dimensional, extract_emotion_categorical
 
-# Generate test audio (1 second of noise)
-audio = np.random.randn(16000).astype(np.float32) * 0.1
-sr = 16000
-
-try:
-    dim = extract_emotion_dimensional(audio, sr)
-    cat = extract_emotion_categorical(audio, sr)
-    print('Installation successful!')
-    print(f'Dimensional: {dim}')
-    print(f'Categorical: {cat}')
-except Exception as e:
-    print(f'Error: {e}')
-"
+audio = np.random.default_rng(0).normal(0, 0.1, 16000).astype(np.float32)
+dim = extract_emotion_dimensional(audio, 16000)
+cat = extract_emotion_categorical(audio, 16000)
+for key in ("valence", "arousal", "dominance"):
+    assert np.isfinite(dim[key]["score"])
+assert cat["categorical"]["primary"]
+print("Both emotion models returned results.")
+PY
 ```
 
 ## Usage Examples
