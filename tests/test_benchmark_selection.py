@@ -259,3 +259,49 @@ def test_iemocap_no_consensus_excluded_but_missing_reference_invalid(staging):
     write(labels, f"[1 - 2]\t{dialogue_id}_F001\thap\t[]\n")
     with pytest.raises(ValueError, match="Missing emotion"):
         runner.get_samples(1)
+
+
+@pytest.mark.parametrize(
+    ("reference", "hypothesis", "expected_der"),
+    [(["A", "B"], ["one"], 50), (["A"], ["one", "two"], 100), (["A", "B"], ["two", "one"], 0)],
+)
+def test_identical_time_ranges_preserve_every_overlapping_speaker(
+    staging, monkeypatch, reference, hypothesis, expected_der
+):
+    from types import SimpleNamespace
+
+    pytest.importorskip("pyannote.metrics.diarization")
+    root = staging / "libricss"
+    audio(root / "audio/together.wav")
+    write(root / "rttm/together.rttm", "".join(rttm("together", label) for label in reference))
+    runner = get_benchmark_runner("diarization", "libricss")
+    turns = [SimpleNamespace(start=0.0, end=0.1, speaker_id=label) for label in hypothesis]
+    monkeypatch.setattr(
+        runner, "_diarizer", SimpleNamespace(run=lambda _: turns, _pipeline_is_stub=True)
+    )
+    result = runner.run()
+    assert result.receipt.measurement == "simulated"
+    rates = {row.name: row.value for row in result.metrics}
+    assert rates["der"] == pytest.approx(expected_der)
+
+
+def test_combined_evaluator_accepts_both_ami_speaker_layouts():
+    from types import SimpleNamespace
+
+    pytest.importorskip("pyannote.core")
+    from benchmarks.eval_asr_diarization import (
+        build_hypothesis_annotation,
+        build_reference_annotation,
+    )
+
+    flat = [{"speaker_id": name, "start": 0, "end": 1} for name in ("A", "B")]
+    grouped = [{"id": name, "segments": [{"start": 0, "end": 1}]} for name in ("A", "B")]
+    transcript = SimpleNamespace(
+        segments=[SimpleNamespace(start=0, end=1, speaker={"id": name}) for name in ("A", "B")]
+    )
+    for annotation in (
+        build_reference_annotation(flat),
+        build_reference_annotation(grouped),
+        build_hypothesis_annotation(transcript),
+    ):
+        assert annotation.labels() == ["A", "B"]

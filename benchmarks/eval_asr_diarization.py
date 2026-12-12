@@ -56,6 +56,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from transcription import TranscriptionConfig, transcribe_file
+from transcription.benchmark.recordings import speaker_annotation, validate_turns
 from transcription.benchmarks import EvalSample, iter_ami_meetings, iter_librispeech
 
 try:
@@ -107,45 +108,17 @@ def check_hf_token() -> None:
 
 
 def build_reference_annotation(speakers: list[dict[str, Any]]) -> Annotation:
-    """Build pyannote Annotation from reference speaker segments.
-
-    Args:
-        speakers: List of speaker dicts with "id" and "segments" fields
-            Example: [{"id": "SPEAKER_00", "segments": [{"start": 0.0, "end": 3.0}]}]
-
-    Returns:
-        pyannote.core.Annotation object
-    """
-    from pyannote.core import Annotation, Segment
-
-    ann = Annotation()
-    for speaker in speakers:
-        speaker_id = speaker["id"]
-        for seg in speaker["segments"]:
-            ann[Segment(seg["start"], seg["end"])] = speaker_id
-    return ann
+    """Accept both flat turns and the legacy speaker-grouped form."""
+    turns = validate_turns(speakers, "reference")
+    return speaker_annotation((s["start"], s["end"], s["speaker_id"]) for s in turns)
 
 
 def build_hypothesis_annotation(transcript: Any) -> Annotation:
-    """Build pyannote Annotation from slower-whisper transcript.
-
-    Args:
-        transcript: Transcript object from slower-whisper
-
-    Returns:
-        pyannote.core.Annotation object
-    """
-    from pyannote.core import Annotation, Segment
-
-    ann = Annotation()
-    for seg in transcript.segments:
-        if seg.speaker is None:
-            # Unlabeled segment - assign to generic "UNKNOWN" speaker
-            speaker_id = "UNKNOWN"
-        else:
-            speaker_id = seg.speaker["id"]
-        ann[Segment(seg.start, seg.end)] = speaker_id
-    return ann
+    """Preserve distinct tracks for overlapping speakers."""
+    return speaker_annotation(
+        (seg.start, seg.end, seg.speaker["id"] if seg.speaker else "UNKNOWN")
+        for seg in transcript.segments
+    )
 
 
 def compute_wer(reference_text: str, hypothesis_text: str) -> float:

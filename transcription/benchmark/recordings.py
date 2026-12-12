@@ -65,9 +65,19 @@ def recordings(
         yield key, files[key]
 
 
+def _speaker_turns(turns: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Also accept the speaker-grouped segments used by older AMI evaluations."""
+    for row in turns:
+        if "segments" in row:
+            for segment in row["segments"]:
+                yield {**segment, "speaker_id": row["id"]}
+        else:
+            yield row
+
+
 def validate_turns(turns: Iterable[dict[str, Any]], recording: str) -> list[dict[str, Any]]:
     validated = []
-    for turn in turns:
+    for turn in _speaker_turns(turns):
         start, end = float(turn["start"]), float(turn["end"])
         speaker = turn["speaker_id"]
         if (
@@ -81,6 +91,16 @@ def validate_turns(turns: Iterable[dict[str, Any]], recording: str) -> list[dict
     if not validated:
         raise ValueError(f"No speaker turns for {recording}")
     return validated
+
+
+def speaker_annotation(turns: Iterable[tuple[float, float, str]]) -> Any:
+    """Keep simultaneous speakers on distinct tracks when segment boundaries coincide."""
+    from pyannote.core import Annotation, Segment
+
+    annotation = Annotation()
+    for start, end, speaker in turns:
+        annotation[Segment(start, end), speaker] = speaker
+    return annotation
 
 
 def read_rttm(path: Path, recording: str) -> list[dict[str, Any]]:

@@ -285,7 +285,7 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
 
     def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
         try:
-            from pyannote.core import Annotation, Segment
+            from pyannote.core import Segment, Timeline
             from pyannote.metrics.diarization import DiarizationErrorRate, JaccardErrorRate
         except ImportError as e:
             raise ImportError(
@@ -320,40 +320,27 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
             if device is not None:
                 self.runtime["device"] = str(device)
 
-        # 2. Prepare reference annotation
-        ref = Annotation()
-        ref_speakers = set()
-        for s in sample.reference_speakers:
-            ref[Segment(s["start"], s["end"])] = s["speaker_id"]
-            ref_speakers.add(s["speaker_id"])
+        from .benchmark.recordings import speaker_annotation
+        from .benchmark.timing import duration_seconds
 
-        # 3. Prepare hypothesis annotation
-        hyp = Annotation()
-        hyp_speakers = set()
-        for turn in turns:
-            hyp[Segment(turn.start, turn.end)] = turn.speaker_id
-            hyp_speakers.add(turn.speaker_id)
-
-        # 4. Calculate metrics
-        der_metric = DiarizationErrorRate()
-        jer_metric = JaccardErrorRate()
-
-        # pyannote.metrics handles speaker permutation automatically
-        try:
-            der = der_metric(ref, hyp)
-            jer = jer_metric(ref, hyp)
-        except Exception as e:
-            logger.error(f"Error calculating metrics: {e}")
-            logger.error(f"Ref: {ref}")
-            logger.error(f"Hyp: {hyp}")
-            raise
+        ref = speaker_annotation(
+            (s["start"], s["end"], s["speaker_id"]) for s in sample.reference_speakers
+        )
+        hyp = speaker_annotation((turn.start, turn.end, turn.speaker_id) for turn in turns)
+        duration = duration_seconds(sample.audio_path)
+        if duration <= 0:
+            raise ValueError("Cannot score an empty recording")
+        region = Timeline([Segment(0, duration)])
+        self.options["evaluation_region"] = "full-recording"
+        der = DiarizationErrorRate()(ref, hyp, uem=region)
+        jer = JaccardErrorRate()(ref, hyp, uem=region)
 
         return {
             "id": sample.id,
             "der": der * 100.0,  # Convert to percentage
             "jer": jer * 100.0,  # Convert to percentage
-            "speaker_count_ref": len(ref_speakers),
-            "speaker_count_hyp": len(hyp_speakers),
+            "speaker_count_ref": len(ref.labels()),
+            "speaker_count_hyp": len(hyp.labels()),
         }
 
     def aggregate_metrics(self, sample_results: list[dict[str, Any]]) -> list[BenchmarkMetric]:
