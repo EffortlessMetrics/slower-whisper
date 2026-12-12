@@ -140,18 +140,20 @@ def selected_samples(
     return samples
 
 
-def _available(info: Dataset, path: Path) -> bool:
+def _available(info: Dataset, track: str, path: Path) -> bool:
     """Check the default selection without traversing an entire external corpus for a listing."""
     if not path.is_dir():
         return False
-    track = info.tasks[0]
     name = dataset_alias(track, info.name)
-    try:
-        if name == "librispeech":
-            for split in info.splits:
+    if name == "librispeech":
+        for split in info.splits:
+            try:
                 if (path / split).is_dir() and selected_samples(track, name, split, 1):
                     return True
-            return False
+            except (ValueError, TypeError, KeyError, OSError):
+                continue
+        return False
+    try:
         limit = None if info.splits == ("smoke",) else 1
         return bool(selected_samples(track, name, info.splits[0], limit))
     except (ValueError, TypeError, KeyError, OSError):
@@ -163,8 +165,18 @@ def list_datasets() -> dict[str, dict[str, Any]]:
     for info in _DATASETS:
         track = info.tasks[0]
         path = _location(track, dataset_alias(track, info.name))
+        if info.name == "ami":
+            # The semantic task uses an independent directory and different references.
+            available = [
+                task for task in info.tasks if _available(info, task, _location(task, "ami"))
+            ]
+            if available:
+                path = _location(available[0], "ami")
+        else:
+            available = list(info.tasks) if _available(info, track, path) else []
         datasets[info.name] = {
-            "available": _available(info, path),
+            "available": bool(available),
+            "available_tasks": available,
             "path": str(path),
             "description": info.description,
             "setup_doc": info.setup_doc,

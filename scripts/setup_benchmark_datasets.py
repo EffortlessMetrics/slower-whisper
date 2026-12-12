@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -138,7 +139,16 @@ def setup_ami_rttm(force: bool = False) -> bool:
         manifest = corpus.fixture_root() / "datasets/diarization/ami-headset/manifest.json"
         data = json.loads(manifest.read_text(encoding="utf-8"))
         meetings = data["test_meetings"]
-        if not meetings or len(set(meetings)) != data["meta"]["sample_count"]:
+        if (
+            not isinstance(meetings, list)
+            or not meetings
+            or len(set(meetings)) != len(meetings)
+            or len(meetings) != data["meta"]["sample_count"]
+            or not all(
+                isinstance(key, str) and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]*", key)
+                for key in meetings
+            )
+        ):
             raise ValueError("Invalid AMI test selection")
         for name in ("audio", "rttm", "splits"):
             (root / name).mkdir(parents=True, exist_ok=True)

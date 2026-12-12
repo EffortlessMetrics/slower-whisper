@@ -306,6 +306,13 @@
       },
       "description": "Sample discovery configuration (alternative to explicit samples)"
     },
+    "test_meetings": {
+      "description": "Ordered AMI meeting IDs for the default test selection",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"}
+    },
     "sample_discovery": {
       "type": "object",
       "properties": {

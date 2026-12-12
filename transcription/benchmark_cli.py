@@ -1152,6 +1152,8 @@ def handle_benchmark_list() -> int:
         print(f"     {info['description']}")
         print(f"     Path: {info['path']}")
         print(f"     Tasks: {', '.join(info.get('tasks', []))}")
+        if info.get("available_tasks") and info["available_tasks"] != info["tasks"]:
+            print(f"     Staged for: {', '.join(info['available_tasks'])}")
         if not info["available"]:
             print(f"     Setup: See {info['setup_doc']}")
 
@@ -1407,6 +1409,8 @@ def handle_benchmark_status() -> int:
     for name, info in datasets.items():
         status = "[OK]" if info["available"] else "[MISSING]"
         print(f"  {status} {name}")
+        if info.get("available_tasks") and info["available_tasks"] != info["tasks"]:
+            print(f"     Staged for: {', '.join(info['available_tasks'])}")
 
     # Show baseline status
     baselines_dir = get_baselines_dir()

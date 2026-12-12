@@ -268,6 +268,7 @@ def validate_manifests() -> tuple[int, int]:
     try:
         schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         jsonschema.Draft202012Validator.check_schema(schema)
+        validator = jsonschema.Draft202012Validator(schema)
     except (ValueError, OSError, jsonschema.SchemaError) as error:
         print(f"Invalid or missing schema ({type(error).__name__})")
         return 0, 1
@@ -277,12 +278,17 @@ def validate_manifests() -> tuple[int, int]:
     for path in sorted(MANIFEST_DIR.glob("*/*/manifest.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            jsonschema.validate(data, schema)
+            validator.validate(data)
             if data["id"] in seen or path.parent.parent.name != data["track"]:
                 raise ValueError("Track mismatch or duplicate dataset identifier")
             seen.add(data["id"])
             if split := _split(data["id"]):
                 corpus.manifest_for(split)
+            if (
+                data["id"] == "ami-headset"
+                and len(data["test_meetings"]) != data["meta"]["sample_count"]
+            ):
+                raise ValueError("AMI selection differs from the expected count")
             print(f"  [OK] {data['id']}")
             valid += 1
         except (ValueError, OSError, TypeError, KeyError, jsonschema.ValidationError) as exc:

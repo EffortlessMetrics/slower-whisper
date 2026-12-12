@@ -391,3 +391,58 @@ def test_ami_shell_checks_the_entire_selected_layout_from_another_directory(stag
     assert verify("--track", "semantic").returncode == 1
     write(root / "splits/dev.txt", "0\n")
     assert verify("--track", "semantic", "--split", "dev").returncode == 0
+
+
+def test_ami_status_reports_only_the_tasks_with_a_local_selection(staging):
+    root = staging / "ami"
+    audio(root / "audio/meeting.wav")
+    write(root / "annotations/meeting.json", json.dumps({"transcript": "A", "summary": "Summary"}))
+    status = list_available_benchmarks()["ami"]
+    assert status["available"] and status["available_tasks"] == ["streaming", "semantic"]
+    headset = staging / "diarization/ami-headset"
+    audio(headset / "audio/file.wav")
+    write(headset / "rttm/file.rttm", rttm("file"))
+    status = list_available_benchmarks()["ami"]
+    assert status["available_tasks"] == status["tasks"]
+
+
+def test_manifest_schema_changes_are_applied_to_the_same_path(staging):
+    from transcription.benchmark.manifests import load_manifest
+
+    fixtures = benchmark_fixtures()
+    source = fixtures / "datasets/asr/smoke/manifest.json"
+    path = staging / "datasets/asr/smoke/manifest.json"
+    schema = staging / "manifest_schema.json"
+    write(path, source.read_text(encoding="utf-8"))
+    write(schema, '{"type":"object"}')
+    assert load_manifest(path)["id"] == "asr-smoke"
+    write(schema, '{"type":"array"}')
+    with pytest.raises(ValueError, match="Invalid manifest"):
+        load_manifest(path)
+    write(schema, '{"type":"object"}')
+    assert load_manifest(path)["id"] == "asr-smoke"
+
+
+@pytest.mark.parametrize("mistake", ["duplicate", "extra", "blank"])
+def test_invalid_default_ami_list_cannot_generate_splits(staging, monkeypatch, mistake):
+    from transcription.benchmark.manifests import load_manifest
+
+    fixtures = benchmark_fixtures()
+    relative = Path("datasets/diarization/ami-headset/manifest.json")
+    target = staging.parent / "fixtures"
+    path = target / relative
+    data = json.loads((fixtures / relative).read_text(encoding="utf-8"))
+    items = data["test_meetings"]
+    if mistake == "blank":
+        items[0] = " "
+    else:
+        items.append(items[0] if mistake == "duplicate" else "additional")
+    write(path, json.dumps(data))
+    shutil.copyfile(fixtures / "manifest_schema.json", target / "manifest_schema.json")
+    monkeypatch.setenv("SLOWER_WHISPER_BENCHMARK_FIXTURES", str(target))
+    monkeypatch.setattr(fetch_datasets, "MANIFEST_DIR", target / "datasets")
+    assert fetch_datasets.validate_manifests() == (0, 1)
+    assert not setup_benchmark_datasets.setup_ami_rttm()
+    with pytest.raises(ValueError):
+        load_manifest(path)
+    assert not staging.exists()

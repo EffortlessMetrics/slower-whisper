@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,16 @@ def manifest_location(track: str, dataset: str, split: str) -> Path | None:
     return benchmark_fixtures() / "datasets" / family / name / "manifest.json"
 
 
+@lru_cache(maxsize=4)
+def _schema_validator(text: str) -> Any:
+    """Compile each schema once, including when the fixture tree changes in place."""
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(text)
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
+
 def load_manifest(path: Path) -> dict[str, Any]:
     """Validate portable metadata and, when staged, the versioned JSON Schema."""
     data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
@@ -64,10 +75,12 @@ def load_manifest(path: Path) -> dict[str, Any]:
     expected = SMOKE_IDS.get((family, folder), folder)
     if (
         not isinstance(data, dict)
+        or type(data["schema_version"]) is not int
         or data["schema_version"] != 1
         or data["id"] != expected
         or data["track"] != family
         or not isinstance(data.get("meta"), dict)
+        or type(data["meta"]["sample_count"]) is not int
         or data["meta"]["sample_count"] <= 0
     ):
         raise ValueError(f"Inconsistent manifest for {family}/{folder}")
@@ -76,7 +89,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
         import jsonschema
 
         try:
-            jsonschema.validate(data, json.loads(schema.read_text(encoding="utf-8")))
+            _schema_validator(schema.read_text(encoding="utf-8")).validate(data)
         except (jsonschema.SchemaError, jsonschema.ValidationError) as exc:
             raise ValueError(f"Invalid manifest for {expected} ({exc.message})") from exc
 
@@ -100,6 +113,15 @@ def load_manifest(path: Path) -> dict[str, Any]:
             raise ValueError("Manifest does not describe the selected split")
     elif data["split"] != "test":
         raise ValueError(f"Wrong split for {expected}")
+    if expected == "ami-headset":
+        ids = data["test_meetings"]
+        if (
+            not isinstance(ids, list)
+            or len(set(ids)) != len(ids)
+            or len(ids) != data["meta"]["sample_count"]
+            or not all(isinstance(key, str) and key.strip() for key in ids)
+        ):
+            raise ValueError("Invalid AMI meeting selection")
     return data
 
 
