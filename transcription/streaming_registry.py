@@ -160,6 +160,11 @@ class StreamingSessionRegistry:
         return self._cleanup is not None and not self._cleanup.done()
 
     @property
+    def attached_count(self) -> int:
+        """Count live transports, excluding reservations and disconnected sessions."""
+        return len(self._records) - self.detached_count
+
+    @property
     def detached_count(self) -> int:
         return sum(item.transport is None for item in self._records.values())
 

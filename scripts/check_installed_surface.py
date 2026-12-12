@@ -224,6 +224,7 @@ def exercise(
                 "test_service_runtime.py",
                 "test_streaming_runtime_asr.py",
                 "test_service_health.py",
+                "test_service_metrics.py",
                 "test_service_runtime_transcribe.py",
                 "test_service_serialization.py",
                 "test_service_source_identity.py",
