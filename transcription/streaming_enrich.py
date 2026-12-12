@@ -191,9 +191,7 @@ class StreamingEnrichmentSession:
         self._turn_counter = 0
 
         # Track turn-taking state for end-of-turn hint detection
-        self._last_segment_end: float = 0.0  # End time of last finalized segment
         self._current_turn_start: float = 0.0  # Start time of current turn
-        self._last_chunk_start: float = 0.0  # Start time of most recent chunk (for gap detection)
 
         # Initialize post-processor if configured
         self._post_processor = None
@@ -241,8 +239,6 @@ class StreamingEnrichmentSession:
             >>> assert len(events) == 1
             >>> assert events[0].type == StreamEventType.PARTIAL_SEGMENT
         """
-        self._chunk_count += 1
-
         # Track chunk start time for trailing silence calculation
         # When a segment is finalized due to a gap, the trailing silence is the
         # gap between the segment's end and the new chunk's start
@@ -250,6 +246,7 @@ class StreamingEnrichmentSession:
 
         # Get base events from underlying session
         base_events = self._base_session.ingest_chunk(chunk)
+        self._chunk_count += 1
 
         # Post-processing runs on FINAL segments only to:
         # 1. Minimize latency on partial chunks (partials change frequently)
@@ -263,39 +260,25 @@ class StreamingEnrichmentSession:
                 # This represents the silence AFTER the segment that caused it to finalize
                 trailing_silence_ms = max(0.0, (current_chunk_start - event.segment.end) * 1000.0)
 
-                enriched_segment = self._enrich_stream_segment(
-                    event.segment,
-                    trailing_silence_ms=trailing_silence_ms,
-                )
-                enriched_events.append(replace(event, segment=enriched_segment))
-                self._segment_count += 1
-                logger.debug(
-                    "Finalized and enriched segment %d: [%.2fs - %.2fs] '%s' (trailing_silence=%.0fms)",
-                    self._segment_count,
-                    enriched_segment.start,
-                    enriched_segment.end,
-                    enriched_segment.text[:50],
-                    trailing_silence_ms,
-                )
-
-                # Track speaker turns and detect boundaries
-                self._track_speaker_turn(enriched_segment)
-
-                # Invoke callback for finalized segment
-                invoke_callback_safely(
-                    self._callbacks,
-                    "on_segment_finalized",
-                    enriched_segment,
-                )
+                enriched_events.append(self._finalize_event(event, trailing_silence_ms))
             else:
                 # PARTIAL segments passed through without enrichment or callbacks.
                 # No safety checks, no role/topic processing - wait for FINAL.
                 enriched_events.append(event)
 
-        # Track current chunk start for next iteration
-        self._last_chunk_start = current_chunk_start
-
         return enriched_events
+
+    def _finalize_event(self, event: StreamEvent, trailing_silence_ms: float) -> StreamEvent:
+        """Use one finalization path for gaps, speaker changes and end of stream."""
+        segment = self._enrich_stream_segment(
+            event.segment, trailing_silence_ms=trailing_silence_ms
+        )
+        # Closing the preceding turn must see only its own finalized segments.
+        # The turn needs stable text, times and IDs, never the audio analysis.
+        self._track_speaker_turn(replace(segment, audio_state=None))
+        self._segment_count += 1
+        invoke_callback_safely(self._callbacks, "on_segment_finalized", segment)
+        return replace(event, segment=segment)
 
     def end_of_stream(self) -> list[StreamEvent]:
         """
@@ -323,30 +306,13 @@ class StreamingEnrichmentSession:
         # segments finalized by gaps/speaker-changes during streaming.
         # For end-of-stream, we use a long silence to indicate definitive turn end.
         # This ensures LONG_PAUSE reason code is triggered.
-        end_of_stream_silence_ms = 10000.0  # 10 seconds - definitely end of turn
-
-        enriched_events: list[StreamEvent] = []
-        for event in base_events:
-            enriched_segment = self._enrich_stream_segment(
-                event.segment,
-                trailing_silence_ms=end_of_stream_silence_ms,
-            )
-            enriched_events.append(replace(event, segment=enriched_segment))
-            self._segment_count += 1
-
-            # Track speaker turns for this segment (same as ingest_chunk)
-            self._track_speaker_turn(enriched_segment)
-
-            # Invoke callback for finalized segment
-            invoke_callback_safely(
-                self._callbacks,
-                "on_segment_finalized",
-                enriched_segment,
-            )
+        enriched_events = [self._finalize_event(event, 10_000.0) for event in base_events]
 
         # Finalize any remaining turn - this triggers on_speaker_turn callback
         # and processes the turn through post-processor for roles/topics
         self._finalize_current_turn()
+        if self._post_processor:
+            self._post_processor.finalize()
 
         logger.info(
             "Stream ended: %d chunks ingested, %d segments finalized, %d enrichment errors",
@@ -379,9 +345,7 @@ class StreamingEnrichmentSession:
         self._current_turn_segments = []
         self._current_turn_speaker = None
         self._turn_counter = 0
-        self._last_segment_end = 0.0
         self._current_turn_start = 0.0
-        self._last_chunk_start = 0.0
 
         # Reset post-processor state
         if self._post_processor:
@@ -480,7 +444,7 @@ class StreamingEnrichmentSession:
                     # Calculate turn duration (from current turn start to segment end)
                     # If this is a new turn (first segment or speaker change), use segment duration
                     if (
-                        self._current_turn_start == 0.0
+                        not self._current_turn_segments
                         or segment.speaker_id != self._current_turn_speaker
                     ):
                         # New turn starting
@@ -489,7 +453,7 @@ class StreamingEnrichmentSession:
 
                     ctx = SegmentContext(
                         session_id=str(id(self)),
-                        segment_id=f"seg_{self._segment_count}",
+                        segment_id=segment.segment_id or f"seg_{self._segment_count}",
                         speaker_id=segment.speaker_id,
                         start=segment.start,
                         end=segment.end,
@@ -501,9 +465,6 @@ class StreamingEnrichmentSession:
                         silence_duration_ms=silence_duration_ms,
                         turn_duration_ms=turn_duration_ms,
                     )
-
-                    # Update tracking for next segment
-                    self._last_segment_end = segment.end
 
                     # Merge post-processing results into audio_state
                     post_state = post_result.to_dict()
@@ -595,7 +556,7 @@ class StreamingEnrichmentSession:
         invoke_callback_safely(
             self._callbacks,
             "on_speaker_turn",
-            turn_dict,
+            {**turn_dict, "segment_ids": list(turn_dict["segment_ids"])},
         )
 
         # Process turn through post-processor (for roles/topics)
@@ -637,9 +598,13 @@ class StreamingEnrichmentSession:
         if not segments:
             raise ValueError("Cannot build turn from empty segments list")
 
-        # Extract segment IDs (use segment count as proxy since StreamSegment doesn't have id)
-        # We'll use the index in the overall stream as a rough segment ID
-        segment_ids = list(range(self._segment_count - len(segments), self._segment_count))
+        # Preserve explicit stream IDs. Without ID emission, indices are
+        # zero-based across the finalized segments in this session.
+        first = max(0, self._segment_count - len(segments))
+        segment_ids = [
+            segment.segment_id if segment.segment_id is not None else first + index
+            for index, segment in enumerate(segments)
+        ]
 
         # Aggregate text from all segments
         texts = [seg.text.strip() for seg in segments if seg.text.strip()]
@@ -672,7 +637,7 @@ class StreamingEnrichmentSession:
 
     def get_topics(self) -> list[dict[str, Any]]:
         """
-        Get topic chunks detected during the session.
+        Get a snapshot of completed topics and the open topic, if any.
 
         Returns empty list if topic segmentation is not enabled.
 
@@ -713,8 +678,8 @@ class StreamingEnrichmentSession:
 
         # Add post-processing stats if enabled
         if self._post_processor:
-            stats["role_assignments"] = len(self._post_processor.get_role_assignments())
-            stats["topics"] = len(self._post_processor.get_topics())
+            stats["role_assignments"] = self._post_processor.role_count
+            stats["topics"] = self._post_processor.topic_count
 
         return stats
 

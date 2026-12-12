@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from heapq import nlargest
 from itertools import chain, islice
 from typing import Any
@@ -604,6 +604,31 @@ class StreamingTopicSegmenter:
             keywords_new=nlargest(5, current, key=current.__getitem__),
         )
 
+    @property
+    def topic_count(self) -> int:
+        """Count completed topics and the current topic without copying their contents."""
+        return len(self._topics) + int(self._open is not None)
+
+    def _current_keywords(self) -> list[str]:
+        weights = weight_counts(self._counts, self._idf)
+        return nlargest(10, weights, key=weights.__getitem__)
+
+    def snapshot(self) -> list[TopicChunk]:
+        """Return independent copies, including the open topic, without closing it."""
+        topics = [self._copy_topic(topic) for topic in self._topics]
+        if self._open is not None:
+            topics.append(self._copy_topic(self._open, self._current_keywords()))
+        return topics
+
+    @staticmethod
+    def _copy_topic(topic: TopicChunk, keywords: list[str] | None = None) -> TopicChunk:
+        return replace(
+            topic,
+            turn_ids=list(topic.turn_ids),
+            speaker_ids=list(topic.speaker_ids),
+            keywords=list(topic.keywords) if keywords is None else keywords,
+        )
+
     def close_current_topic(self, end_time: float | None = None) -> TopicChunk | None:
         """Close the open topic once, optionally overriding its last turn's end time."""
         topic = self._open
@@ -611,8 +636,7 @@ class StreamingTopicSegmenter:
             return None
         if end_time is not None:
             topic.end = end_time
-        weights = weight_counts(self._counts, self._idf)
-        topic.keywords = nlargest(10, weights, key=weights.__getitem__)
+        topic.keywords = self._current_keywords()
         self._topics.append(topic)
         self._open = None
         self._counts.clear()

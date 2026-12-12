@@ -74,7 +74,7 @@ for segment in transcript.segments:
     ctx = SegmentContext(
         session_id="session_1",
         segment_id=f"seg_{segment.id}",
-        speaker_id=segment.speaker,
+        speaker_id=(segment.speaker or {}).get("id"),
         start=segment.start,
         end=segment.end,
         text=segment.text,
@@ -384,24 +384,35 @@ Post-processing integrates with the streaming enrichment system via callbacks.
 
 ### Streaming Enrichment Session
 
+Supply a normalized mono WAV at 16 kHz and the timed chunks from your recognizer. Install `enrich-basic` for WAV access. A callback object can implement just the methods it needs.
+
 ```python
-from transcription.streaming_enrichment import StreamingEnrichmentSession
+from transcription import StreamConfig, StreamingEnrichmentConfig, StreamingEnrichmentSession
 from transcription.post_process import PostProcessConfig
 
-# Configure post-processing for streaming
-post_config = PostProcessConfig(
-    enable_safety=True,
-    enable_turn_taking=True,
-    turn_taking_policy="aggressive",  # Fast response for real-time
-)
 
-session = StreamingEnrichmentSession(
-    config=enrichment_config,
-    post_process_config=post_config,
-    on_end_of_turn_hint=lambda p: print(f"Turn ended: {p.confidence}"),
-    on_topic_boundary=lambda p: print(f"New topic: {p.new_topic_id}"),
-)
+class Topics:
+    def on_topic_boundary(self, payload):
+        print(payload.previous_topic_id, payload.boundary_time)
+
+
+def summarize(wav_path, chunks):
+    config = StreamingEnrichmentConfig(
+        base_config=StreamConfig(emit_ids=True),
+        post_process_config=PostProcessConfig(enable_roles=True, enable_topics=True),
+    )
+    session = StreamingEnrichmentSession(wav_path, config=config, callbacks=Topics())
+    for chunk in chunks:
+        session.ingest_chunk(chunk)
+    session.end_of_stream()
+    return session.get_topics(), session.get_role_assignments()
 ```
+
+- `get_stats()` counts accepted chunks, final segments, decided roles and topics. The topic count includes an open topic as soon as it has a complete turn.
+- `get_topics()` returns independent snapshots of completed topics and the open topic. Polling never creates a boundary. `get_role_assignments()` returns an empty dictionary until the turn count, elapsed time or final flush triggers inference.
+- `end_of_stream()` flushes the last segment and speaker turn, closes the topic and attempts any pending role decision. The last topic callback has an empty `new_topic_id`. Repeating the flush produces no duplicate callbacks. Call `reset()` before reusing the WAV for a separate conversation.
+- The `segment_ids` in a speaker turn refer to the finalized segments. With `emit_ids=True` they are stream IDs such as `seg-0`. Otherwise they are zero-based integer indices.
+- The session keeps text, times and identifiers for the open turn. It releases the associated audio analysis after handing it to the caller. Role inference keeps up to `role_decision_turns` entries (at least one when enabled) until it decides. After an inference error it can retry on the next turn using that recent window.
 
 ### Callback Payloads
 

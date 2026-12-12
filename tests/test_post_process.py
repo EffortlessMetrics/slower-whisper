@@ -205,8 +205,8 @@ class TestPostProcessor:
             processor.process_turn(turn)
 
         topics = processor.get_topics()
-        # Should have at least one topic
-        assert len(topics) >= 0  # May not detect boundary with simple text
+        assert len(topics) == 1
+        assert topics[0].turn_ids == [turn["id"] for turn in turns]
 
     def test_role_inference(self):
         """Role inference assigns roles to speakers."""
@@ -242,8 +242,8 @@ class TestPostProcessor:
             processor.process_turn(turn)
 
         roles = processor.get_role_assignments()
-        # Should have assigned roles
-        assert len(roles) > 0 or True  # May not detect with simple text
+        assert set(roles) == {"spk_0", "spk_1"}
+        assert all(speaker == role.speaker_id for speaker, role in roles.items())
 
     def test_reset_clears_state(self):
         """Reset clears all accumulated state."""
