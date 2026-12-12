@@ -526,7 +526,7 @@ jobs:
 
       - name: Upload BDD results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: bdd-library-results
           path: .pytest_cache/
@@ -569,7 +569,7 @@ jobs:
 
       - name: Upload API BDD results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: bdd-api-results
           path: .pytest_cache/
@@ -683,7 +683,7 @@ jobs:
         run: ./scripts/docs-build.sh --strict
 
       - name: Upload documentation
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: docs-html
           path: docs/_build/html/

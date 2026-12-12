@@ -201,7 +201,7 @@ jobs:
           subject-name: ${{ steps.registry.outputs.repository }}
           subject-digest: ${{ steps.registry.outputs.digest }}
           push-to-registry: true
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: registry-${{ matrix.variant }}-${{ needs.candidate.outputs.artifact-name }}
           path: published/*.json
@@ -238,7 +238,7 @@ jobs:
             --assemble "ghcr.io/${GITHUB_REPOSITORY,,}"
           python scripts/github_release.py --commit "$GITHUB_SHA" --sha256 "$MANIFEST_SHA256" \
             --tag "$GITHUB_REF_NAME" > verified-release.json
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verified-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: verified-release.json

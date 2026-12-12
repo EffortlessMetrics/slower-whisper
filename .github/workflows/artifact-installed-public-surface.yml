@@ -62,7 +62,7 @@ jobs:
             --commit "$GITHUB_SHA" --channel "$CHANNEL" --ref "$GITHUB_REF" \
             --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$GITHUB_OUTPUT"
           uvx --python 3.12 twine@6.2.0 check --strict dist/*.whl dist/*.tar.gz
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.record.outputs.artifact-name }}
           if-no-files-found: error
@@ -113,7 +113,7 @@ jobs:
             --sha256 "$MANIFEST_SHA256" --python "$PYTHON" --group "$GROUP" --real
       - name: Preserve qualification inputs and results
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installed-${{ matrix.group }}-${{ matrix.python }}-${{ github.run_attempt }}
           path: |
