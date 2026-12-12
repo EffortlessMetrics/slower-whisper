@@ -119,7 +119,7 @@ def check_ami_status() -> DatasetStatus:
 
         path = ami_root(get_cache_dir())
         samples = selected_samples("diarization", "ami", "test")
-        size_mb = sum(row.audio_path.stat().st_size for row in samples) / (1024 * 1024)
+        size_mb = sum(row.require_audio().stat().st_size for row in samples) / (1024 * 1024)
         return DatasetStatus(
             "ami-headset",
             "diarization",

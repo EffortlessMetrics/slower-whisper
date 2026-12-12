@@ -56,7 +56,7 @@ class ASRBenchmarkRunner(BenchmarkRunner):
 
         if sample.reference_transcript is None:
             raise ValueError("ASR evaluation requires a reference transcript")
-        duration = duration_seconds(sample.audio_path)
+        duration = duration_seconds(sample.require_audio())
         if duration <= 0:
             raise ValueError("No audio samples decoded")
         if self.engine is None:
@@ -64,7 +64,7 @@ class ASRBenchmarkRunner(BenchmarkRunner):
         self._record_asr(self.engine)
 
         start = perf_counter()
-        transcript = self.engine.transcribe_file(sample.audio_path)
+        transcript = self.engine.transcribe_file(sample.require_audio())
         elapsed = perf_counter() - start
         hypothesis = " ".join(seg.text for seg in transcript.segments)
         ref_norm = self._normalize_text(sample.reference_transcript)

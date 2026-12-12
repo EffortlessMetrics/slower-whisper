@@ -121,7 +121,13 @@ def exercise(
             ]
             # The catalog remains a user-staged input, separate from both distributions.
             fixtures = work / "benchmarks"
-            for directory in ("datasets", "data/asr/audio", "data/diarization"):
+            for directory in (
+                "datasets",
+                "data/asr/audio",
+                "data/diarization",
+                "data/speaker_analytics_samples",
+                "gold/semantic",
+            ):
                 shutil.copytree(ROOT / "benchmarks" / directory, fixtures / directory)
             shutil.copy(ROOT / "benchmarks/manifest_schema.json", fixtures)
             env["SLOWER_WHISPER_BENCHMARK_FIXTURES"] = str(fixtures)

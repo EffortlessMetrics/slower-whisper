@@ -5,6 +5,23 @@
   "description": "Schema for slower-whisper benchmark dataset manifest files",
   "type": "object",
   "required": ["schema_version", "id", "track", "split", "source", "license", "meta"],
+  "allOf": [
+    {
+      "if": {"properties": {"track": {"const": "semantic"}, "split": {"const": "smoke"}}},
+      "then": {
+        "required": ["samples"],
+        "properties": {
+          "samples": {
+            "minItems": 1,
+            "items": {
+              "required": ["transcript", "transcript_sha256", "gold", "gold_sha256"],
+              "not": {"required": ["audio"]}
+            }
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "schema_version": {
       "type": "integer",
@@ -214,6 +231,22 @@
           "audio": {
             "type": "string",
             "description": "Path or URL to audio file"
+          },
+          "transcript": {
+            "type": "string",
+            "description": "Path to a segmented transcript JSON file"
+          },
+          "gold": {
+            "type": "string",
+            "description": "Path to the matching semantic gold label file"
+          },
+          "transcript_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "gold_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           },
           "sha256": {
             "type": "string",

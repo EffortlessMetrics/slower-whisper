@@ -27,7 +27,7 @@ In an **installed** environment, use `slower-whisper` directly. The wheel and sd
 | `asr` | `smoke`, `librispeech`, `commonvoice_en_smoke` | WER and CER averaged across recordings, completion time, throughput and real-time factor (RTF). The normalizer lowercases, removes punctuation and collapses whitespace. |
 | `diarization` | `smoke`, `smoke_tones`, `ami`, `callhome`, `libricss` | DER and JER against reference turns. The default smoke pipeline is a stub. |
 | `streaming` | `smoke`, `librispeech`, `ami` | Time to first text, completion time, throughput and RTF through the service's incremental revision controller. |
-| `semantic` | `ami` | Local tag evaluation against gold labels by default. Summary scoring requires a configured external service. |
+| `semantic` | `smoke`, `ami` | Local tag evaluation against gold labels by default. Summary scoring requires a configured external service. |
 | `emotion` | `iemocap`, `smoke` | Categorical accuracy and weighted F1 on clips with reference labels. The bundled tones check the pipeline only. |
 
 Run examples after staging the corresponding data and dependencies.
@@ -36,7 +36,7 @@ Run examples after staging the corresponding data and dependencies.
 slower-whisper benchmark run --track asr --dataset librispeech --split test-clean --limit 10
 slower-whisper benchmark run --track diarization --dataset smoke --output results/diarization.json
 slower-whisper benchmark run --track streaming --dataset librispeech --split dev-clean --limit 20
-slower-whisper benchmark run --track semantic --dataset ami --split test --mode tags
+slower-whisper benchmark run --track semantic --dataset smoke --mode tags
 slower-whisper benchmark run --track emotion --dataset iemocap --limit 100
 ```
 

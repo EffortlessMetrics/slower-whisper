@@ -47,6 +47,13 @@ _DATASETS = (
         "emotion-smoke", ("emotion",), "Synthetic tones with fixture labels", splits=("smoke",)
     ),
     Dataset(
+        "semantic-smoke",
+        ("semantic",),
+        "Scripted conversations with semantic labels",
+        "docs/SEMANTIC_BENCHMARK.md",
+        ("smoke",),
+    ),
+    Dataset(
         "ami",
         ("diarization", "streaming", "semantic"),
         "AMI meetings",
@@ -95,7 +102,7 @@ def _validate(samples: list[EvalSample], track: str, *, allow_missing: bool = Fa
         if not sample.id or sample.id in ids:
             raise ValueError(f"Invalid or duplicate sample {sample.id!r}")
         ids.add(sample.id)
-        if not allow_missing and not _staged(sample):
+        if not allow_missing and not _staged(sample, track):
             raise ValueError(f"Missing or empty audio for {sample.id}")
         if track == "diarization" and not sample.reference_speakers:
             raise ValueError(f"Missing speaker references for {sample.id}")
@@ -109,8 +116,12 @@ def _validate(samples: list[EvalSample], track: str, *, allow_missing: bool = Fa
             raise ValueError(f"Missing emotion label for {sample.id}")
 
 
-def _staged(sample: EvalSample) -> bool:
-    return sample.audio_path.is_file() and sample.audio_path.stat().st_size > 0
+def _staged(sample: EvalSample, track: str) -> bool:
+    if track == "semantic" and sample.conversation is not None:
+        # Both documents have already been verified and decoded.
+        return True
+    audio = sample.require_audio()
+    return audio.is_file() and audio.stat().st_size > 0
 
 
 def selected_samples(
@@ -233,9 +244,13 @@ def preview(track: str, dataset: str, split: str, limit: int | None) -> None:
         samples = selected_samples(track, dataset, split, limit, preview_missing=True)
         for sample in samples[:5]:
             print(f"  {sample.id}")
-        count = sum(_staged(sample) for sample in samples)
-        print(f"{'✓' if count == len(samples) else '⚠'} Audio files staged: {count}/{len(samples)}")
-        if track == "streaming" and dataset == "ami":
+        count = sum(_staged(sample, track) for sample in samples)
+        text_only = track == "semantic" and dataset == "smoke"
+        kind = "Transcripts" if text_only else "Audio files"
+        print(f"{'✓' if count == len(samples) else '⚠'} {kind} staged: {count}/{len(samples)}")
+        if text_only:
+            print(f"Selected transcript and label pairs: {count}")
+        elif track == "streaming" and dataset == "ami":
             print(f"Selected recordings: {count}")
         else:
             print(f"Selected audio and reference pairs: {count}")

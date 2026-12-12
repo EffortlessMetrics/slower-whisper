@@ -40,7 +40,11 @@ def identify_inputs(
         return None, manifest
     identifiers = []
     for sample in samples:
-        extra = [file_digest(directory / f"{sample.id}.json") for directory in semantic_dirs]
+        extra: list[str | None]
+        if sample.conversation is not None and semantic_dirs:
+            extra = [sample.conversation.gold_digest, sample.conversation.transcript_digest]
+        else:
+            extra = [file_digest(directory / f"{sample.id}.json") for directory in semantic_dirs]
         if include_ratings:
             extra.append(content_digest((sample.metadata or {}).get("ratings")))
         identifiers.append(
@@ -48,7 +52,7 @@ def identify_inputs(
                 {
                     "id": sample.id,
                     "dataset": sample.dataset,
-                    "audio": file_digest(sample.audio_path) if track != "semantic" else None,
+                    "audio": file_digest(sample.require_audio()) if track != "semantic" else None,
                     "text": sample.reference_transcript,
                     "summary": sample.reference_summary,
                     "speakers": sample.reference_speakers,

@@ -113,7 +113,7 @@ class EmotionSession:
             raise ValueError("Missing dimensional reference")
         if self._unavailable:
             raise RuntimeError("Emotion model unavailable for this run")
-        audio = _load(sample.audio_path)
+        audio = _load(sample.require_audio())
         model = self._get_model()
         rows: dict[str, dict[str, Any]] = {}
         if self.categorical:

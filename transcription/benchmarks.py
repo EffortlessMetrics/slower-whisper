@@ -25,7 +25,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from transcription.cache import CachePaths
 
@@ -40,6 +40,9 @@ from .benchmark.recordings import (
     validate_turns,
 )
 
+if TYPE_CHECKING:
+    from .benchmark.conversations import Conversation
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,7 +53,7 @@ class EvalSample:
     Attributes:
         dataset: Dataset name (e.g., "ami", "iemocap", "libricss")
         id: Unique sample identifier within the dataset
-        audio_path: Path to audio file
+        audio_path: Path to audio file, absent for transcript-only selections
         reference_transcript: Ground truth transcript text (optional)
         reference_summary: Ground truth summary (optional)
         reference_speakers: Ground truth speaker diarization (optional)
@@ -58,16 +61,24 @@ class EvalSample:
         reference_emotions: Ground truth emotion labels (optional)
             Format: list of emotion labels per segment
         metadata: Additional dataset-specific metadata
+        conversation: Verified transcript and paired semantic labels, if staged together
     """
 
     dataset: str
     id: str
-    audio_path: Path
+    audio_path: Path | None
     reference_transcript: str | None = None
     reference_summary: str | None = None
     reference_speakers: list[dict[str, Any]] | None = None
     reference_emotions: list[str] | None = None
     metadata: dict[str, Any] | None = None
+    conversation: Conversation | None = None
+
+    def require_audio(self) -> Path:
+        """Audio tracks must never silently treat a transcript as a recording."""
+        if self.audio_path is None:
+            raise ValueError(f"Missing audio for {self.id}")
+        return self.audio_path
 
 
 def benchmark_fixtures() -> Path:
@@ -413,6 +424,11 @@ def iter_smoke(
     if limit is not None and limit < 0:
         raise ValueError("Sample limit cannot be negative")
     for item in manifest["samples"][:limit]:
+        if family == "semantic":
+            from .benchmark.conversations import read_conversation
+
+            yield read_conversation(path.parent, item)
+            continue
         key = item["id"]
         audio = verified_file(
             path.parent / item["audio"], item.get("sha256") or item.get("audio_sha256")

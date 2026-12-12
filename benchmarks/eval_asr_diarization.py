@@ -113,7 +113,7 @@ def compute_der(
 
 def run_transcription_on_sample(sample: EvalSample, config: TranscriptionConfig) -> Any:
     with closing(ASREvaluationSession()) as session:
-        return session.transcribe(sample.audio_path, config)
+        return session.transcribe(sample.require_audio(), config)
 
 
 def evaluate_sample(
@@ -124,7 +124,7 @@ def evaluate_sample(
     row: dict[str, Any] = {"id": sample.id, "WER": None, "DER": None}
     try:
         transcript = (
-            session.transcribe(sample.audio_path, config)
+            session.transcribe(sample.require_audio(), config)
             if session
             else run_transcription_on_sample(sample, config)
         )
@@ -149,7 +149,7 @@ def evaluate_sample(
             row["DER"] = compute_der(
                 build_reference_annotation(sample.reference_speakers),
                 build_hypothesis_annotation(transcript),
-                duration_seconds(sample.audio_path),
+                duration_seconds(sample.require_audio()),
             )
     except Exception as exc:
         row.update(error=type(exc).__name__, WER=None, DER=None)

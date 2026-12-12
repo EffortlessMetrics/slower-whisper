@@ -59,6 +59,12 @@ def _staged(dataset: str, track: str, path: Path, manifest: dict[str, Any]) -> b
     if split := _split(dataset):
         return (corpus.split_directory(split) / corpus.INDEX).is_file()
     if samples := manifest.get("samples"):
+        if track == "semantic":
+            return all(
+                isinstance(sample.get(role), str) and (path / sample[role]).is_file()
+                for sample in samples
+                for role in ("transcript", "gold")
+            )
         return all(
             sample.get("audio")
             and (path / sample["audio"]).is_file()

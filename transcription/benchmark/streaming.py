@@ -90,7 +90,7 @@ class StreamingBenchmarkRunner(BenchmarkRunner):
         submitted = 0
         first = None
         start = perf_counter()
-        for sequence, block in enumerate(pcm_blocks(sample.audio_path), 1):
+        for sequence, block in enumerate(pcm_blocks(sample.require_audio()), 1):
             events = await controller.process_audio_chunk(block, sequence)
             submitted += len(block) // 2
             if first is None and has_text(events):

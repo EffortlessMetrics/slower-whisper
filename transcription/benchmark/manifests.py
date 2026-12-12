@@ -16,6 +16,7 @@ SMOKE_IDS = {
     ("diarization", "smoke"): "diarization-smoke",
     ("diarization", "smoke_tones"): "diarization-smoke-tones",
     ("emotion", "smoke"): "emotion-smoke",
+    ("semantic", "smoke"): "semantic-smoke",
 }
 EXTERNAL_IDS = {"ami": "ami-headset", "callhome": "callhome-english"}
 LIBRISPEECH_SPLITS = ("test-clean", "test-other", "dev-clean", "dev-other")
@@ -66,7 +67,7 @@ def manifest_location(track: str, dataset: str, split: str) -> Path | None:
 
 
 @lru_cache(maxsize=4)
-def _schema_validator(text: str) -> Any:
+def schema_validator(text: str) -> Any:
     """Compile each schema once, including when the fixture tree changes in place."""
     from jsonschema import Draft202012Validator
 
@@ -97,7 +98,7 @@ def load_manifest(path: Path) -> dict[str, Any]:
         import jsonschema
 
         try:
-            _schema_validator(schema.read_text(encoding="utf-8")).validate(data)
+            schema_validator(schema.read_text(encoding="utf-8")).validate(data)
         except (jsonschema.SchemaError, jsonschema.ValidationError) as exc:
             raise ValueError(f"Invalid manifest for {expected} ({exc.message})") from exc
 

@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "semantic-smoke",
+  "track": "semantic",
+  "split": "smoke",
+  "description": "Five scripted English conversations with speaker turns, semantic tags and reference summaries.",
+  "source": {
+    "name": "slower-whisper synthetic",
+    "url": "https://github.com/EffortlessMetrics/slower-whisper"
+  },
+  "license": {
+    "id": "Apache-2.0 OR MIT",
+    "name": "Apache License 2.0 or MIT License",
+    "notes": "Synthetic fixtures distributed with this repository."
+  },
+  "download": null,
+  "annotation_format": {
+    "type": "json",
+    "source": "synthetic",
+    "notes": "Version 1 semantic gold labels paired with version 2 transcripts."
+  },
+  "samples": [
+    {
+      "id": "support_call",
+      "transcript": "../../../data/speaker_analytics_samples/support_call.json",
+      "transcript_sha256": "4788d52868e5cba05953c9d7d49ccb9b7eb2f6f3253f8a8cd1aee2a62e1729d7",
+      "gold": "../../../gold/semantic/support_call.json",
+      "gold_sha256": "1af105e099e5ac6a4a199fa56949632cafe7d9c67ef1e96e31f4dd73461d3e6a"
+    },
+    {
+      "id": "design_review",
+      "transcript": "../../../data/speaker_analytics_samples/design_review.json",
+      "transcript_sha256": "63f58d79a74badf7b6d06be9d26f8fd7e15c21b72aad5e25f514db2ba78adca2",
+      "gold": "../../../gold/semantic/design_review.json",
+      "gold_sha256": "81fc8af9cd919b42fbdfd9ca8154acd4a7a831b4fdb7058c2fa53326d019775c"
+    },
+    {
+      "id": "pricing_negotiation",
+      "transcript": "../../../data/speaker_analytics_samples/pricing_negotiation.json",
+      "transcript_sha256": "5f980ae95157a17f460a1caab8bfd92c23ccadd8f898ad9047b55a4f88f163f6",
+      "gold": "../../../gold/semantic/pricing_negotiation.json",
+      "gold_sha256": "cd9452356337775e3b48ef6ed9b0451b45ce694f65bcfd8e65475792ceed6749"
+    },
+    {
+      "id": "escalation_handoff",
+      "transcript": "../../../data/speaker_analytics_samples/escalation_handoff.json",
+      "transcript_sha256": "398f48deca70ba8a5cb14724e1ea97df6e4fb2ac7aa73e1d6a55eab087808f2f",
+      "gold": "../../../gold/semantic/escalation_handoff.json",
+      "gold_sha256": "deb2f733e01f0898260f367d45c5dd4b00f84a964f5e0e30fc1f81608e6f67fc"
+    },
+    {
+      "id": "project_retro",
+      "transcript": "../../../data/speaker_analytics_samples/project_retro.json",
+      "transcript_sha256": "be4b58b2dddcc29906b009bd1e4f449752ce4fe3a440a8d4eaee88837d7b0529",
+      "gold": "../../../gold/semantic/project_retro.json",
+      "gold_sha256": "e4f9e177c5aaadc515e8864ea4ae9e5e9fd77c609a5e86941095860588495957"
+    }
+  ],
+  "meta": {
+    "created_at": "2026-12-12T00:00:00Z",
+    "sample_count": 5,
+    "language": "en",
+    "domain": "synthetic"
+  },
+  "expected_baseline": {
+    "topic_f1": {
+      "value": 0.06666666666666667,
+      "tolerance": 1e-09,
+      "unit": "fraction",
+      "notes": "Five-conversation mean for deterministic tags. This synthetic check is not a release baseline."
+    },
+    "risk_f1": {
+      "value": 0.08,
+      "tolerance": 1e-09,
+      "unit": "fraction",
+      "notes": "Five-conversation mean for deterministic tags. This synthetic check is not a release baseline."
+    },
+    "action_f1": {
+      "value": 0.28380952380952384,
+      "tolerance": 1e-09,
+      "unit": "fraction",
+      "notes": "Five-conversation mean for deterministic tags. This synthetic check is not a release baseline."
+    }
+  }
+}

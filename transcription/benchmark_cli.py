@@ -136,7 +136,7 @@ BENCHMARK_TRACKS: dict[str, TrackConfig] = {
         name="Semantic Annotation",
         description="Evaluate semantic enrichment quality (summaries, actions, etc.)",
         supported_datasets=supported_datasets("semantic"),
-        metrics=["faithfulness", "coverage", "clarity"],
+        metrics=["topic_f1", "risk_f1", "action_f1", "faithfulness", "coverage", "clarity"],
         default_dataset="ami",
     ),
     "emotion": TrackConfig(
@@ -301,7 +301,7 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
 
         # 1. Run diarization
         with self._with_mode_override():
-            turns = self.diarizer.run(sample.audio_path)
+            turns = self.diarizer.run(sample.require_audio())
         from .benchmark.recordings import diarization_runtime, speaker_annotation
 
         self.runtime = diarization_runtime(self.diarizer)
@@ -311,7 +311,7 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
             (s["start"], s["end"], s["speaker_id"]) for s in sample.reference_speakers
         )
         hyp = speaker_annotation((turn.start, turn.end, turn.speaker_id) for turn in turns)
-        duration = duration_seconds(sample.audio_path)
+        duration = duration_seconds(sample.require_audio())
         if duration <= 0:
             raise ValueError("Cannot score an empty recording")
         region = Timeline([Segment(0, duration)])
@@ -610,6 +610,10 @@ def _print_gate_report(comparison: BaselineComparison) -> None:
             )
 
 
+def _metric_unit(unit: str) -> str:
+    return f" {unit}" if unit[:1].isalpha() else unit
+
+
 def handle_benchmark_run(
     track: str,
     dataset: str | None,
@@ -680,7 +684,9 @@ def handle_benchmark_run(
                 coverage_info = ""
                 if metric.measured_count is not None and metric.total_count is not None:
                     coverage_info = f" [{metric.measured_count}/{metric.total_count} measured]"
-                print(f"  {metric.name}: {metric.value:.4f}{metric.unit}{coverage_info}")
+                print(
+                    f"  {metric.name}: {metric.value:.4f}{_metric_unit(metric.unit)}{coverage_info}"
+                )
             else:
                 reason_info = f" (reason: {metric.reason})" if metric.reason else ""
                 print(f"  {metric.name}: None{reason_info}")
@@ -713,6 +719,15 @@ def handle_benchmark_run(
         if output:
             result.write(output)
             print(f"\nResults saved to: {output}")
+
+        # Keep the report for diagnosis, but a requested semantic task that
+        # could not be measured must not pass a scripted evaluation.
+        if track == "semantic" and result.receipt and result.receipt.measurement != "measured":
+            print(
+                "Semantic evaluation incomplete. Check metric coverage and reasons.",
+                file=sys.stderr,
+            )
+            return 1
 
         # Gate mode: compare against baseline and fail on regression
         if gate:
@@ -857,7 +872,7 @@ def handle_baseline_save(
         print("\nBaseline metrics:")
         for name, m in baseline.metrics.items():
             threshold_str = f" (threshold: {m.threshold:.1%})" if m.threshold else ""
-            print(f"  {name}: {m.value:.4f}{m.unit}{threshold_str}")
+            print(f"  {name}: {m.value:.4f}{_metric_unit(m.unit)}{threshold_str}")
 
         print("\nReceipt:")
         print(f"  tool_version: {baseline.receipt.tool_version}")
