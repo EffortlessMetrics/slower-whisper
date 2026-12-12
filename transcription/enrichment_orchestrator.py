@@ -271,10 +271,10 @@ def _enrich_directory_impl(
     errors: list[str] = []
     total = len(json_files)
 
-    def report_failure(path: Path, reason: str) -> None:
+    def report_failure(path: Path, reason: str, *, exc_info: bool = False) -> None:
         # A partial batch returns a list of successes. Keep failures visible too.
         message = f"{path.name}: {reason}"
-        logger.warning("%s", message)
+        logger.warning("Enrichment failed for %s", message, exc_info=exc_info)
         errors.append(message)
 
     for idx, json_path in enumerate(json_files, start=1):
@@ -313,7 +313,7 @@ def _enrich_directory_impl(
                 f"Error: {e}"
             ) from e
         except Exception as e:
-            report_failure(json_path, f"Enrichment failed - {e}")
+            report_failure(json_path, str(e), exc_info=True)
 
     if errors and not enriched_transcripts:
         raise EnrichmentError(
