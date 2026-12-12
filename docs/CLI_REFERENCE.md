@@ -13,6 +13,8 @@ Run `slower-whisper --help` for the full set of commands in your installation. T
 
 ---
 
+If a command name is close to a known command, the CLI suggests a spelling on stderr. It exits with status 2 and leaves the correction to you.
+
 ## Installation & Entry Points
 
 ```toml
@@ -273,7 +275,9 @@ slower-whisper cache --clear all
 
 ## Confirming changes
 
-`cache --clear` and `speakers delete` ask for confirmation. So do `samples copy` and `samples generate` when files would be overwritten. Check the target before answering. Only `y` or `yes` proceeds, ignoring case and surrounding whitespace.
+An interactive `cache --clear` stops without prompting if all selected caches are missing or empty. A zero-byte file still counts as an entry. The enrichment total covers the measurements database and its SQLite side files. Other files in that directory remain untouched.
+
+`cache --clear` with content and `speakers delete` ask for confirmation. So do `samples copy` and `samples generate` when files would be overwritten. Check the target before answering. Only `y` or `yes` proceeds, ignoring case and surrounding whitespace.
 
 | Input | Result |
 | --- | --- |

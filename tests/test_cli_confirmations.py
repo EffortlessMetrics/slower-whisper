@@ -141,3 +141,122 @@ def test_interrupt_during_cache_scan_leaves_data(tmp_path, monkeypatch):
     assert main(["cache", "--clear", "whisper"]) == 130
     assert target.read_bytes() == b"keep"
     answer.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("entered", "suggestion"),
+    [
+        ("trancribe", "transcribe"),
+        ("SAMPles", "samples"),
+        ("spekerS", "speakers"),
+        ("benchark", "benchmark"),
+        ("enrihc", "enrich"),
+    ],
+)
+def test_close_command_names_get_stderr_hints_without_execution(entered, suggestion, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main([entered])
+    assert exc.value.code == 2
+    out = capsys.readouterr()
+    assert not out.out
+    assert "invalid choice" in out.err
+    assert f"Did you mean 'slower-whisper {suggestion}'?" in out.err
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["abcd"],
+        ["a" * 100],
+        ["--trancribe"],
+        ["transcribe", "--device", "trancribe"],
+        ["enrich", "--no-such-flag"],
+        ["speakers", "trancribe"],
+    ],
+)
+def test_other_parse_errors_keep_their_original_diagnostic(args, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "error:" in error and "Did you mean" not in error
+
+
+@pytest.fixture
+def cache_home(tmp_path, monkeypatch):
+    root = tmp_path / "cache"
+    monkeypatch.setenv("SLOWER_WHISPER_CACHE_ROOT", str(root))
+    monkeypatch.setenv("HF_HOME", str(root / "hf"))
+    monkeypatch.setenv("TORCH_HOME", str(root / "torch"))
+    monkeypatch.setenv("SLOWER_WHISPER_SAMPLES", str(root / "samples"))
+    return root
+
+
+@pytest.mark.parametrize("selected", ["whisper", "enrichment", "all"])
+def test_empty_interactive_cache_clear_is_read_only(cache_home, selected, monkeypatch, capsys):
+    reply = terminal(monkeypatch, "yes")
+    args = ["cache", "--clear", selected]
+    assert main(args) == 0
+    assert not cache_home.exists()
+    (cache_home / "whisper").mkdir(parents=True)
+    (cache_home / "enrichment").mkdir()
+    unrelated = cache_home / "enrichment/other"
+    unrelated.write_text("stay")
+    before = sorted(cache_home.rglob("*"))
+    assert main(args) == 0
+    assert sorted(cache_home.rglob("*")) == before
+    assert unrelated.read_text() == "stay"
+    reply.assert_not_called()
+    assert capsys.readouterr().out.count("already empty") == 2
+
+
+@pytest.mark.parametrize("kind", ["whisper", "enrichment"])
+def test_zero_byte_entry_still_needs_confirmation(cache_home, kind, monkeypatch):
+    entry = cache_home / kind / "measurements.sqlite3"
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    reply = terminal(monkeypatch, "n")
+    assert main(["cache", "--clear", kind]) == 0
+    assert entry.is_file()
+    reply.assert_called_once()
+    assert "0.0 B" in reply.call_args.args[0]
+
+
+def test_enrichment_reports_only_the_bytes_it_can_clear(cache_home, monkeypatch, capsys):
+    root = cache_home / "enrichment"
+    root.mkdir(parents=True)
+    for suffix in ("", "-shm", "-wal", "-journal"):
+        (root / f"measurements.sqlite3{suffix}").write_bytes(b"123")
+    unrelated = root / "example.data"
+    unrelated.write_bytes(b"other files")
+    assert main(["cache", "--show"]) == 0
+    out = capsys.readouterr().out
+    assert f"{root} (12.0 B)" in out
+    assert "Total:        12.0 B" in out
+    reply = terminal(monkeypatch, "yes")
+    assert main(["cache", "--clear", "enrichment"]) == 0
+    assert "12.0 B" in reply.call_args.args[0]
+    assert list(root.iterdir()) == [unrelated]
+    assert unrelated.read_bytes() == b"other files"
+
+
+def test_cache_size_tolerates_disappearing_database_side_file(cache_home, monkeypatch):
+    from transcription.cli_commands.cache import _cache_size
+
+    root = cache_home / "enrichment"
+    root.mkdir(parents=True)
+    (root / "measurements.sqlite3").write_bytes(b"live")
+    side = root / "measurements.sqlite3-wal"
+    side.write_bytes(b"transient")
+    is_file = type(side).is_file
+
+    def closing(path):
+        present = is_file(path)
+        if path == side:
+            path.unlink()
+        return present
+
+    monkeypatch.setattr(type(side), "is_file", closing)
+    assert _cache_size("enrichment", root) == 4
+    assert not side.exists()

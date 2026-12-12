@@ -2,16 +2,42 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 
-def confirm_action(question: str | Callable[[], str], *, unattended: str) -> int | None:
+class CommandParser(argparse.ArgumentParser):
+    """Leave parsing to argparse and add a hint only for unknown commands."""
+
+    commands: tuple[str, ...] = ()
+
+    def parse_command(self, arguments: Sequence[str]) -> argparse.Namespace:
+        try:
+            return self.parse_args(arguments)
+        except SystemExit as exc:
+            if exc.code == 2 and arguments and not getattr(self, "suggest_on_error", False):
+                self._suggest_command(arguments[0])
+            raise
+
+    def _suggest_command(self, word: str) -> None:
+        if word in self.commands or not word.isalpha() or not 3 <= len(word) <= 32:
+            return
+
+        from difflib import get_close_matches
+
+        matches = get_close_matches(word.lower(), self.commands, n=1, cutoff=0.75)
+        if matches:
+            print(f"Did you mean '{self.prog} {matches[0]}'?", file=sys.stderr)
+
+
+def confirm_action(question: str | Callable[[], str | None], *, unattended: str) -> int | None:
     """Return None only for explicit approval. Otherwise return the command's exit status.
 
     Defer directory walks and conflict listings until a terminal can accept input.
+    A question returning None indicates that no change is necessary.
     """
     try:
         interactive = sys.stdin is not None and sys.stdin.isatty()
@@ -23,6 +49,8 @@ def confirm_action(question: str | Callable[[], str], *, unattended: str) -> int
 
     try:
         prompt = question() if callable(question) else question
+        if prompt is None:
+            return 0
         answer = input(f"{prompt} [y/N] ")
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.", file=sys.stderr)

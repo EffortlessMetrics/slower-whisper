@@ -12,14 +12,40 @@ from .shared import confirm_action, format_size, get_cache_size
 CACHE_NAMES = ("whisper", "emotion", "diarization", "hf", "torch", "samples", "enrichment")
 
 
-def _clear_measurements(root: Path) -> None:
+def _measurement_paths(root: Path) -> tuple[Path, ...]:
     from ..cache import ENRICHMENT_DATABASE
 
+    suffixes = ("", "-shm", "-wal", "-journal")
+    return tuple(root / (ENRICHMENT_DATABASE + suffix) for suffix in suffixes)
+
+
+def _has_contents(key: str, root: Path) -> bool:
+    if key == "enrichment":
+        return any(path.exists() for path in _measurement_paths(root))
+    # Even a zero-byte file is a real entry. Never authorize removal by size.
+    return root.is_dir() and any(root.iterdir())
+
+
+def _cache_size(key: str, root: Path) -> int:
+    if key != "enrichment":
+        return get_cache_size(root)
+    total = 0
+    for path in _measurement_paths(root):
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except FileNotFoundError:
+            # SQLite can remove a side file between inspection and stat.
+            continue
+    return total
+
+
+def _clear_measurements(root: Path) -> None:
     if root.is_symlink():
         raise ValueError("Refusing to clear a linked enrichment directory")
     # This directory may predate the optional cache. Leave unrelated files alone.
-    for suffix in ("", "-shm", "-wal", "-journal"):
-        (root / (ENRICHMENT_DATABASE + suffix)).unlink(missing_ok=True)
+    for path in _measurement_paths(root):
+        path.unlink(missing_ok=True)
     if not any(root.iterdir()):
         root.rmdir()
 
@@ -42,8 +68,8 @@ def handle_cache_command(args: argparse.Namespace) -> int:
         print("slower-whisper cache locations:")
         print(f"  Root:         {paths.root}")
         total = 0
-        for label, path in locations.values():
-            size = get_cache_size(path)
+        for key, (label, path) in locations.items():
+            size = _cache_size(key, path)
             total += size
             print(f"  {label + ':':<14}{path} ({format_size(size)})")
         print(f"\n  Total:        {format_size(total)}")
@@ -52,8 +78,11 @@ def handle_cache_command(args: argparse.Namespace) -> int:
     targets = CACHE_NAMES if args.clear == "all" else (args.clear,)
     if not args.force:
 
-        def question() -> str:
-            size = sum(get_cache_size(locations[key][1]) for key in targets)
+        def question() -> str | None:
+            if not any(_has_contents(key, locations[key][1]) for key in targets):
+                print("Nothing to clear. The selected caches are already empty.")
+                return None
+            size = sum(_cache_size(key, locations[key][1]) for key in targets)
             warning = Colors.red("This cannot be undone.")
             return f"Clear {args.clear} cache ({format_size(size)})? {warning}"
 
