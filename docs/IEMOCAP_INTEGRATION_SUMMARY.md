@@ -296,9 +296,9 @@ for session in Session1 Session2 Session3 Session4 Session5; do
         --output benchmarks/results/iemocap_${session}_both.json
 done
 
-# Aggregate results
-uv run python benchmarks/compare_results.py \
-    benchmarks/results/iemocap_Session*_both.json
+# Pool observations across all sessions in one run
+uv run --locked python benchmarks/eval_emotion.py \
+    --mode both --output benchmarks/results/iemocap_all_both.json
 ```
 
 ## Testing Checklist

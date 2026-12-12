@@ -120,7 +120,7 @@ Use the CLI for standard evaluation and CI gates. The [focused ASR and diarizati
 - `eval_asr_diarization.py`
 - `eval_speaker_utility.py`
 - `eval_summaries.py`
-- `compare_results.py`
+- [Compare retained results](../docs/EVALUATION_LOOP_QUICKREF.md) with `compare_results.py`
 - [Enrichment timing and reports](INTERPRETING_RESULTS.md) with `benchmark_audio_enrich.py` and `results_reporter.py`
 - `throughput.py`
 

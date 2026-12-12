@@ -1,280 +1,42 @@
-# Evaluation Loop Quick Reference
+# Comparing retained benchmark results
 
-This is a quick reference card for the **Claude-driven evaluation loop** workflow. For detailed documentation, see [BENCHMARK_EVALUATION_QUICKSTART.md](BENCHMARK_EVALUATION_QUICKSTART.md).
+Use `benchmarks/compare_results.py` to inspect two saved evaluations without rerunning them. It reads standard benchmark results, focused reports with a `benchmark_result`, enrichment suites, CLI comparisons with a `current_result` and verified version 2 baselines with their source results.
 
----
+## Try a local comparison
 
-## 🎯 The Three-Layer Approach
-
-### Layer 0: Sanity-Check
-**Goal:** Verify the harness works on a tiny sample
+The following commands use the five bundled synthetic conversations. They require no model, audio download, credentials or paid calls.
 
 ```bash
-# Stage 2-3 AMI meetings under benchmarks_root/ami
-# (see docs/AMI_SETUP.md for structure)
-
-# Run minimal test
-uv run python benchmarks/eval_summaries.py --dataset ami --n 2
-
-# Verify: results JSON produced, no crashes, scores look sane
+uv run --locked slower-whisper benchmark run --track semantic --dataset smoke \
+  --mode tags --output results/tags-before.json
+uv run --locked slower-whisper benchmark run --track semantic --dataset smoke \
+  --mode tags --output results/tags-after.json
+uv run --locked python benchmarks/compare_results.py \
+  --before results/tags-before.json --after results/tags-after.json
 ```
 
-### Layer 1: Learn Something
-**Goal:** Establish baseline → iterate with Claude → measure improvement
+On unchanged code the run identities should differ and the nine deterministic tag metrics should agree. For a code comparison, save the first result before your change and repeat the same invocation after it. Keep the inputs, dependencies and model versions fixed. Check the [semantic guide](SEMANTIC_BENCHMARK.md) for the limits of the topic proxy and the other scores.
 
-```bash
-# 1. Establish baseline (10 meetings)
-uv run python benchmarks/eval_summaries.py \
-  --dataset ami --n 10 \
-  --output benchmarks/results/ami_baseline.json \
-  --analyze-failures
+## Read the output
 
-# 2. Review results
-jq '.aggregate_scores, .failure_analysis' benchmarks/results/ami_baseline.json
+The report shows each run ID, the evidence type, measurement status, configuration hashes and sample count. Each measured row has its own unit. The numeric difference is the new value minus the original value. The direction label uses the same metric conventions as the CLI gate. For example, lower word error rate and higher F1 are both improvements.
 
-# 3. Share with Claude + get suggestions
-#    "Coverage is 6.8, missing_info is 60%. How to improve?"
+| Situation | How to interpret it |
+| --- | --- |
+| Same inputs, procedure, configuration and coverage | Compare the measured values of each metric. A change in a single timing observation can reflect noise. |
+| Configuration differs | The tool shows raw differences and withholds direction labels. Inspect the two `config` objects before drawing conclusions. |
+| A metric is absent, null or incompletely covered | That row is unavailable. Other fully measured metrics can still be compared. |
+| Different selected inputs, manifests, splits, procedures, counts or metric units | The command fails. Rerun on one common selection. |
+| Failed, unavailable or simulated run | The command fails. Inspect the original errors, backend and metric reasons. |
+| Historical summary files with only `aggregate_scores` | Two legacy files can show existing scores side by side. The tool marks them unverified and makes no improvement claim. |
 
-# 4. Apply changes (e.g., prompt tweaks in ClaudeSummarizer)
+The tool also fails if no metric can be compared. Its exit status indicates whether a report could be produced. To enforce regression thresholds, use the [benchmark CLI gate](BENCHMARKS.md#baselines).
 
-# 5. Re-run with cache (fast!)
-uv run python benchmarks/eval_summaries.py \
-  --dataset ami --n 10 \
-  --use-cache \
-  --output benchmarks/results/ami_prompt_v2.json
+## Focused evaluations
 
-# 6. Compare
-uv run python benchmarks/compare_results.py \
-  --before benchmarks/results/ami_baseline.json \
-  --after benchmarks/results/ami_prompt_v2.json \
-  --show-failures
+- [Speaker summary comparison](../benchmarks/SPEAKER_ANALYTICS_MVP.md) measures preference between two renderings. The default judge is local lexical overlap.
+- [Enrichment performance](../benchmarks/INTERPRETING_RESULTS.md) reports one measurement per configuration. Match cases by feature mode, duration and requested device. For repeated cases, maintain the same order within each group. Different repetition counts are rejected.
+- [Summary evaluation](../benchmarks/EVALUATION.md#summary-evaluation-eval_summariespy) requires authorized provider access. Add `--show-failures` when both reports have failure analyses. The comparison displays counts without printing meeting IDs or transcript text. Read the retained reports for the analysis sample size and model.
+- [Emotion evaluation](../benchmarks/EVALUATION.md#emotion-evaluation-eval_emotionpy) needs the same session selection and scoring mode on both sides. To get pooled scores across all sessions, run the evaluator with the session option omitted.
 
-# 7. Log results in EVALUATION_LOG.md
-```
-
-### Layer 2: Make It Repeatable
-**Goal:** Formalize experiments, track over time
-
-- Use EVALUATION_LOG.md template for each experiment
-- Git-commit important baselines: `benchmarks/results/ami_baseline_v1.1.0.json`
-- Track code changes alongside result files
-- Build muscle memory for the loop
-
----
-
-## 🔧 Common Commands
-
-### Setup
-
-```bash
-# Check benchmarks directory
-uv run python -c "from transcription.benchmarks import get_benchmarks_root; print(get_benchmarks_root())"
-
-# List available datasets
-uv run python -c "from transcription.benchmarks import list_available_benchmarks; import json; print(json.dumps(list_available_benchmarks(), indent=2))"
-
-# Set API key
-export ANTHROPIC_API_KEY=sk-ant-...
-export HF_TOKEN=hf_...  # For pyannote models
-```
-
-### Running Evaluations
-
-```bash
-# Basic run
-uv run python benchmarks/eval_summaries.py --dataset ami --n 5
-
-# With failure analysis (recommended)
-uv run python benchmarks/eval_summaries.py \
-  --dataset ami --n 10 \
-  --analyze-failures
-
-# Save to specific file
-uv run python benchmarks/eval_summaries.py \
-  --dataset ami --n 10 \
-  --output benchmarks/results/my_experiment.json
-
-# Use cached transcripts (re-score only, fast)
-uv run python benchmarks/eval_summaries.py \
-  --dataset ami --n 10 \
-  --use-cache
-
-# Disable audio cues (A/B test)
-uv run python benchmarks/eval_summaries.py \
-  --dataset ami --n 10 \
-  --no-audio-cues \
-  --use-cache \
-  --output benchmarks/results/no_cues.json
-```
-
-### Comparing Results
-
-```bash
-# Basic comparison
-uv run python benchmarks/compare_results.py \
-  --before benchmarks/results/baseline.json \
-  --after benchmarks/results/improved.json
-
-# With failure details
-uv run python benchmarks/compare_results.py \
-  --before benchmarks/results/baseline.json \
-  --after benchmarks/results/improved.json \
-  --show-failures
-```
-
-### Inspecting Results
-
-```bash
-# Quick scores
-jq '.aggregate_scores' benchmarks/results/my_experiment.json
-
-# Failure analysis
-jq '.failure_analysis' benchmarks/results/my_experiment.json
-
-# Sample-level details
-jq '.results[] | select(.meeting_id == "ES2002a")' benchmarks/results/my_experiment.json
-
-# Find worst cases
-jq '.results | sort_by(.scores.avg_score) | .[0:3] | .[] | {meeting_id, avg_score: .scores.avg_score}' \
-  benchmarks/results/my_experiment.json
-```
-
----
-
-## 📝 Typical Iteration Cycle
-
-### First Run (Establish Baseline)
-
-1. Stage a small AMI subset (5-10 meetings)
-2. Run evaluation with `--analyze-failures`
-3. Save as `ami_baseline.json`
-4. Review aggregate scores and failure categories
-5. Log in EVALUATION_LOG.md
-
-**Time:** ~10-15 minutes (includes transcription)
-
-### Subsequent Runs (Test Changes)
-
-1. Make a change (prompt, config, code)
-2. Run with `--use-cache` (transcription already done)
-3. Save as `ami_prompt_v2.json` (or similar)
-4. Run `compare_results.py`
-5. Log in EVALUATION_LOG.md
-
-**Time:** ~2-5 minutes (scoring only, no transcription)
-
-### Claude Consultation
-
-**What to share:**
-- Aggregate scores (before/after)
-- Failure category breakdown
-- 2-3 worst-case examples (meeting ID + reference + candidate + judge comments)
-- Your hypothesis about what's wrong
-
-**What to ask:**
-- "Coverage is low but faithfulness is high. How to improve coverage without hallucinating?"
-- "missing_info category is 60%. What context am I likely omitting?"
-- "Compare these two summaries from the same meeting. Which better captures the key points?"
-
-**What you get back:**
-- Specific prompt tweaks
-- Context construction suggestions
-- Hypotheses to test
-
----
-
-## 🎓 Tips and Best Practices
-
-### Start Small
-- Use 2-3 meetings for Layer 0 sanity checks
-- Use 5-10 for Layer 1 baseline and iteration
-- Only scale to full test set (50+) when you're confident in the harness
-
-### Use --use-cache Aggressively
-- Transcription is slow (~1-2 min/meeting with diarization)
-- Scoring is fast (~5-10 sec/meeting)
-- Cache lets you iterate on prompts/scoring without re-transcribing
-
-### Git-Commit Baselines
-- When you establish a good baseline, commit the result file
-- Tag important milestones: `git tag ami-baseline-v1.1.0`
-- Makes it easy to compare against historical performance
-
-### Log Everything
-- Use EVALUATION_LOG.md religiously
-- Include: baseline, changes, results, interpretation, next steps
-- Your future self will thank you
-
-### One Change at a Time
-- Don't tweak prompts AND config AND code in one iteration
-- Isolate variables so you know what actually helped
-
-### Compare Apples to Apples
-- Same n_meetings for before/after comparisons
-- Same dataset split (don't compare train vs test)
-- Same model version (unless testing model upgrades)
-
-### Let Claude Surprise You
-- Don't just ask "how to improve coverage"
-- Share failure cases and ask "what patterns do you notice?"
-- Claude might spot things you wouldn't (e.g., "all failures are long meetings")
-
----
-
-## 🔍 Troubleshooting
-
-### "No such dataset: ami"
-- Check `list_available_benchmarks()` output
-- Verify directory structure under `benchmarks_root/ami`
-- See docs/AMI_SETUP.md for expected layout
-
-### "ANTHROPIC_API_KEY not set"
-- `export ANTHROPIC_API_KEY=sk-ant-...`
-- Or add to `.env` file in repo root
-
-### Evaluation crashes mid-run
-- Check individual meeting processing: add `--n 1` to isolate
-- Check logs for specific error (missing audio, bad reference, etc.)
-- Use `--use-cache` to resume without re-transcribing
-
-### Scores seem wrong/random
-- Verify reference summaries are actually loading (`EvalSample.reference_summary`)
-- Check that Claude judge prompt is appropriate for your data
-- Try `--n 2` with meetings you know well to sanity-check
-
-### Too slow
-- Use `--use-cache` after first run
-- Use smaller `--n` for iteration
-- Consider running on GPU-enabled machine for transcription
-
----
-
-## 📚 Related Documentation
-
-- **Full guide:** [docs/BENCHMARK_EVALUATION_QUICKSTART.md](BENCHMARK_EVALUATION_QUICKSTART.md)
-- **AMI setup:** [docs/AMI_SETUP.md](AMI_SETUP.md)
-- **Evaluation details:** [benchmarks/EVALUATION.md](../benchmarks/EVALUATION.md)
-- **Dataset API:** [transcription/benchmarks.py](../transcription/benchmarks.py)
-- **Experiment log:** [EVALUATION_LOG.md](../EVALUATION_LOG.md)
-
----
-
-## 🎯 Quick Win Checklist
-
-Ready to start? Here's the fastest path to your first iteration:
-
-- [ ] Stage 2 AMI meetings (docs/AMI_SETUP.md)
-- [ ] Run: `uv run python benchmarks/eval_summaries.py --dataset ami --n 2`
-- [ ] Verify results JSON looks sane
-- [ ] Expand to 5-10 meetings for baseline
-- [ ] Save as `ami_baseline.json`
-- [ ] Review scores with `jq '.aggregate_scores' ami_baseline.json`
-- [ ] Share with Claude: "Here are my scores and failures. What do you notice?"
-- [ ] Apply one suggested change
-- [ ] Re-run with `--use-cache`
-- [ ] Compare: `compare_results.py --before baseline --after improved`
-- [ ] Log results in EVALUATION_LOG.md
-
-**Time to first iteration:** ~30-45 minutes including AMI setup
-
-🎉 You now have a working evaluation loop!
+Keep the original JSON and the environment details for each run. Detailed reports can include source text, references and model responses. Use the [result schema](BENCHMARKS.md#output-format) to extract the metrics and receipt before sharing a report.
