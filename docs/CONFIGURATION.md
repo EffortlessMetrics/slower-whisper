@@ -1022,8 +1022,11 @@ See [post-processing](POST_PROCESSING.md#integration-with-streaming) for role an
 Use the local keyword rules for an existing transcript with `--enable-semantics`. The corresponding configuration field is `enable_semantic_annotator`.
 
 ```bash
-uv run slower-whisper enrich --enable-semantics --no-enable-emotion --no-enable-prosody
+uv run slower-whisper enrich --enable-semantics --no-enable-speaker-analytics \
+  --no-enable-emotion --no-enable-categorical-emotion --no-enable-prosody
 ```
+
+This command only needs the transcript JSON. With all three audio features off, the CLI and Python entry points can update annotations without an audio file. Existing audio measurements stay intact. A dry run labels a planned update without a matching audio file as `transcript only`. The single-transcript Python function still takes an audio path but opens it only when extracting features.
 
 The annotator writes `keywords`, `risk_tags`, `tags` and `actions` under `annotations.semantic`. Matches can include the source segment ID. For example, a segment containing the word “price” contributes the keyword `price` and the risk tag `pricing`. These are rule matches. They do not establish a speaker's intent.
 

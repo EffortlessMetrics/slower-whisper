@@ -105,15 +105,16 @@ def _transcription(paths: Paths, config: TranscriptionConfig) -> Iterator[_Entry
 def _enrichment(paths: Paths, config: EnrichmentConfig) -> Iterator[_Entry]:
     for path in sorted(paths.json_dir.glob("*.json")):
         wav = paths.norm_dir / f"{path.stem}.wav"
-        if not wav.is_file():
-            yield _Entry(path, "error", error=f"Missing audio {wav.name}")
-            continue
         try:
             action = _batch_plan.enrichment_action(writers.load_transcript_from_json(path), config)
         except Exception as exc:
             yield _Entry(path, "error", error=f"Cannot load transcript ({exc})")
             continue
-        yield _Entry(path, action, wav)
+        if action == "enrich" and not wav.is_file():
+            yield _Entry(path, "error", error=f"Missing audio {wav.name}")
+            continue
+        audio = wav if _batch_plan.audio_requested(config) and wav.is_file() else None
+        yield _Entry(path, action, audio)
 
 
 def preview(root: Path, config: TranscriptionConfig | EnrichmentConfig) -> int:
@@ -136,9 +137,12 @@ def preview(root: Path, config: TranscriptionConfig | EnrichmentConfig) -> int:
         elif item.action == "skip":
             skipped += 1
             print(label)
+        elif item.audio is None:
+            planned += 1
+            print(f"{label} — transcript only")
         else:
             planned += 1
-            seconds = _duration(item.audio) if item.audio is not None else None
+            seconds = _duration(item.audio)
             if seconds is None:
                 unknown += 1
                 print(f"{label} — duration unknown")

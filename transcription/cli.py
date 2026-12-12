@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import shlex
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -820,9 +821,10 @@ def _handle_transcribe_command(args: argparse.Namespace) -> int:
     # Suggest next steps if any files were successfully processed
     if result.processed > 0 or result.skipped > 0 or result.diarized_only > 0:
         print(f"\n{Colors.bold('Next steps:')}")
-        # Include --root if non-default to make the command copy-pasteable
-        root_arg = f" --root {root}" if root != Path(".") else ""
-        print(f"  Run stage 2 enrichment:  {Colors.cyan(f'slower-whisper enrich{root_arg}')}")
+        command = ["slower-whisper", "enrich"]
+        if root != Path("."):
+            command.extend(("--root", str(root.resolve())))
+        print(f"  Run stage 2 enrichment:  {Colors.cyan(shlex.join(command))}")
 
     if result.failed > 0:
         return 1
@@ -841,8 +843,12 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
 
         return preview(Path(args.root), enrich_cfg)
 
-    # Resolve "auto" device for emotion inference (uses torch, not ctranslate2)
-    if enrich_cfg.device in (None, "auto"):
+    # Resolve the emotion device only if a file needs a new audio pass.
+    def prepare_emotion_device() -> None:
+        if not (enrich_cfg.enable_emotion or enrich_cfg.enable_categorical_emotion):
+            return
+        if enrich_cfg.device not in (None, "auto"):
+            return
         resolved = resolve_device("auto", backend="torch")
         enrich_cfg.device = resolved.device
         if resolved.is_fallback:
@@ -881,6 +887,7 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
     skipped_count = 0
     failed_count = 0
     failures = []  # Track failures with details
+    example: Path | None = None
 
     for idx, json_path in enumerate(json_files, start=1):
         logger.info("[%d/%d] %s", idx, total_files, json_path.name)
@@ -888,21 +895,23 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
             stem = json_path.stem
             wav_path = audio_dir / f"{stem}.wav"
 
-            if not wav_path.is_file():
-                error_msg = f"Audio file not found: {wav_path}"
-                logger.warning(f"Audio file not found for {json_path.name}: {wav_path}")
-                failed_count += 1
-                failures.append((json_path.name, error_msg))
-                continue
-
             transcript = load_transcript_from_json(json_path)
-            if enrichment_action(transcript, enrich_cfg) == "skip":
+            action = enrichment_action(transcript, enrich_cfg)
+            if action == "skip":
                 skipped_count += 1
+                if example is None:
+                    example = json_path
                 continue
+            if action == "enrich":
+                if not wav_path.is_file():
+                    raise EnrichmentError(f"Audio file not found: {wav_path}")
+                prepare_emotion_device()
 
             enriched = api_module.enrich_transcript(transcript, wav_path, enrich_cfg)
             write_json(enriched, json_path)
             enriched_count += 1
+            if example is None:
+                example = json_path
 
         except Exception as e:
             error_msg = str(e)
@@ -928,22 +937,10 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
         if len(failures) > 5:
             print(f"  ... and {len(failures) - 5} more")
 
-    # Suggest next steps
-    if enriched_count > 0 or skipped_count > 0:
+    if example is not None:
         print(f"\n{Colors.bold('Next steps:')}")
-
-        # Pick an example file for the suggestion
-        example_file = "path/to/transcript.json"
-        if json_files:
-            target = json_files[0]
-            try:
-                example_file = str(target.relative_to(Path.cwd()))
-            except ValueError:
-                example_file = str(target)
-
-        print(
-            f"  Export transcripts:      {Colors.cyan(f'slower-whisper export {example_file} --format csv')}"
-        )
+        command = ["slower-whisper", "export", str(example.resolve()), "--format", "csv"]
+        print(f"  Export transcripts:      {Colors.cyan(shlex.join(command))}")
 
     if failed_count > 0:
         return 1

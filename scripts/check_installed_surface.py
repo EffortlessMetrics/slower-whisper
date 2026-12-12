@@ -232,6 +232,7 @@ def exercise(
                 "test_pipeline_surface_parity.py",
                 "test_normalization_recovery.py",
                 "test_cli_dry_run.py",
+                "test_transcript_only.py",
                 "test_provenance_surfaces.py",
                 "test_surface_parity.py",
                 # VAD, one-writer transport, replay, reconnect and the client.

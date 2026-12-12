@@ -53,22 +53,31 @@ def resume_actions(transcript: Transcript, config: TranscriptionConfig | None) -
     return diarize, config.enable_chunking
 
 
+def audio_requested(config: EnrichmentConfig) -> bool:
+    """Only these three feature families require reading the waveform."""
+    return config.enable_prosody or config.enable_emotion or config.enable_categorical_emotion
+
+
 def enrichment_action(
     transcript: Transcript,
     config: EnrichmentConfig,
     turns_have_metadata: TurnsHaveMetadataFn = _turns_have_metadata,
 ) -> Literal["enrich", "metadata", "skip"]:
     """Choose one action for the CLI, read-only preview and both Python entry points."""
-    if (
-        not config.skip_existing
+    refresh = not config.skip_existing
+    if audio_requested(config) and (
+        refresh
         or not transcript.segments
         or any(segment.audio_state is None for segment in transcript.segments)
     ):
         return "enrich"
     if (
-        (config.enable_turn_metadata and not turns_have_metadata(transcript.turns))
-        or (config.enable_speaker_stats and not transcript.speaker_stats)
-        or (config.enable_semantic_annotator and not (transcript.annotations or {}).get("semantic"))
+        (config.enable_turn_metadata and (refresh or not turns_have_metadata(transcript.turns)))
+        or (config.enable_speaker_stats and (refresh or not transcript.speaker_stats))
+        or (
+            config.enable_semantic_annotator
+            and (refresh or not (transcript.annotations or {}).get("semantic"))
+        )
         or config.post_processing_enabled
     ):
         return "metadata"
