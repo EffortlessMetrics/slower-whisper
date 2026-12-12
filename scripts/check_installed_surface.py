@@ -116,6 +116,8 @@ def exercise(
                 "test_asr_vad_negotiation.py",
                 "test_streaming_pcm.py",
                 "test_audio_health.py",
+                "test_exporters.py",
+                "test_readable_exports.py",
                 "test_store_blank_text.py",
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
