@@ -34,6 +34,7 @@ This guide covers how to configure slower-whisper for transcription (Stage 1) an
 
 | Option | Type | Default | CLI Flag | Env Variable | Description |
 |--------|------|---------|----------|--------------|-------------|
+| `use_cache` | bool | `false` | `--cache / --no-cache` | `SLOWER_WHISPER_ENRICH_USE_CACHE` | [Reuse derived segment measurements](#reuse-segment-measurements) |
 | `max_workers` | int | `1` | `--max-workers` | `SLOWER_WHISPER_ENRICH_MAX_WORKERS` | Concurrent segment reads and prosody measurements, 1 to 32 |
 | `skip_existing` | bool | `true` | `--skip-existing` | `SLOWER_WHISPER_ENRICH_SKIP_EXISTING` | Reuse existing audio features and fill missing annotations |
 | `enable_prosody` | bool | `true` | `--enable-prosody` | `SLOWER_WHISPER_ENRICH_ENABLE_PROSODY` | Extract pitch/energy/rate |
@@ -46,6 +47,31 @@ This guide covers how to configure slower-whisper for transcription (Stage 1) an
 | `pause_threshold` | float | `null` | `--pause-threshold` | `SLOWER_WHISPER_ENRICH_PAUSE_THRESHOLD` | Split turns on pauses (seconds) |
 | `dimensional_model_name` | string | `null` | N/A | `SLOWER_WHISPER_ENRICH_DIMENSIONAL_MODEL_NAME` | Override emotion model |
 | `categorical_model_name` | string | `null` | N/A | `SLOWER_WHISPER_ENRICH_CATEGORICAL_MODEL_NAME` | Override categorical model |
+
+### Reuse segment measurements
+
+Disk reuse is **off by default**. Turn it on for recordings you are allowed to retain derived speech and emotion data for. Use a private, local `SLOWER_WHISPER_CACHE_ROOT`. The cache is shared across projects using the same root. It is not encrypted.
+
+```bash
+# First run and repeat on a project copy. Both revisit completed transcripts.
+slower-whisper enrich --root ./meeting --cache --no-skip-existing
+slower-whisper enrich --root ./meeting --cache --no-skip-existing
+
+# Recompute without reading or updating the measurement cache.
+slower-whisper enrich --root ./meeting --no-cache --no-skip-existing
+
+# Inspect usage, then remove cached measurements after stopping active jobs.
+slower-whisper cache --show
+slower-whisper cache --clear enrichment
+```
+
+`--skip-existing` is a separate decision. Its default preserves complete transcript features. When only annotations are missing, the command adds those without an audio pass. In Python use `EnrichmentConfig(use_cache=True, skip_existing=False)` to revisit existing measurements. A dry run never populates the cache.
+
+The cache at `$SLOWER_WHISPER_CACHE_ROOT/enrichment/measurements.sqlite3` (normally `~/.cache/slower-whisper/enrichment/`) contains a digest key, a checksum and the derived prosody and emotion values. It omits recordings, segment text, file paths and rendered annotations. Treat the measurements as sensitive. At most 10,000 recent insertions are retained, each with a payload of up to 32 KiB. Clearing this database leaves the original transcripts and model downloads in place.
+
+Each lookup still reads the decoded segment. The key covers mono float32 samples, sample rate, text when estimating speech rate, enabled features, measurement and package versions, relevant backend versions and the emotion device and models in use. Local checkpoints are identified by file contents. Hub models use the locally installed revision, resolving the configuration on a cold model cache. Inference uses that same revision. After updating a checkpoint, the changed identity produces a miss. To refresh a remote model, run once with `--no-cache --no-skip-existing` in a fresh process with network access.
+
+Moving a file or changing its worker count does not invalidate a measurement. Speaker baselines, relative levels, rendering and subsequent annotations are recalculated in the current transcript. Failed or partial extractions are retried. Invalid cache rows count as misses. Unavailable storage falls back to ordinary extraction. Inspect `meta.audio_enrichment.cache` for hits, misses, writes and errors, or `{"bypassed": true}` if no cache could be opened.
 
 ### Emotion checkpoints
 
@@ -277,6 +303,7 @@ Environment variables override defaults but are overridden by config files and C
 
 | Variable | Type | Example | Notes |
 |----------|------|---------|-------|
+| `SLOWER_WHISPER_ENRICH_USE_CACHE` | bool | `true`, `false` | Store derived segment measurements on disk, default off |
 | `SLOWER_WHISPER_ENRICH_MAX_WORKERS` | int | `2` | [Segment concurrency](PERFORMANCE.md#segment-enrichment) from 1 to 32, default 1 |
 | `SLOWER_WHISPER_ENRICH_SKIP_EXISTING` | bool | `true`, `1`, `yes` | Reuse existing audio features and fill missing annotations |
 | `SLOWER_WHISPER_ENRICH_ENABLE_PROSODY` | bool | `true`, `false` | Enable prosody extraction |

@@ -70,6 +70,7 @@ class EnrichmentConfig:
     pause_threshold: float | None = None  # Minimum pause (seconds) to split turns
 
     max_workers: int = 1
+    use_cache: bool = False
 
     # Internal field to track which config values were explicitly set
     _source_fields: set[str] = field(default_factory=set, init=False, repr=False)
@@ -77,6 +78,8 @@ class EnrichmentConfig:
     def __post_init__(self):
         """Validate configuration values."""
         validate_workers(self.max_workers)
+        if not isinstance(self.use_cache, bool):
+            raise ConfigurationError("use_cache must be a boolean")
         if self.pause_threshold is not None and self.pause_threshold < 0.0:
             raise ConfigurationError(f"pause_threshold must be >= 0.0, got {self.pause_threshold}")
         if self.turn_taking_policy not in ("aggressive", "balanced", "conservative"):
@@ -140,6 +143,7 @@ class EnrichmentConfig:
         # Validate boolean fields
         bool_fields = [
             "skip_existing",
+            "use_cache",
             "enable_prosody",
             "enable_emotion",
             "enable_categorical_emotion",
@@ -203,6 +207,7 @@ class EnrichmentConfig:
         - {prefix}ENABLE_SPEAKER_STATS -> enable_speaker_stats
         - {prefix}DEVICE -> device
         - {prefix}MAX_WORKERS -> max_workers
+        - {prefix}USE_CACHE -> use_cache
         - {prefix}DIMENSIONAL_MODEL_NAME -> dimensional_model_name
         - {prefix}CATEGORICAL_MODEL_NAME -> categorical_model_name
 
@@ -226,6 +231,7 @@ class EnrichmentConfig:
         # Boolean fields
         bool_mapping = {
             "SKIP_EXISTING": "skip_existing",
+            "USE_CACHE": "use_cache",
             "ENABLE_PROSODY": "enable_prosody",
             "ENABLE_EMOTION": "enable_emotion",
             "ENABLE_CATEGORICAL_EMOTION": "enable_categorical_emotion",

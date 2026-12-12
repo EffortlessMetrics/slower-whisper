@@ -5,6 +5,8 @@ This module provides both dimensional (valence/arousal) and categorical emotion
 classification for audio segments.
 """
 
+from __future__ import annotations
+
 import logging
 import os
 import threading
@@ -13,6 +15,8 @@ from typing import Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
+
+from ._emotion_source import EmotionSources, identify_checkpoint
 
 
 class EmotionRecognizerLike(Protocol):
@@ -90,15 +94,45 @@ def _clamp01(value: float) -> float:
     return value
 
 
-def _load_checkpoint(name: str, *, dimensional: bool, cache_dir: str) -> Any:
+def _load_checkpoint(
+    name: str, *, dimensional: bool, cache_dir: str, revision: str | None = None
+) -> Any:
     from ._emotion_model import load_checkpoint
 
-    return load_checkpoint(name, dimensional=dimensional, cache_dir=cache_dir)
+    return load_checkpoint(name, dimensional=dimensional, cache_dir=cache_dir, revision=revision)
 
 
 def _model_name(name: str | None, kind: str, default: str) -> str:
     value = name or os.getenv(f"SLOWER_WHISPER_ENRICH_{kind}_MODEL_NAME")
     return value if value and value.lower() != "none" else default
+
+
+def _device_name(device: str | None) -> str:
+    if device is None or device == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return device
+
+
+def identify_emotion_sources(
+    device: str | None,
+    dimensional: bool,
+    categorical: bool,
+    dimensional_model_name: str | None,
+    categorical_model_name: str | None,
+) -> EmotionSources:
+    """Bind cache keys and inference to the same model snapshots."""
+    from .cache import CachePaths
+
+    if not EMOTION_AVAILABLE:
+        raise RuntimeError("Cannot identify unavailable emotion models")
+    root = CachePaths.from_env().emotion_root
+    dim = _model_name(dimensional_model_name, "DIMENSIONAL", EmotionRecognizer.DIMENSIONAL_MODEL)
+    cat = _model_name(categorical_model_name, "CATEGORICAL", EmotionRecognizer.CATEGORICAL_MODEL)
+    return EmotionSources(
+        _device_name(device),
+        identify_checkpoint(dim, root) if dimensional else None,
+        identify_checkpoint(cat, root) if categorical else None,
+    )
 
 
 class EmotionRecognizer:
@@ -126,6 +160,7 @@ class EmotionRecognizer:
         device: str | None = None,
         dimensional_model_name: str | None = None,
         categorical_model_name: str | None = None,
+        sources: EmotionSources | None = None,
     ) -> None:
         """Initialize recognizer with lazy loading."""
         if not EMOTION_AVAILABLE:
@@ -137,9 +172,8 @@ class EmotionRecognizer:
         self._dimensional_feature_extractor: Any | None = None
         self._categorical_model: Any | None = None
         self._categorical_feature_extractor: Any | None = None
-        self._device = (
-            ("cuda" if torch.cuda.is_available() else "cpu") if device in (None, "auto") else device
-        )
+        self._sources = sources
+        self._device = sources.device if sources else _device_name(device)
         self._dimensional_name = _model_name(
             dimensional_model_name, "DIMENSIONAL", self.DIMENSIONAL_MODEL
         )
@@ -155,8 +189,17 @@ class EmotionRecognizer:
         from .cache import CachePaths
 
         cache_dir = str(CachePaths.from_env().ensure_dirs().emotion_root)
-        extractor = Wav2Vec2FeatureExtractor.from_pretrained(name, cache_dir=cache_dir)
-        model = _load_checkpoint(name, dimensional=dimensional, cache_dir=cache_dir)
+        revision = None
+        if self._sources is not None:
+            source = self._sources.dimensional if dimensional else self._sources.categorical
+            if source is not None:
+                name, revision = source.name, source.revision
+        extractor = Wav2Vec2FeatureExtractor.from_pretrained(
+            name, cache_dir=cache_dir, revision=revision
+        )
+        model = _load_checkpoint(
+            name, dimensional=dimensional, cache_dir=cache_dir, revision=revision
+        )
         return extractor, model.to(self._device).eval()
 
     def _load_dimensional_model(self) -> None:
@@ -461,7 +504,7 @@ _recognizer_instance: EmotionRecognizerLike | None = None
 _recognizer_lock = threading.Lock()
 
 
-_recognizer_profile: tuple[str | None, str, str, bool] | None = None
+_recognizer_profile: tuple[str | None, str, str, bool, EmotionSources | None] | None = None
 
 
 def get_emotion_recognizer(
@@ -469,6 +512,7 @@ def get_emotion_recognizer(
     device: str | None = None,
     dimensional_model_name: str | None = None,
     categorical_model_name: str | None = None,
+    sources: EmotionSources | None = None,
 ) -> EmotionRecognizerLike:
     """Reuse one lazy recognizer only for the same model and device profile.
 
@@ -478,12 +522,15 @@ def get_emotion_recognizer(
     global _recognizer_instance, _recognizer_profile
     dim = _model_name(dimensional_model_name, "DIMENSIONAL", EmotionRecognizer.DIMENSIONAL_MODEL)
     cat = _model_name(categorical_model_name, "CATEGORICAL", EmotionRecognizer.CATEGORICAL_MODEL)
-    profile = (device, dim, cat, EMOTION_AVAILABLE)
+    profile = (device, dim, cat, EMOTION_AVAILABLE, sources)
     with _recognizer_lock:
         if _recognizer_instance is None or profile != _recognizer_profile:
             if EMOTION_AVAILABLE:
                 _recognizer_instance = EmotionRecognizer(
-                    device=device, dimensional_model_name=dim, categorical_model_name=cat
+                    device=device,
+                    dimensional_model_name=dim,
+                    categorical_model_name=cat,
+                    sources=sources,
                 )
             else:
                 logger.warning("Emotion dependencies unavailable; using dummy recognizer")

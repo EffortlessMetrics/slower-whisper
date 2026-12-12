@@ -143,6 +143,7 @@ slower-whisper enrich --help
 | `--root PATH` | `.` | Project root |
 | `--dry-run` | Off | List planned work, skips, failures and estimated audio duration without writing outputs |
 | `--config FILE` | `None` | Enrichment config JSON (merged with env + CLI) |
+| `--cache / --no-cache` | Off | [Reuse derived measurements](CONFIGURATION.md#reuse-segment-measurements) on disk. To revisit complete transcripts also pass `--no-skip-existing` |
 | `--max-workers N` | `1` | Limit [concurrent segment reads and prosody calculations](PERFORMANCE.md#segment-enrichment) to 1–32. Emotion inference stays serial |
 | `--skip-existing / --no-skip-existing` | `True` | Reuse complete audio features and fill missing requested annotations |
 | `--enable-prosody / --no-enable-prosody` | `True` | Extract prosody features |
@@ -208,7 +209,7 @@ otherwise. The command prints the output path when it succeeds.
 
 ## Command: `slower-whisper cache`
 
-Inspect or clear model caches (Whisper, emotion, diarization, HuggingFace, Torch, samples).
+Inspect model, sample and enrichment caches. Stop active jobs before clearing their caches. Clearing a cache does not delete transcript outputs. Use `--force` to confirm removal in a non-interactive session.
 
 ```bash
 # Show cache locations and sizes
@@ -216,6 +217,7 @@ slower-whisper cache --show
 
 # Clear specific caches
 slower-whisper cache --clear whisper
+slower-whisper cache --clear enrichment
 slower-whisper cache --clear all
 ```
 

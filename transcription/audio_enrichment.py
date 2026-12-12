@@ -12,6 +12,8 @@ The orchestrator handles extraction failures gracefully, logs errors, and
 returns partial results when some features cannot be extracted.
 """
 
+from __future__ import annotations
+
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,10 +23,18 @@ from typing import Any
 import numpy as np
 
 from ._concurrency import ordered_results
+from ._emotion_source import EmotionSources
 from .audio_rendering import render_audio_state
 from .audio_utils import AudioSegmentExtractor
-from .emotion import DummyEmotionRecognizer, EmotionRecognizerLike, get_emotion_recognizer
+from .emotion import (
+    DummyEmotionRecognizer,
+    EmotionRecognizerLike,
+    get_emotion_recognizer,
+    identify_emotion_sources,
+)
+from .enrichment_cache import EnrichmentCache, open_cache
 from .enrichment_config import validate_workers
+from .exceptions import ConfigurationError
 from .models import AUDIO_STATE_VERSION, Segment, Transcript
 from .prosody import apply_prosody_levels, baseline_from_prosody, extract_prosody
 
@@ -36,6 +46,7 @@ class _Measurement:
     state: dict[str, Any]
     audio: np.ndarray | None = None
     rate: int = 0
+    cache_key: bytes | None = None
 
 
 def _empty_state() -> dict[str, Any]:
@@ -60,6 +71,8 @@ def _measure(
     segment: Segment,
     enable_prosody: bool,
     speaker_baseline: dict[str, Any] | None = None,
+    *,
+    cache: EnrichmentCache | None = None,
 ) -> _Measurement:
     """Read one segment and measure prosody. Workers never own models or mutate the transcript."""
     audio_state = _empty_state()
@@ -89,6 +102,20 @@ def _measure(
         audio_state["extraction_status"]["errors"].append(error_msg)
         return _Measurement(audio_state)
 
+    key = None
+    if cache is not None:
+        key, features = cache.lookup(audio_data, sample_rate, segment.text)
+        if features is not None:
+            audio_state.update(features)
+            status = audio_state["extraction_status"]
+            if enable_prosody:
+                status["prosody"] = "success"
+            if cache.sources and cache.sources.dimensional:
+                status["emotion_dimensional"] = "success"
+            if cache.sources and cache.sources.categorical:
+                status["emotion_categorical"] = "success"
+            return _Measurement(audio_state)
+
     # Extract prosodic features
     if enable_prosody:
         try:
@@ -110,7 +137,7 @@ def _measure(
             audio_state["extraction_status"]["prosody"] = "failed"
             audio_state["extraction_status"]["errors"].append(error_msg)
 
-    return _Measurement(audio_state, audio_data, sample_rate)
+    return _Measurement(audio_state, audio_data, sample_rate, key)
 
 
 def _add_emotion(
@@ -271,6 +298,58 @@ def enrich_segment_audio(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _MeasurementPlan:
+    """Separate measurement and model selection from transcript-wide normalization."""
+
+    prosody: bool
+    dimensional: bool
+    categorical: bool
+    device: str | None
+    dimensional_model: str | None
+    categorical_model: str | None
+
+    def identify_models(self) -> EmotionSources | None:
+        if not self.dimensional and not self.categorical:
+            return None
+        return identify_emotion_sources(
+            self.device,
+            self.dimensional,
+            self.categorical,
+            self.dimensional_model,
+            self.categorical_model,
+        )
+
+    def collect(
+        self,
+        segments: list[Segment],
+        extractor: AudioSegmentExtractor,
+        path: Path,
+        workers: int,
+        cache: EnrichmentCache | None,
+    ) -> None:
+        def measure(segment: Segment) -> _Measurement:
+            return _measure(extractor, path, segment, self.prosody, cache=cache)
+
+        recognizer = None
+        measurements = ordered_results(measure, segments, workers=workers)
+        for segment, result in zip(segments, measurements, strict=True):
+            if result.audio is not None and (self.dimensional or self.categorical):
+                if recognizer is None:
+                    recognizer = get_emotion_recognizer(
+                        device=self.device,
+                        dimensional_model_name=self.dimensional_model,
+                        categorical_model_name=self.categorical_model,
+                        sources=cache.sources if cache else None,
+                    )
+                _add_emotion(result, segment, self.dimensional, self.categorical, recognizer)
+            if cache and result.cache_key is not None:
+                cache.save(result.cache_key, result.state)
+            segment.audio_state = result.state
+            # Only compact feature dictionaries survive until the baseline pass.
+            del result
+
+
 def enrich_transcript_audio(
     transcript: Transcript,
     wav_path: Path,
@@ -280,6 +359,7 @@ def enrich_transcript_audio(
     compute_baseline: bool = True,
     *,
     max_workers: int = 1,
+    use_cache: bool = False,
     device: str | None = None,
     dimensional_model_name: str | None = None,
     categorical_model_name: str | None = None,
@@ -300,6 +380,7 @@ def enrich_transcript_audio(
         compute_baseline: Use the existing sample of segments for relative levels.
         max_workers: Limit concurrent audio reads and prosody measurements. Model
                      calls remain on the calling thread. One runs serially.
+        use_cache: Persist derived measurements locally. Off by default.
         device: Emotion device. When omitted, select CUDA if available.
         dimensional_model_name: Compatible dimensional checkpoint ID or directory.
         categorical_model_name: Compatible categorical checkpoint ID or directory.
@@ -331,6 +412,8 @@ def enrich_transcript_audio(
         [audio: neutral]
     """
     validate_workers(max_workers)
+    if not isinstance(use_cache, bool):
+        raise ConfigurationError("use_cache must be a boolean")
     if not transcript.segments:
         logger.warning("Transcript has no segments to enrich")
         return transcript
@@ -343,6 +426,7 @@ def enrich_transcript_audio(
         enable_categorical_emotion,
     )
 
+    stats: dict[str, int] | None = None
     # The extractor shares file metadata only. Each read opens its own soundfile handle.
     try:
         shared_extractor = AudioSegmentExtractor(wav_path)
@@ -357,27 +441,21 @@ def enrich_transcript_audio(
                 f"Failed to extract audio segment: {exc}"
             )
     else:
-
-        def measure(segment: Segment) -> _Measurement:
-            return _measure(shared_extractor, wav_path, segment, enable_prosody)
-
-        recognizer = None
         workers = min(max_workers, len(transcript.segments))
-        measurements = ordered_results(measure, transcript.segments, workers=workers)
-        for segment, measured in zip(transcript.segments, measurements, strict=True):
-            if measured.audio is not None and (enable_emotion or enable_categorical_emotion):
-                if recognizer is None:
-                    recognizer = get_emotion_recognizer(
-                        device=device,
-                        dimensional_model_name=dimensional_model_name,
-                        categorical_model_name=categorical_model_name,
-                    )
-                _add_emotion(
-                    measured, segment, enable_emotion, enable_categorical_emotion, recognizer
-                )
-            segment.audio_state = measured.state
-            # Only compact feature dictionaries survive until the baseline pass.
-            del measured
+        plan = _MeasurementPlan(
+            enable_prosody,
+            enable_emotion,
+            enable_categorical_emotion,
+            device,
+            dimensional_model_name,
+            categorical_model_name,
+        )
+        with open_cache(
+            enabled=use_cache, acoustic=plan.prosody, resolve_models=plan.identify_models
+        ) as cache:
+            plan.collect(transcript.segments, shared_extractor, wav_path, workers, cache)
+            if cache:
+                stats = cache.stats
 
     speaker_baseline: dict[str, Any] | None = None
     baseline_error: str | None = None
@@ -440,6 +518,9 @@ def enrich_transcript_audio(
         "speaker_baseline_computed": speaker_baseline is not None,
         "speaker_baseline": speaker_baseline,
     }
+
+    if use_cache:
+        enrichment_meta["cache"] = stats if stats is not None else {"bypassed": True}
 
     # Include baseline error if baseline computation failed
     if baseline_error is not None:

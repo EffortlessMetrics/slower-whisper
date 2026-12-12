@@ -20,6 +20,7 @@ from pathlib import Path
 from . import __version__
 from . import api as api_module
 from .benchmark_cli import build_benchmark_parser, handle_benchmark_command
+from .cli_commands.cache import CACHE_NAMES, handle_cache_command
 from .cli_commands.shared import (
     default_export_path,
     format_size,
@@ -277,6 +278,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to EnrichmentConfig JSON file. Precedence: CLI flags > config file > env vars > defaults.",
     )
     p_enrich.add_argument(
+        "--cache",
+        dest="use_cache",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Keep derived segment measurements on disk for reuse (default off). Use --no-skip-existing to revisit complete transcripts.",
+    )
+    p_enrich.add_argument(
         "--max-workers",
         type=int,
         default=None,
@@ -364,7 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ============================================================================
     p_cache = subparsers.add_parser(
         "cache",
-        help="Inspect or clear model caches.",
+        help="Inspect or clear model and enrichment caches.",
     )
 
     cache_group = p_cache.add_mutually_exclusive_group(required=True)
@@ -375,7 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cache_group.add_argument(
         "--clear",
-        choices=["all", "whisper", "emotion", "diarization", "hf", "torch", "samples"],
+        choices=("all", *CACHE_NAMES),
         help="Clear selected cache.",
     )
     p_cache.add_argument(
@@ -694,6 +702,8 @@ def _config_from_enrich_args(args: argparse.Namespace) -> EnrichmentConfig:
     # Extract CLI overrides into a dict (only non-None values)
     cli_overrides = {}
 
+    if args.use_cache is not None:
+        cli_overrides["use_cache"] = args.use_cache
     if args.max_workers is not None:
         cli_overrides["max_workers"] = args.max_workers
     if args.skip_existing is not None:
@@ -740,98 +750,8 @@ def _format_size(bytes_size: int) -> str:
 
 
 def _handle_cache_command(args: argparse.Namespace) -> int:
-    """Handle cache subcommand: --show or --clear."""
-    import shutil
-
-    from .cache import CachePaths
-    from .samples import get_samples_cache_dir
-
-    paths = CachePaths.from_env().ensure_dirs()
-    samples_dir = get_samples_cache_dir()
-
-    if args.show:
-        print("slower-whisper cache locations:")
-        print(f"  Root:         {paths.root}")
-        print(f"  HF_HOME:      {paths.hf_home} ({_format_size(_get_cache_size(paths.hf_home))})")
-        print(
-            f"  TORCH_HOME:   {paths.torch_home} ({_format_size(_get_cache_size(paths.torch_home))})"
-        )
-        print(
-            f"  Whisper:      {paths.whisper_root} ({_format_size(_get_cache_size(paths.whisper_root))})"
-        )
-        print(
-            f"  Emotion:      {paths.emotion_root} ({_format_size(_get_cache_size(paths.emotion_root))})"
-        )
-        print(
-            f"  Diarization:  {paths.diarization_root} ({_format_size(_get_cache_size(paths.diarization_root))})"
-        )
-        print(f"  Samples:      {samples_dir} ({_format_size(_get_cache_size(samples_dir))})")
-        total = sum(
-            [
-                _get_cache_size(paths.hf_home),
-                _get_cache_size(paths.torch_home),
-                _get_cache_size(paths.whisper_root),
-                _get_cache_size(paths.emotion_root),
-                _get_cache_size(paths.diarization_root),
-                _get_cache_size(samples_dir),
-            ]
-        )
-        print(f"\n  Total:        {_format_size(total)}")
-        return 0
-
-    if args.clear:
-        # Build targets list first so we can show size in confirmation
-        targets = []
-        if args.clear == "all":
-            targets = [
-                ("Whisper", paths.whisper_root),
-                ("Emotion", paths.emotion_root),
-                ("Diarization", paths.diarization_root),
-                ("HF", paths.hf_home),
-                ("Torch", paths.torch_home),
-                ("Samples", samples_dir),
-            ]
-        elif args.clear == "whisper":
-            targets = [("Whisper", paths.whisper_root)]
-        elif args.clear == "emotion":
-            targets = [("Emotion", paths.emotion_root)]
-        elif args.clear == "diarization":
-            targets = [("Diarization", paths.diarization_root)]
-        elif args.clear == "hf":
-            targets = [("HF", paths.hf_home)]
-        elif args.clear == "torch":
-            targets = [("Torch", paths.torch_home)]
-        elif args.clear == "samples":
-            targets = [("Samples", samples_dir)]
-
-        if not args.force:
-            if not sys.stdin.isatty():
-                print(
-                    f"Error: Cache clear requires --force in non-interactive mode.\n"
-                    f"Run with: slower-whisper cache --clear {args.clear} --force",
-                    file=sys.stderr,
-                )
-                return 1
-
-            # Only calculate size when prompting (skip expensive traversal when --force)
-            total_size = sum(_get_cache_size(path) for _, path in targets)
-            size_str = _format_size(total_size)
-            warning = Colors.red("This cannot be undone.")
-            confirm = input(f"Clear {args.clear} cache ({size_str})? {warning} [y/N] ")
-            if confirm.lower() not in ("y", "yes"):
-                print("Aborted.")
-                return 0
-
-        for name, target in targets:
-            if target.exists():
-                shutil.rmtree(target)
-                print(f"Cleared {name} cache: {target}")
-            target.mkdir(parents=True, exist_ok=True)
-
-        return 0
-
-    # Should not reach here due to required=True
-    raise RuntimeError("Invalid cache command: expected either --show or --clear")
+    """Delegate to the cache command and retain the existing CLI entry point."""
+    return handle_cache_command(args)
 
 
 def _handle_samples_command(args: argparse.Namespace) -> int:

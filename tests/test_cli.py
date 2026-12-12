@@ -94,7 +94,7 @@ class TestCacheSubcommand:
 
     @pytest.mark.parametrize(
         "cache_type",
-        ["whisper", "emotion", "diarization", "hf", "torch", "samples"],
+        ["whisper", "emotion", "diarization", "hf", "torch", "samples", "enrichment"],
     )
     def test_cache_clear_individual_types(self, cache_type: str) -> None:
         """Cache --clear accepts all valid cache types."""
@@ -129,6 +129,7 @@ class TestCacheSubcommand:
         mock_paths.whisper_root = tmp_path / "whisper"
         mock_paths.emotion_root = tmp_path / "emotion"
         mock_paths.diarization_root = tmp_path / "diarization"
+        mock_paths.enrichment_root = tmp_path / "enrichment"
         mock_paths.ensure_dirs.return_value = mock_paths
 
         # Create some test directories with files
@@ -145,6 +146,7 @@ class TestCacheSubcommand:
         assert exit_code == 0
         captured = capsys.readouterr()
         assert "slower-whisper cache locations:" in captured.out
+        assert "Enrichment:" in captured.out
         assert "HF_HOME:" in captured.out
         assert "Whisper:" in captured.out
         assert "Total:" in captured.out
