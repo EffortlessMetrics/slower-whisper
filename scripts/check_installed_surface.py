@@ -204,22 +204,7 @@ def exercise(
                 SLOWER_WHISPER_DEVICE="cpu",
                 SLOWER_WHISPER_COMPUTE_TYPE="int8",
             )
-            output = results / f"{label}-benchmark.json"
-            run(
-                isolated.parent / "slower-whisper",
-                "benchmark",
-                "run",
-                "--track",
-                "asr",
-                "--dataset",
-                "smoke",
-                "--limit",
-                "1",
-                "--output",
-                output,
-            )
-            measured = json.loads(output.read_text(encoding="utf-8"))
-            receipt = measured["receipt"]
+            env["SLOWER_WHISPER_LANGUAGE"] = "en"
             expected = {
                 "tool_version": document["version"],
                 "git_commit": document["commit"][:12],
@@ -229,16 +214,50 @@ def exercise(
                 "device": "cpu",
                 "compute_type": "int8",
                 "evidence": "synthetic_smoke",
-                "measurement": "measured",
             }
-            if (
-                not receipt.get("dataset_digest")
-                or not receipt.get("manifest_digest")
-                or any(receipt.get(key) != value for key, value in expected.items())
-            ):
-                raise RuntimeError(
-                    "Installed benchmark did not identify the accepted build and smoke runtime"
+            selections = set()
+            for track in ("asr", "streaming"):
+                filename = "benchmark" if track == "asr" else "streaming-benchmark"
+                output = results / f"{label}-{filename}.json"
+                run(
+                    isolated.parent / "slower-whisper",
+                    "benchmark",
+                    "run",
+                    "--track",
+                    track,
+                    "--dataset",
+                    "smoke",
+                    "--limit",
+                    "1",
+                    "--output",
+                    output,
                 )
+                measured = json.loads(output.read_text(encoding="utf-8"))
+                receipt = measured["receipt"]
+                expected["measurement"] = "measured" if track == "asr" else "partial"
+                if (
+                    measured["samples_evaluated"] != 1
+                    or measured["samples_failed"]
+                    or receipt["track"] != track
+                    or not receipt.get("dataset_digest")
+                    or not receipt.get("manifest_digest")
+                    or any(receipt.get(key) != value for key, value in expected.items())
+                ):
+                    raise RuntimeError(
+                        f"Installed {track} benchmark did not identify the accepted build and smoke runtime"
+                    )
+                selections.add((receipt["dataset_digest"], receipt["manifest_digest"]))
+                metrics = {metric["name"]: metric["value"] for metric in measured["metrics"]}
+                if not all(metrics[key] > 0 for key in ("completion_p50", "rtf", "throughput")):
+                    raise RuntimeError(f"Installed {track} benchmark missed timing evidence")
+                if track == "streaming" and (
+                    not metrics["latency_p50"] or metrics["latency_p99"] is not None
+                ):
+                    raise RuntimeError(
+                        "Expected a real first revision and insufficient p99 coverage"
+                    )
+            if len(selections) != 1:
+                raise RuntimeError("Installed benchmark tracks used different smoke inputs")
 
 
 def main() -> None:
