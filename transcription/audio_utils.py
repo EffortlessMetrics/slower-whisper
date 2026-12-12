@@ -5,7 +5,11 @@ This module provides memory-efficient audio segment extraction using soundfile's
 seeking capabilities. Designed for 16kHz mono WAV files normalized by the pipeline.
 """
 
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from threading import Lock
+from typing import Any
 
 import numpy as np
 
@@ -51,6 +55,8 @@ class AudioSegmentExtractor:
             )
 
         self.wav_path = Path(wav_path)
+        self._lock = Lock()
+        self._idle: list[Any] | None = None
 
         # Validate file exists
         if not self.wav_path.exists():
@@ -68,6 +74,55 @@ class AudioSegmentExtractor:
                 self.duration_seconds: float = self.total_frames / self.sample_rate
         except Exception as e:
             raise RuntimeError(f"Failed to open audio file '{self.wav_path}': {e}") from e
+
+    @contextmanager
+    def reader_session(self) -> Iterator[None]:
+        """Reuse readers during a batch on a stable file, up to peak concurrent reads.
+
+        Each seek/read pair has exclusive use of one handle. Outside this scope
+        each call opens and closes its own handle as before.
+        """
+        idle: list[Any] = []
+        with self._lock:
+            if self._idle is not None:
+                raise RuntimeError("This extractor already has an active reader session")
+            self._idle = idle
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._idle = None
+            with ExitStack() as cleanup:
+                for reader in idle:
+                    cleanup.callback(reader.close)
+
+    @contextmanager
+    def _reader(self) -> Iterator[Any]:
+        with self._lock:
+            idle = self._idle
+            reader = idle.pop() if idle else None
+        if reader is None:
+            reader = sf.SoundFile(str(self.wav_path), "r")
+        try:
+            yield reader
+            if idle is not None:
+                with self._lock:
+                    # A late return must never join a different session.
+                    if self._idle is idle:
+                        idle.append(reader)
+                        reader = None
+        finally:
+            # Includes failed seeks and reads. Discard the damaged handle.
+            if reader is not None:
+                reader.close()
+
+    def _read_frames(self, start: int, count: int) -> tuple[np.ndarray, int]:
+        with self._reader() as reader:
+            reader.seek(start)
+            data = reader.read(count, dtype="float32")
+        if data.ndim > 1:
+            data = data[:, 0]
+        return data, self.sample_rate
 
     def extract_segment(
         self,
@@ -158,22 +213,8 @@ class AudioSegmentExtractor:
 
         num_frames = end_frame - start_frame
 
-        # Extract the segment using seek
         try:
-            with sf.SoundFile(str(self.wav_path), "r") as audio_file:
-                # Seek to start position
-                audio_file.seek(start_frame)
-
-                # Read the required number of frames
-                audio_data = audio_file.read(num_frames, dtype="float32")
-
-                # Handle multi-channel audio by taking first channel
-                # (should be mono for normalized files, but be defensive)
-                if audio_data.ndim > 1:
-                    audio_data = audio_data[:, 0]
-
-                return audio_data, self.sample_rate
-
+            return self._read_frames(start_frame, num_frames)
         except Exception as e:
             raise RuntimeError(
                 f"Failed to extract segment [{start_seconds}s - {end_seconds}s] "
@@ -220,15 +261,7 @@ class AudioSegmentExtractor:
         num_frames = end_frame - start_frame
 
         try:
-            with sf.SoundFile(str(self.wav_path), "r") as audio_file:
-                audio_file.seek(start_frame)
-                audio_data = audio_file.read(num_frames, dtype="float32")
-
-                if audio_data.ndim > 1:
-                    audio_data = audio_data[:, 0]
-
-                return audio_data, self.sample_rate
-
+            return self._read_frames(start_frame, num_frames)
         except Exception as e:
             raise RuntimeError(
                 f"Failed to extract frames [{start_frame} - {end_frame}] "

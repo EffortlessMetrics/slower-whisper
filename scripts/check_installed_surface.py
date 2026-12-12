@@ -316,6 +316,7 @@ def exercise(
                     "test_prosody_frames.py",
                     "test_session_observation.py",
                     "test_enrichment_writes.py",
+                    "test_audio_readers.py",
                 )
             )
         if profile in ("enrich-prosody", "full", "enrich"):

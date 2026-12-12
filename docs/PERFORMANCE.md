@@ -23,6 +23,13 @@ When measuring the directory CLI, use a fresh project copy or deliberately repro
 
 Start with the default `--max-workers 1`. To try two readers on a project copy, run `slower-whisper enrich --no-skip-existing --no-enable-emotion --max-workers 2`. This replaces audio features on the copy. In Python use `EnrichmentConfig(max_workers=2)`. The limit applies within one recording. Up to that many audio buffers can be in flight, so consider segment length as well as CPU count. Reads and prosody measurements can overlap. The caller processes model inference in transcript order on both CPU and CUDA. More workers do not allocate more emotion models.
 
+During a recording, the extractor reuses open WAV readers. A read holds its own
+handle from seek through decode. With one worker, 100 segments require one
+metadata open and one reader open on the success path. Parallel reads keep at
+most one active handle per worker. A failed read discards its handle. The batch
+closes its readers on completion or error. Do not modify or replace the source
+recording while analysis is running.
+
 The pipeline measures each segment once, derives the speaker baseline from those measurements, then assigns relative levels and renders the results. `meta.audio_enrichment` records `max_workers` and `effective_workers`. The latter is the scheduling limit after capping it at the segment count, or zero if opening the recording failed.
 
 ### First use of prosody

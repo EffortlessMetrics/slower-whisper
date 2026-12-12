@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from threading import Event, current_thread
 from unittest.mock import Mock
 
@@ -86,6 +87,9 @@ def test_parallel_reads_keep_inference_serial_and_ordered_despite_failures(
     second_read = Event()
 
     class Extractor:
+        def reader_session(self):
+            return nullcontext()
+
         def extract_segment(self, start, end, **kwargs):
             assert current_thread() != owner
             if start == 0:
@@ -204,6 +208,7 @@ def test_native_praat_lookup_matches_prior_linear_hertz_query():
 
 def test_bad_baseline_does_not_discard_individual_results(monkeypatch, tmp_path):
     reader = Mock()
+    reader.reader_session.return_value = nullcontext()
     reader.extract_segment.return_value = (np.ones(32, dtype="float32"), 16000)
     monkeypatch.setattr(audio, "AudioSegmentExtractor", Mock(return_value=reader))
     monkeypatch.setattr(

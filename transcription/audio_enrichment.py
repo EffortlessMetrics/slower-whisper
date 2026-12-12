@@ -15,6 +15,7 @@ returns partial results when some features cannot be extracted.
 from __future__ import annotations
 
 import logging
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -335,22 +336,23 @@ class _MeasurementPlan:
             return _measure(extractor, path, segment, self.prosody, cache=cache)
 
         recognizer = None
-        measurements = ordered_results(measure, segments, workers=workers)
-        for segment, result in zip(segments, measurements, strict=True):
-            if result.audio is not None and (self.dimensional or self.categorical):
-                if recognizer is None:
-                    recognizer = get_emotion_recognizer(
-                        device=self.device,
-                        dimensional_model_name=self.dimensional_model,
-                        categorical_model_name=self.categorical_model,
-                        sources=cache.sources if cache else self.sources,
-                    )
-                _add_emotion(result, segment, self.dimensional, self.categorical, recognizer)
-            if cache and result.cache_key is not None:
-                cache.save(result.cache_key, result.state)
-            segment.audio_state = result.state
-            # Only compact feature dictionaries survive until the baseline pass.
-            del result
+        # On a downstream error, join the workers before closing any recording resources.
+        with closing(ordered_results(measure, segments, workers=workers)) as measurements:
+            for segment, result in zip(segments, measurements, strict=True):
+                if result.audio is not None and (self.dimensional or self.categorical):
+                    if recognizer is None:
+                        recognizer = get_emotion_recognizer(
+                            device=self.device,
+                            dimensional_model_name=self.dimensional_model,
+                            categorical_model_name=self.categorical_model,
+                            sources=cache.sources if cache else self.sources,
+                        )
+                    _add_emotion(result, segment, self.dimensional, self.categorical, recognizer)
+                if cache and result.cache_key is not None:
+                    cache.save(result.cache_key, result.state)
+                segment.audio_state = result.state
+                # Only compact feature dictionaries survive until the baseline pass.
+                del result
 
 
 def enrich_transcript_audio(
@@ -439,7 +441,7 @@ def enrich_transcript_audio(
     )
 
     stats: dict[str, int] | None = None
-    # The extractor shares file metadata only. Each read opens its own soundfile handle.
+    # Validate the recording once before scheduling any measurements.
     try:
         shared_extractor = AudioSegmentExtractor(wav_path)
     except Exception as exc:
@@ -466,7 +468,8 @@ def enrich_transcript_audio(
         with open_cache(
             enabled=use_cache, acoustic=plan.prosody, resolve_models=plan.identify_models
         ) as cache:
-            plan.collect(transcript.segments, shared_extractor, wav_path, workers, cache)
+            with shared_extractor.reader_session():
+                plan.collect(transcript.segments, shared_extractor, wav_path, workers, cache)
             if cache:
                 stats = cache.stats
 
