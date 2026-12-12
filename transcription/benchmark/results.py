@@ -101,7 +101,7 @@ def evidence_type(dataset: str, digest: str | None) -> str:
     if dataset in {"local_manifest", "local_audio", "local_transcripts"}:
         # A file digest identifies bytes. It cannot establish their origin.
         return "unverified"
-    if dataset in {"smoke", "smoke_tones"}:
+    if dataset in {"smoke", "smoke_tones", "synthetic_voices"}:
         return "synthetic_smoke"
     if dataset.endswith("_smoke"):
         return "smoke"

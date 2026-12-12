@@ -429,7 +429,9 @@ jobs:
           base="$PUSH_BASE"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then base=HEAD^; fi
           if [[ -n "$base" ]] && git cat-file -e "$base^{commit}" 2>/dev/null &&
-             git diff --quiet "$base" HEAD -- 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py scripts/check_speaker_models.sh; then
+             git diff --quiet "$base" HEAD -- 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py \
+               'transcription/benchmark/voice*.py' transcription/cli_commands/voice_evaluation.py \
+               'tests/test_voice*.py' benchmarks/generate_voice_smoke.py scripts/check_speaker_models.sh; then
             exit 0
           fi
           bash scripts/check_speaker_models.sh

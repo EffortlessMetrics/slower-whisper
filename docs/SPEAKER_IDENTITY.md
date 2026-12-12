@@ -41,13 +41,60 @@ For matching a diarized transcript, the tool takes the longest eligible segment 
 
 ### Interpret the result
 
-The `match` command lists candidates and marks scores reaching `--threshold`. The default 0.7 is an **uncalibrated cosine similarity**. It has no universal error rate. Choose an operating point on separate, consented development recordings from the intended environment. Validate unknown speakers, different devices, sessions, noise and similar voices on held-out data. The repository has no retained corpus establishing a production threshold.
+The `match` command lists candidates. Only a unique leader reaching `--threshold` is marked `MATCH`. An exact tie above or at the threshold is `AMBIGUOUS`, even with `--top-k 1`. The registry and `apply` abstain in that case. The default 0.7 is an **uncalibrated cosine similarity**. It has no universal error rate. Choose an operating point on separate, consented development recordings from the intended environment. Validate unknown speakers, different devices, sessions, noise and similar voices on held-out data. The repository has no retained corpus establishing a production threshold.
 
 `apply` needs the original audio. A missing backend or failed extraction leaves the input alone and reports failure. With no acceptable matches it writes nothing. With matches it writes to `--output`, or atomically replaces the input when that option is omitted. Keep the anonymous original.
 
 The mapping is in `annotations.speaker_identity` keyed by recording-local ID. Each matched entry contains `registry_id`, `name` and `evidence` with the source segment ID, cosine score, threshold and embedding space. Summary rows also get `registry_id` and `registry_name`. IDs and confidence on the segments remain the diarization result. Word, turn and chunk references keep working. A missing entry means no assignment.
 
 A correction to the registry never rewrites saved transcripts. Reapply to an anonymous copy and review the result. In Python, `clear_identity_mapping(transcript)` removes registry fields in place while retaining the original labels. Update any other copies, conversation stores and search indexes separately.
+
+## Evaluate a threshold locally
+
+Use `speakers evaluate` to compare known and unknown voices without opening a registry. It builds temporary profiles from the recordings you select. It never changes a threshold, writes a template or enrolls anyone. Pick the maximum acceptable fraction of unknown probes accepted **before** running the experiment.
+
+### Check the installation
+
+From a checkout with FFmpeg including the Flite filter, use a new directory and report path. The example uses four synthetic voices and intentionally includes only one unknown voice per split.
+
+```bash
+python benchmarks/generate_voice_smoke.py /tmp/voice-smoke
+uv run --locked --extra dev --with 'resemblyzer==0.1.4' --with 'setuptools<81' \
+  slower-whisper speakers evaluate /tmp/voice-smoke/manifest.json \
+  --backend resemblyzer --device cpu --max-unknown-far 0.05 --output /tmp/voice-smoke/report.json
+uv run --locked slower-whisper speakers verify-evaluation /tmp/voice-smoke/report.json
+```
+
+This checks the wiring with a real model. Three probes from one synthetic unknown voice provide no estimate of performance on new people. `bash scripts/check_speaker_models.sh` exercises both CPU backends. The second command above can exit 1 after saving a valid report if the target fails.
+
+### Prepare a private evaluation
+
+Obtain informed consent for this use and plan deletion of recordings, manifests and reports. The generated `manifest.json` is a complete example of the format. For authorized local recordings, use `"version": 1`, `"source": "consented"` and a `clips` array. The following are individual entries.
+
+```json
+[
+  {"path":"enroll/a.wav","speaker":"p01","session":"s01","split":"enrollment","condition":"clean","reviewed_single_speaker":true},
+  {"path":"dev/a.wav","speaker":"p01","session":"s02","split":"development","condition":"room","known":true},
+  {"path":"test/x.wav","speaker":"p09","session":"s03","split":"test","condition":"codec","known":false}
+]
+```
+
+- Use pseudonymous speaker and recording-session IDs consistently across the entire manifest. Each whole audio file must be under the manifest directory. Keep all excerpts from the same session in the same split. Exact duplicates of decoded mono samples at the same rate are rejected. Check near-duplicates and shared source recordings yourself.
+- Enroll at least two speakers. Multiple reviewed clips per speaker contribute equally to a normalized centroid. The same duration, activity and clipping checks apply as for registration. The reviewer must check for overlapping voices. The command rejects declared overlap in enrollment and cannot detect undeclared overlap or verify consent.
+- In **each** of development and test, supply a new probe for every enrolled person and at least one unknown person. Unknown people must be different between splits. Use enough independent speakers, sessions and conditions to estimate the error rates you care about.
+- Choose one condition per clip from `clean`, `microphone`, `room`, `codec`, `date`, `noise`, `similar_voice` or `overlap`. Include the conditions that matter in deployment. For overlapping probes document your intended target in your private study notes.
+
+### Read the result
+
+The development set selects the lowest cosine threshold on a 0.001 grid from 0 to 1 that satisfies the unknown false acceptance bound and still accepts at least one correct identification. A unique maximum must reach the threshold. Test scores never select it. Evaluate a fresh holdout if you tune settings after observing the result.
+
+- Open-set measures count one attempt per probe. Check unknown accepts, correct accepts, incorrect identifications and known rejections, including counts by test condition. Closed-set top-1 counts unique correct leaders on known probes without a threshold.
+- Verification measures count all query/profile pairs. The false acceptance rate uses different-speaker pairs and the false rejection rate uses same-speaker pairs. The report includes points for ROC and DET plots and an interpolated equal error rate on the binned curve. Pair rates and unknown-person acceptance answer different questions.
+- Exit 0 means the observed held-out unknown acceptance fraction met the target. Review known-speaker coverage and errors separately. Exit 1 with a report means the target failed or no development threshold qualified. In the latter case the receipt is partial and threshold-dependent scores are absent. Fix input or model errors before retrying with a new report path.
+
+Keep the report private. It contains aggregate score histograms, counts, the embedding space, model weight digest, runtime, and hashes of the manifest and ordered decoded inputs. The manifest, names, recording paths, raw audio and vectors are excluded. Small groups and stable hashes can still be identifying. The output is unencrypted, uses file mode 0600 on POSIX and requires a filesystem supporting hard links. No existing file is replaced.
+
+`verify-evaluation` replays all reported decisions and checks internal consistency without the model or audio. It cannot attest the source, consent, authenticity or representativeness of the inputs. Synthetic runs carry `synthetic_smoke` evidence and private runs remain `unverified`. Repeat evaluation for different weights, preprocessing, enrollment sizes or populations.
 
 ## Inspect, delete and recover
 

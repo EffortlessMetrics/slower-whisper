@@ -25,6 +25,23 @@ def build_speakers_parser(subparsers: Any) -> None:
         help="Manage experimental speaker identities in a local, unencrypted registry.",
     )
     actions = parser.add_subparsers(dest="speakers_action", required=True)
+    evaluate = actions.add_parser(
+        "evaluate", help="Measure a consented or synthetic open-set corpus without a registry."
+    )
+    evaluate.add_argument("manifest", type=Path)
+    evaluate.add_argument("--backend", choices=["speechbrain", "resemblyzer"], required=True)
+    evaluate.add_argument("--device", choices=["auto", "cpu", "cuda"], default="cpu")
+    evaluate.add_argument(
+        "--max-unknown-far",
+        type=float,
+        required=True,
+        help="Maximum empirical unknown acceptance rate on development probes, in [0, 1).",
+    )
+    evaluate.add_argument("--output", type=Path, required=True, help="New private JSON report.")
+    verify = actions.add_parser(
+        "verify-evaluation", help="Reproduce a saved speaker evaluation from its aggregate counts."
+    )
+    verify.add_argument("report", type=Path)
 
     def command(name: str, description: str, *, audio: bool = False) -> Any:
         action = actions.add_parser(name, help=description, description=description)
@@ -104,6 +121,10 @@ def handle_speakers_command(args: Any) -> int:
     """Keep diagnostics useful without printing user-supplied vectors or model errors."""
     try:
         action = args.speakers_action
+        if action in ("evaluate", "verify-evaluation"):
+            from .voice_evaluation import handle_evaluation
+
+            return handle_evaluation(args)
         if (
             action in {"migrate", "finish-purge"}
             and not SpeakerRegistry.resolve_path(args.registry).is_file()
