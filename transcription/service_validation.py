@@ -4,13 +4,36 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile, status
 
+from .models import Transcript
 from .service_settings import HTTP_413_TOO_LARGE, STREAMING_CHUNK_SIZE
+from .source_identity import safe_source_name
+from .writers import transcript_from_dict
 
 logger = logging.getLogger(__name__)
+
+
+_ALLOWED_AUDIO_SUFFIXES = {
+    ".wav",
+    ".mp3",
+    ".m4a",
+    ".flac",
+    ".ogg",
+    ".aac",
+    ".wma",
+}
+
+
+def safe_audio_suffix(filename: str | None) -> str:
+    if not filename:
+        return ""
+    safe_name = safe_source_name(filename)
+    suffix = Path(safe_name).suffix.lower()
+    return suffix if suffix in _ALLOWED_AUDIO_SUFFIXES else ""
 
 
 def validate_file_size(
@@ -257,7 +280,11 @@ def _validate_audio_format_python(audio_path: Path) -> None:
         ) from e
 
 
-def validate_transcript_json(transcript_content: bytes) -> None:
+def _finite_time(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < math.inf
+
+
+def validate_transcript_json(transcript_content: bytes) -> Transcript:
     """
     Validate that the uploaded transcript is valid JSON with expected structure.
 
@@ -268,7 +295,7 @@ def validate_transcript_json(transcript_content: bytes) -> None:
         HTTPException: 400 if transcript is not valid JSON or missing required fields
     """
     try:
-        data = json.loads(transcript_content)
+        data = json.loads(transcript_content.decode("utf-8-sig"))
     except UnicodeDecodeError as e:
         logger.warning("Invalid transcript JSON: unable to decode uploaded bytes")
         raise HTTPException(
@@ -283,6 +310,9 @@ def validate_transcript_json(transcript_content: bytes) -> None:
             detail=f"Invalid transcript JSON: parse error at line {e.lineno}, column {e.colno}",
         ) from e
 
+    except (RecursionError, ValueError) as e:
+        raise HTTPException(status_code=400, detail="Invalid transcript JSON.") from e
+
     if not isinstance(data, dict):
         logger.warning("Invalid transcript structure: top-level value is not an object")
         raise HTTPException(
@@ -291,8 +321,11 @@ def validate_transcript_json(transcript_content: bytes) -> None:
         )
 
     # Validate required top-level fields
-    required_fields = ["file_name", "segments"]
-    missing_fields = [field for field in required_fields if field not in data]
+    missing_fields = []
+    if "file" not in data and "file_name" not in data:
+        missing_fields.append("file_name")
+    if "segments" not in data:
+        missing_fields.append("segments")
 
     if missing_fields:
         logger.warning("Transcript missing required fields: %s", missing_fields)
@@ -319,3 +352,25 @@ def validate_transcript_json(transcript_content: bytes) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid transcript: no segments found. Transcript must contain at least one segment.",
         )
+
+    source = data.get("file") or data.get("file_name")
+    if not isinstance(source, str) or not source.strip():
+        raise HTTPException(status_code=400, detail="Invalid transcript file name.")
+    for index, segment in enumerate(data["segments"]):
+        if (
+            not isinstance(segment, dict)
+            or type(segment.get("id")) is not int
+            or not isinstance(segment.get("text"), str)
+            or not _finite_time(segment.get("start"))
+            or not _finite_time(segment.get("end"))
+            or segment["end"] < segment["start"]
+        ):
+            raise HTTPException(
+                status_code=400, detail=f"Invalid transcript segment at index {index}."
+            )
+    if data.get("meta") is not None and not isinstance(data["meta"], dict):
+        raise HTTPException(status_code=400, detail="Invalid transcript metadata.")
+    try:
+        return transcript_from_dict(data)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as e:
+        raise HTTPException(status_code=400, detail="Invalid transcript JSON structure.") from e

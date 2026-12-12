@@ -166,9 +166,13 @@ curl -X POST -F "audio=@meeting.wav" \
 
 Upload a transcript JSON and corresponding audio WAV to add prosodic and emotional features.
 
-The transcript must be a JSON object. Undecodable JSON uploads and non-object
-top-level values (including arrays, strings, numbers, booleans, and `null`) return
-HTTP `400` with the structured `bad_request` error before audio processing.
+Upload a UTF-8 JSON object with `file` (saved transcript) or `file_name` (API
+response) and a nonempty `segments` list. Each segment needs an integer `id`,
+string `text` and finite timestamps with `0 <= start <= end`. Malformed JSON,
+other root types and invalid segments return HTTP `400` with a structured
+`bad_request` before audio processing. Transcripts larger than 10 MiB return
+HTTP `413`. The service reads at most one byte over this limit when parsing
+the transcript and copies only the audio to its processing directory.
 
 **Parameters:**
 - `transcript` (file, required): Transcript JSON file (output from `/transcribe`)

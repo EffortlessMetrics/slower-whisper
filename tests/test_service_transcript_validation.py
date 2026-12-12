@@ -16,6 +16,28 @@ from transcription.service import app  # noqa: E402
 from transcription.service_validation import validate_transcript_json  # noqa: E402
 
 INVALID_TRANSCRIPTS = [
+    pytest.param(b'{"file":"a","segments":[null]}', "segment at index", id="null-segment"),
+    pytest.param(b'{"file":"a","segments":[{}]}', "segment at index", id="missing-fields"),
+    pytest.param(
+        b'{"file":"a","segments":[{"id":1,"start":0,"end":NaN,"text":"x"}]}',
+        "segment at index",
+        id="nonfinite",
+    ),
+    pytest.param(
+        b'{"file":"a","segments":[{"id":1,"start":2,"end":1,"text":"x"}]}',
+        "segment at index",
+        id="reversed",
+    ),
+    pytest.param(
+        b'{"file":"a","segments":[{"id":1,"start":false,"end":1,"text":"x"}]}',
+        "segment at index",
+        id="boolean-time",
+    ),
+    pytest.param(
+        b'{"file":"a","segments":[{"id":1,"start":0,"end":1,"text":"x","words":[null]}]}',
+        "structure",
+        id="invalid-words",
+    ),
     pytest.param(b"null", "must be a JSON object", id="null"),
     pytest.param(b"true", "must be a JSON object", id="true"),
     pytest.param(b"false", "must be a JSON object", id="false"),
@@ -93,3 +115,46 @@ def test_valid_unicode_object_is_accepted() -> None:
     ).encode("utf-8")
 
     validate_transcript_json(payload)
+
+
+@pytest.mark.parametrize("file_key", ["file", "file_name"])
+def test_enrich_uses_parsed_file_and_api_transcripts_without_disk_roundtrip(file_key):
+    payload = json.dumps(
+        {
+            file_key: "hello.wav",
+            "segments": [{"id": 0, "start": 0, "end": 1, "text": "Hello"}],
+        }
+    )
+    client = TestClient(app)
+    with (
+        patch("transcription.service_enrich.validate_audio_format"),
+        patch("transcription.api.load_transcript") as load_from_disk,
+        patch(
+            "transcription.service_enrich.enrich_transcript",
+            side_effect=lambda **kw: kw["transcript"],
+        ) as enrich,
+    ):
+        response = client.post(
+            "/enrich", files={"transcript": ("a.json", payload), "audio": ("a.wav", b"audio")}
+        )
+    assert response.status_code == 200
+    assert response.json()["segments"][0]["text"] == "Hello"
+    assert enrich.call_args.kwargs["transcript"].file_name == "hello.wav"
+    load_from_disk.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_enrich_limits_transcript_read_before_validation(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from transcription import service_enrich
+
+    monkeypatch.setattr(service_enrich, "MAX_TRANSCRIPT_SIZE_MB", 1)
+    audio = AsyncMock()
+    transcript = AsyncMock()
+    transcript.read.return_value = b"x" * (1024 * 1024 + 1)
+    with pytest.raises(HTTPException) as error:
+        await service_enrich.enrich_audio(transcript, audio)
+    assert error.value.status_code == 413
+    transcript.read.assert_awaited_once_with(1024 * 1024 + 1)
+    audio.read.assert_not_awaited()

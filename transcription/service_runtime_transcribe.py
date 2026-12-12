@@ -15,6 +15,7 @@ from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from . import service_transcribe as _legacy_transcribe
 from .config import TranscriptionConfig, WhisperTask, validate_compute_type
@@ -31,20 +32,11 @@ from .exceptions import (
 from .service_errors import create_error_response
 from .service_serialization import _transcript_to_dict
 from .service_settings import HTTP_413_TOO_LARGE, MAX_AUDIO_SIZE_MB
+from .service_validation import safe_audio_suffix as _safe_audio_suffix
 from .source_identity import safe_source_name
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-_ALLOWED_AUDIO_SUFFIXES = {
-    ".wav",
-    ".mp3",
-    ".m4a",
-    ".flac",
-    ".ogg",
-    ".aac",
-    ".wma",
-}
 
 
 def _request_runtime(request: Request) -> Any:
@@ -98,14 +90,6 @@ def _typed_error_response(request: Request, error: TranscriptionError) -> JSONRe
         request_id=getattr(request.state, "request_id", None),
         details=error.public_details(),
     )
-
-
-def _safe_audio_suffix(filename: str | None) -> str:
-    if not filename:
-        return ""
-    safe_name = safe_source_name(filename)
-    suffix = Path(safe_name).suffix.lower()
-    return suffix if suffix in _ALLOWED_AUDIO_SUFFIXES else ""
 
 
 @router.post(
@@ -211,7 +195,7 @@ async def transcribe_audio(
     except TranscriptionError as error:
         return _typed_error_response(request, error)
     except (ConfigurationError, TypeError, ValueError) as error:
-        logger.warning("Invalid transcription configuration", exc_info=error)
+        logger.warning("Invalid transcription configuration")
         raise HTTPException(
             status_code=400,
             detail="Invalid transcription configuration. Check parameter values.",
@@ -238,7 +222,7 @@ async def transcribe_audio(
                 ) from error
             raise
 
-        _legacy_transcribe.validate_audio_format(audio_path)
+        await run_in_threadpool(_legacy_transcribe.validate_audio_format, audio_path)
 
         try:
             transcript = await runtime.transcribe_file(
