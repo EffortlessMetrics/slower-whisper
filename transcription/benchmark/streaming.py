@@ -9,7 +9,7 @@ from dataclasses import asdict
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
-from ..benchmarks import EvalSample, iter_ami_meetings, iter_librispeech, iter_smoke_asr
+from ..benchmarks import EvalSample
 from .results import BenchmarkMetric, BenchmarkResult
 from .runner import BenchmarkRunner
 from .timing import CHUNK_SAMPLES, SAMPLE_RATE, pcm_blocks, timing_metrics
@@ -26,15 +26,6 @@ class StreamingBenchmarkRunner(BenchmarkRunner):
         super().__init__(track, dataset, split)
         self._loop: asyncio.Runner | None = None
         self._runtime: ASRRuntime | None = None
-
-    def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        if self.dataset == "smoke":
-            return list(iter_smoke_asr(limit=limit))
-        if self.dataset == "librispeech":
-            return list(iter_librispeech(split=self.split, limit=limit))
-        if self.dataset == "ami":
-            return list(iter_ami_meetings(split=self.split, limit=limit))
-        raise ValueError(f"Dataset {self.dataset} not supported for streaming track")
 
     @contextmanager
     def _session(self) -> Iterator[asyncio.Runner]:

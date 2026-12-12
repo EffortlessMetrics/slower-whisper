@@ -7,7 +7,7 @@ from dataclasses import asdict
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
-from ..benchmarks import EvalSample, iter_commonvoice, iter_librispeech, iter_smoke_asr
+from ..benchmarks import EvalSample
 from .results import BenchmarkMetric
 from .runner import BenchmarkRunner
 from .timing import duration_seconds, timing_metrics
@@ -39,15 +39,6 @@ class ASRBenchmarkRunner(BenchmarkRunner):
         )
         self.options["requested_asr"] = asdict(config)
         return TranscriptionEngine(config)
-
-    def get_samples(self, limit: int | None = None) -> list[EvalSample]:
-        if self.dataset == "librispeech":
-            return list(iter_librispeech(split=self.split, limit=limit))
-        elif self.dataset == "commonvoice_en_smoke":
-            return list(iter_commonvoice(subset="en_smoke", limit=limit))
-        elif self.dataset == "smoke":
-            return list(iter_smoke_asr(limit=limit))
-        raise ValueError(f"Dataset {self.dataset} not supported for ASR track")
 
     def _normalize_text(self, text: str) -> str:
         """Normalize text for ASR evaluation (lowercase, remove punctuation)."""

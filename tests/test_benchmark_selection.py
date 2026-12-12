@@ -1,0 +1,197 @@
+"""A preview and an actual run must select the same recordings and annotations."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import wave
+from pathlib import Path
+
+import pytest
+
+from scripts import fetch_datasets, setup_benchmark_datasets
+from transcription.benchmark.inputs import identify_inputs
+from transcription.benchmark_cli import get_benchmark_runner
+from transcription.benchmarks import (
+    benchmark_fixtures,
+    iter_ami_meetings,
+    iter_iemocap_clips,
+    list_available_benchmarks,
+)
+from transcription.cli import main
+
+
+@pytest.fixture
+def staging(tmp_path, monkeypatch):
+    root = tmp_path / "corpora"
+    monkeypatch.setenv("SLOWER_WHISPER_BENCHMARKS", str(root))
+    monkeypatch.delenv("SLOWER_WHISPER_BENCHMARK_FIXTURES", raising=False)
+    return root
+
+
+def audio(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(b"\0\0" * 1600)
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def rttm(recording, speaker="one"):
+    return f"SPEAKER {recording} 1 0.00 0.10 <NA> <NA> {speaker} <NA> <NA>\n"
+
+
+def preview(track, dataset, *flags):
+    return main(["benchmark", "run", "--dry-run", "--track", track, "--dataset", dataset, *flags])
+
+
+@pytest.mark.parametrize(
+    "dataset,manifest_id,folder,extension",
+    [
+        ("ami", "ami-headset", "diarization/ami-headset", ".Mix-Headset.wav"),
+        ("callhome", "callhome-english", "diarization/callhome-english", ".wav"),
+        ("libricss", "libricss", "libricss", ".wav"),
+    ],
+)
+def test_manual_diarization_selection(staging, dataset, manifest_id, folder, extension, capsys):
+    root = staging / folder
+    root.mkdir(parents=True)
+    assert not list_available_benchmarks()[dataset]["available"]
+    write(root / "splits/test.txt", "B\nA\n")
+    for key in ("A", "B", "C"):
+        audio(root / f"audio/{key}{extension}")
+        write(root / f"rttm/{key}.rttm", rttm(key))
+
+    assert preview("diarization", manifest_id, "--limit", "1") == 0
+    output = capsys.readouterr().out.splitlines()
+    assert "B" in {line.strip() for line in output}
+    assert "A" not in {line.strip() for line in output}
+    assert list_available_benchmarks()[dataset]["available"]
+    runner = get_benchmark_runner("diarization", dataset)
+    samples = runner.get_samples()
+    assert [row.id for row in samples] == ["B", "A"]
+    assert samples[0].reference_speakers == [{"speaker_id": "one", "start": 0.0, "end": 0.1}]
+    result = identify_inputs("diarization", dataset, samples)
+    manifest = benchmark_fixtures() / "datasets" / "diarization" / manifest_id / "manifest.json"
+    assert result[1] == hashlib.sha256(manifest.read_bytes()).hexdigest()
+    info = fetch_datasets.find_dataset(manifest_id)
+    assert info and fetch_datasets.verify_dataset(info) == (True, [])
+    write(root / "rttm/B.rttm", rttm("B", "replacement"))
+    assert identify_inputs("diarization", dataset, runner.get_samples())[0] != result[0]
+    assert preview("diarization", dataset, "--split", "dev") == 1
+    with pytest.raises((ValueError, FileNotFoundError)):
+        get_benchmark_runner("diarization", dataset, split="dev").get_samples()
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["missing", "empty", "incomplete", "duplicate", "bad_time", "wrong_id", "missing_audio"],
+)
+def test_incomplete_staged_calls_fail_before_model_load(staging, defect):
+    root = staging / "diarization/callhome-english"
+    write(root / "splits/test.txt", "A\nA\n" if defect == "duplicate" else "A\n")
+    audio(root / "audio/A.wav")
+    if defect == "missing_audio":
+        (root / "audio/A.wav").unlink()
+    if defect != "missing":
+        write(
+            root / "rttm/A.rttm",
+            {
+                "empty": "",
+                "incomplete": rttm("A") + "SPEAKER A\n",
+                "bad_time": rttm("A").replace("0.10", "nan"),
+                "wrong_id": rttm("B"),
+            }.get(defect, rttm("A")),
+        )
+
+    assert preview("diarization", "callhome") == 1
+    with pytest.raises((ValueError, FileNotFoundError)):
+        get_benchmark_runner("diarization", "callhome").get_samples()
+    info = fetch_datasets.find_dataset("callhome-english")
+    assert info and not fetch_datasets.verify_dataset(info)[0]
+
+
+def test_ami_setup_preserves_local_split_and_does_not_claim_missing_audio(staging):
+    root = staging / "diarization/ami-headset"
+    write(root / "splits/test.txt", "local\n")
+    setup_benchmark_datasets.setup_ami_rttm()
+    assert (root / "splits/test.txt").read_text() == "local\n"
+    assert not setup_benchmark_datasets.check_ami_status().available
+    audio(root / "audio/local.Mix-Headset.wav")
+    write(root / "rttm/local.rttm", rttm("local"))
+    assert setup_benchmark_datasets.check_ami_status().available
+    assert [x.id for x in iter_ami_meetings()] == ["local"]
+    write(root / "rttm/local.rttm", "")
+    assert not setup_benchmark_datasets.check_ami_status().available
+
+
+def test_ami_summary_uses_annotated_meetings_with_both_layouts_present(staging):
+    root = staging / "ami"
+    write(root / "splits/dev.txt", "legacy\n")
+    audio(root / "audio/legacy.Mix-Headset.wav")
+    write(root / "annotations/legacy.json", json.dumps({"summary": "Yes", "transcript": "Hello"}))
+    audio(staging / "diarization/ami-headset/audio/headset.wav")
+    assert preview("semantic", "ami", "--split", "dev") == 0
+    samples = get_benchmark_runner("semantic", "ami", "dev").get_samples()
+    assert len(samples) == 1 and samples[0].reference_summary == "Yes"
+    assert samples[0].reference_transcript == "Hello"
+    assert identify_inputs("semantic", "ami", samples, split="dev")[1] is None
+
+
+def test_iemocap_uses_dialog_ids_and_exact_reference_matches(staging):
+    root = staging / "iemocap/Session1"
+    dialog = "Ses01F_script01_1"
+    for clip in ("F001", "F000"):
+        audio(root / f"sentences/wav/{dialog}/{dialog}_{clip}.wav")
+    write(
+        root / f"dialog/EmoEvaluation/{dialog}.txt",
+        f"[0 - 1]\t{dialog}_F0000\tang\t[]\n"
+        f"[0 - 1]\t{dialog}_F000\tneu\t[]\n"
+        f"[1 - 2]\t{dialog}_F001\tsad\t[]\n",
+    )
+    assert [s.reference_emotions for s in iter_iemocap_clips()] == [["neutral"], ["sad"]]
+    assert preview("emotion", "iemocap", "--limit", "1") == 0
+    assert len(get_benchmark_runner("emotion", "iemocap").get_samples(1)) == 1
+    assert preview("emotion", "iemocap", "--split", "train") == 1
+
+
+@pytest.mark.parametrize("track", ["asr", "streaming", "diarization", "emotion"])
+def test_smoke_preview_checks_the_selected_audio_digest(track, tmp_path, monkeypatch, staging):
+    root = tmp_path / "fixtures"
+    family = "asr" if track == "streaming" else track
+    folder = Path("datasets") / family / "smoke"
+    shutil.copytree(benchmark_fixtures() / folder, root / folder)
+    shutil.copy2(benchmark_fixtures() / "manifest_schema.json", root)
+    if family != "emotion":
+        shutil.copytree(benchmark_fixtures() / "data" / family, root / "data" / family)
+    monkeypatch.setenv("SLOWER_WHISPER_BENCHMARK_FIXTURES", str(root))
+    manifest = root / folder / "manifest.json"
+    data = json.loads(manifest.read_text())
+    samples = get_benchmark_runner(track, "smoke").get_samples(1)
+    assert [s.id for s in samples] == [data["samples"][0]["id"]]
+    assert preview(track, "smoke", "--limit", "1") == 0
+    samples[0].audio_path.write_bytes(b"changed")
+    assert preview(track, "smoke", "--limit", "1") == 1
+    with pytest.raises(ValueError):
+        get_benchmark_runner(track, "smoke").get_samples(1)
+
+
+def test_missing_common_voice_audio_is_previewable_and_cannot_be_scored(staging, capsys):
+    dataset = "commonvoice_en_smoke"
+    assert not list_available_benchmarks()[dataset]["available"]
+    assert preview("asr", dataset, "--limit", "2") == 0
+    assert "0/2" in capsys.readouterr().out
+    audio(staging / dataset / "cv_en_us_002.wav")
+    with pytest.raises((ValueError, FileNotFoundError)):
+        get_benchmark_runner("asr", dataset).get_samples(1)
+    audio(staging / dataset / "cv_en_us_001.wav")
+    assert preview("asr", dataset, "--limit", "2") == 0
+    assert "2/2" in capsys.readouterr().out
+    assert len(get_benchmark_runner("asr", dataset).get_samples(2)) == 2
+    info = fetch_datasets.find_dataset(dataset)
+    assert info and not fetch_datasets.verify_dataset(info)[0]

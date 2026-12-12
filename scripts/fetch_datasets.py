@@ -65,15 +65,18 @@ def _staged(dataset: str, track: str, path: Path, manifest: dict[str, Any]) -> b
             and (not sample.get("reference_rttm") or (path / sample["reference_rttm"]).is_file())
             for sample in samples
         )
-    if dataset in ("iemocap", "libricss", "commonvoice_en_smoke"):
-        root = get_cache_dir() / dataset
-    elif dataset == "ami-headset":
-        root = get_cache_dir() / "ami"
-    else:
-        root = get_cache_dir() / track / dataset
-    return root.is_dir() and any(
-        file.suffix in {".flac", ".wav", ".mp3"} for file in root.rglob("*")
-    )
+    if not get_cache_dir().is_dir():
+        return False
+    try:
+        from transcription.benchmark.inventory import selected_samples
+        from transcription.benchmark.manifests import dataset_alias
+
+        limit = None if dataset == "commonvoice_en_smoke" else 1
+        return bool(
+            selected_samples(track, dataset_alias(track, dataset), manifest["split"], limit)
+        )
+    except (ImportError, OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 @dataclass
@@ -195,7 +198,6 @@ def verify_dataset(dataset: DatasetInfo) -> tuple[bool, list[str]]:
     Returns:
         Tuple of (all_valid, list of error messages)
     """
-    errors = []
     samples = dataset.manifest.get("samples", [])
 
     if split := _split(dataset.id):
@@ -205,63 +207,24 @@ def verify_dataset(dataset: DatasetInfo) -> tuple[bool, list[str]]:
         except corpus.STAGING_ERRORS as exc:
             return False, [str(exc)]
 
-    if not samples:
+    try:
+        from transcription.benchmark.inventory import selected_samples
+        from transcription.benchmark.manifests import dataset_alias, load_manifest
+
+        load_manifest(dataset.manifest_path)
+        name = dataset_alias(dataset.track, dataset.id)
+        selection = selected_samples(dataset.track, name, dataset.split)
+        if not samples:
+            print(
+                f"Checked {len(selection)} local audio/reference pairs. No archive digest claimed."
+            )
+        return True, []
+    except ImportError:
         return False, [
-            "No committed references. Check the staged selection with the benchmark CLI."
+            "Run uv run --locked python scripts/fetch_datasets.py verify with the package installed."
         ]
-
-    # Verify each sample
-    verified_count = 0
-    for sample in samples:
-        sample_id = sample.get("id", "unknown")
-
-        # Verify audio file
-        audio_path = sample.get("audio")
-        if audio_path:
-            full_path = (dataset.manifest_path.parent / audio_path).resolve()
-            if not full_path.exists():
-                # Try cache dir for downloaded datasets
-                cache_path = get_cache_dir() / dataset.track / dataset.id / Path(audio_path).name
-                if cache_path.exists():
-                    full_path = cache_path
-                else:
-                    errors.append(f"Sample {sample_id}: Audio not found: {audio_path}")
-                    continue
-
-            # Verify hash if provided
-            audio_hash = sample.get("sha256") or sample.get("audio_sha256")
-            if audio_hash:
-                if not verify_file(full_path, audio_hash):
-                    actual = calculate_sha256(full_path)
-                    errors.append(
-                        f"Sample {sample_id}: Hash mismatch. "
-                        f"Expected: {audio_hash[:16]}..., Got: {actual[:16]}..."
-                    )
-                    continue
-
-        # Verify RTTM file (diarization)
-        rttm_path = sample.get("reference_rttm")
-        if rttm_path:
-            full_path = (dataset.manifest_path.parent / rttm_path).resolve()
-            if not full_path.exists():
-                cache_path = get_cache_dir() / dataset.track / dataset.id / Path(rttm_path).name
-                if cache_path.exists():
-                    full_path = cache_path
-                else:
-                    errors.append(f"Sample {sample_id}: RTTM not found: {rttm_path}")
-                    continue
-
-            rttm_hash = sample.get("rttm_sha256")
-            if rttm_hash and not verify_file(full_path, rttm_hash):
-                errors.append(f"Sample {sample_id}: RTTM hash mismatch")
-                continue
-
-        verified_count += 1
-
-    if errors:
-        print(f"  Verified {verified_count}/{len(samples)} samples")
-
-    return len(errors) == 0, errors
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        return False, [str(exc)]
 
 
 # ============================================================================
@@ -304,7 +267,7 @@ def validate_manifests() -> tuple[int, int]:
 
     try:
         schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-        jsonschema.Draft7Validator.check_schema(schema)
+        jsonschema.Draft202012Validator.check_schema(schema)
     except (ValueError, OSError, jsonschema.SchemaError) as error:
         print(f"Invalid or missing schema ({type(error).__name__})")
         return 0, 1
