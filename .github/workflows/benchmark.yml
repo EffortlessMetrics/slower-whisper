@@ -51,6 +51,7 @@ jobs:
       measurement: ${{ steps.report.outputs.outcome }}
     env:
       SLOWER_WHISPER_MODEL: base
+      USE_BASE: ${{ inputs.track == 'all' || inputs.track == 'asr' || inputs.track == 'streaming' }}
       SLOWER_WHISPER_DEVICE: cpu
       # Integer kernels selected on different hosted CPUs can change individual words.
       SLOWER_WHISPER_COMPUTE_TYPE: float32
@@ -82,6 +83,21 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
+      - name: Restore the public base model
+        id: restore
+        if: env.USE_BASE == 'true'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/benchmark-cache/whisper/models--Systran--faster-whisper-base/snapshots
+          key: faster-whisper-base-v1-${{ hashFiles('scripts/prepare_benchmark_model.py', 'scripts/benchmark-model.sha256') }}
+
+      - name: Verify the model and prepare its offline reference
+        id: model
+        if: env.USE_BASE == 'true'
+        env:
+          SLOWER_WHISPER_CACHE_ROOT: ${{ runner.temp }}/benchmark-cache
+        run: uv run --locked --extra dev python scripts/prepare_benchmark_model.py
+
       - name: Measure and compare each track once
         id: measure
         env:
@@ -92,6 +108,9 @@ jobs:
           GATE: ${{ inputs.gate_mode }}
           EXPORT: ${{ inputs.save_baseline }}
         run: |
+          if [[ "$USE_BASE" == true ]]; then
+            export SLOWER_WHISPER_CACHE_ROOT="$RUNNER_TEMP/benchmark-cache"
+          fi
           args=(--track "$TRACK")
           if [[ "$GATE" == true ]]; then args+=(--gate); fi
           if [[ "$EXPORT" == true ]]; then args+=(--export); fi
@@ -103,14 +122,27 @@ jobs:
             LIMIT="${LIMIT:-5}"
           fi
           if [[ -n "$LIMIT" ]]; then args+=(--limit "$LIMIT"); fi
+          if [[ "$USE_BASE" == true ]]; then export HF_HUB_OFFLINE=1; fi
           ./scripts/ci-benchmarks.sh "${args[@]}"
+
+      - name: Save the verified snapshot from main
+        id: save
+        if: >-
+          steps.model.outcome == 'success' &&
+          steps.measure.outcome == 'success' &&
+          steps.restore.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/benchmark-cache/whisper/models--Systran--faster-whisper-base/snapshots
+          key: ${{ steps.restore.outputs.cache-primary-key }}
 
       - name: Upload results, comparisons and candidate baselines
         id: upload
         if: ${{ !cancelled() && hashFiles('benchmark-results/SUMMARY.md') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.gate_mode && 'benchmark-gate-results' || 'benchmark-results' }}
+          name: ${{ inputs.gate_mode && 'benchmark-gate-results' || 'benchmark-results' }}${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
           path: benchmark-results/
           if-no-files-found: error
           retention-days: ${{ inputs.gate_mode && 90 || 30 }}

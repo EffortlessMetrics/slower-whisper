@@ -186,6 +186,19 @@ and publication steps.
 
 [CI](../.github/workflows/ci.yml) calls one [benchmark workflow](../.github/workflows/benchmark.yml). Each runner measures its selection once. The summary, comparison and any candidate baseline use that same run ID.
 
+On Actions, ASR and streaming use the same public base model revision on CPU.
+[Model preparation](../scripts/prepare_benchmark_model.py) checks every required
+file against its [SHA-256 digest](../scripts/benchmark-model.sha256). Missing or damaged files download from the
+pinned revision. A mismatch stops the run. The runner resolves the verified
+snapshot offline for measurement. Only a successful measurement on a push
+to `main` can populate the shared snapshot cache. The cache contains model
+inputs only. No recordings, credentials, reports or predictions go into it.
+
+For a model update, review the revision and file digests together and rerun
+both tracks against the existing reference. Changing the script or manifest
+selects a new cache key. Local benchmarks keep using the configured model and
+cache.
+
 | Trigger | Measurements | Effect |
 | --- | --- | --- |
 | Pull request | Offline ASR and incremental streaming on three committed speech recordings | Report only. The job summary and artifact show failures. Same-repository PRs also receive an updated comparison comment. |
@@ -209,7 +222,7 @@ The script runs the locked development environment. First use downloads the publ
 
 ### Inspect the evidence
 
-Open the Actions summary or download `benchmark-results` (30 days) or `benchmark-gate-results` (90 days). The directory defaults to `benchmark-results` locally. Override it with `RESULTS_DIR` or `--output`.
+Open the Actions summary or download `benchmark-results` (30 days) or `benchmark-gate-results` (90 days). A rerun appends `-attempt-N` so its upload has a unique name within the same run. The verifier selects the new upload by artifact ID and checks its digest. The directory defaults to `benchmark-results` locally. Override it with `RESULTS_DIR` or `--output`.
 
 - `SUMMARY.md` lists measurements, coverage, tolerances and any comparison failures.
 - `<track>-results.json` is the [canonical benchmark result](BENCHMARKS.md#output-format).

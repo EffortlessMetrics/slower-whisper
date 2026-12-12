@@ -143,3 +143,58 @@ def test_read_only_pull_requests_keep_results_without_attempting_comments(steps)
     assert steps["report"]["if"] == "always()"
     assert "GITHUB_STEP_SUMMARY" in steps["report"]["run"]
     assert not steps["verify"].get("continue-on-error")
+
+
+def test_upload_names_are_distinct_on_reruns(steps):
+    name = steps["upload"]["with"]["name"]
+    assert "benchmark-gate-results" in name and "benchmark-results" in name
+    assert "github.run_attempt != '1'" in name
+    assert "format('-attempt-{0}', github.run_attempt)" in name
+    assert not steps["upload"]["with"].get("overwrite")
+
+
+def test_only_main_publishes_the_verified_snapshot(steps):
+    restore, prepare, save = (steps[name] for name in ("restore", "model", "save"))
+    assert restore["if"] == prepare["if"] == "env.USE_BASE == 'true'"
+    path = restore["with"]["path"]
+    assert path == save["with"]["path"]
+    assert path.endswith("/models--Systran--faster-whisper-base/snapshots")
+    for source in ("scripts/prepare_benchmark_model.py", "scripts/benchmark-model.sha256"):
+        assert source in restore["with"]["key"]
+    assert "steps.restore.outputs.cache-primary-key" in save["with"]["key"]
+    for condition in (
+        "steps.model.outcome == 'success'",
+        "steps.measure.outcome == 'success'",
+        "steps.restore.outputs.cache-hit != 'true'",
+        "github.event_name == 'push'",
+        "github.ref == 'refs/heads/main'",
+    ):
+        assert condition in save["if"]
+
+
+@pytest.mark.parametrize("use_base", ["true", "false"])
+def test_measurement_uses_the_prepared_model_offline_only_when_selected(steps, tmp_path, use_base):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    capture = scripts / "ci-benchmarks.sh"
+    capture.write_text(
+        '#!/usr/bin/env bash\necho "$SLOWER_WHISPER_CACHE_ROOT|$HF_HUB_OFFLINE"\n',
+        encoding="utf-8",
+    )
+    capture.chmod(0o755)
+    result = execute(
+        steps["measure"]["run"],
+        tmp_path,
+        RUNNER_TEMP=str(tmp_path / "runner temp"),
+        USE_BASE=use_base,
+        SLOWER_WHISPER_CACHE_ROOT="previous",
+        HF_HUB_OFFLINE="",
+        TRACK="all" if use_base == "true" else "emotion",
+        DATASET="auto",
+        GATE="false",
+        EXPORT="false",
+        LIMIT="",
+    )
+    assert result.returncode == 0, result.stderr
+    expected = f"{tmp_path}/runner temp/benchmark-cache|1" if use_base == "true" else "previous|"
+    assert result.stdout.strip() == expected
