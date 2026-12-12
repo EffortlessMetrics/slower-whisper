@@ -28,6 +28,8 @@ def audio_file(tmp_path: Path) -> Path:
 
 
 class StaticModel:
+    supports_pcm = True
+
     def __init__(
         self,
         segments: Any = None,
@@ -505,3 +507,83 @@ def test_transcribe_many_propagates_typed_failure(
     assert next(iterator).full_text == "first"
     with pytest.raises(ASRInferenceError):
         next(iterator)
+
+
+def test_pcm_and_file_inference_share_controls_and_validation(tmp_path):
+    """A private snapshot uses exactly the provider controls used for normalized files."""
+    from dataclasses import asdict
+
+    model = StaticModel(
+        [segment(start=0.0, end=0.5, text="sample")],
+        SimpleNamespace(language="en", duration_after_vad=0.5),
+    )
+    engine = TranscriptionEngine(config(language="en"), backend_factory=static_factory(model))
+    file_result = engine.transcribe_file(audio_file(tmp_path))
+    pcm_result = engine.transcribe_pcm(b"\x00\x00" * 8000, sample_rate=16000)
+    assert model.calls[0] == model.calls[1]
+    assert asdict(pcm_result) == {**asdict(file_result), "file_name": "active-prefix.wav"}
+
+
+@pytest.mark.parametrize(
+    ("payload", "rate", "exception"),
+    [
+        (b"\x00\x00", 8000, ValueError),
+        (b"\x13", 16000, ValueError),
+        ("waveform", 16000, TypeError),
+    ],
+)
+def test_invalid_pcm_fails_before_dispatch(payload, rate, exception):
+    model = StaticModel()
+    engine = TranscriptionEngine(config(), backend_factory=static_factory(model))
+    with pytest.raises(exception):
+        engine.transcribe_pcm(payload, sample_rate=rate)
+    assert model.calls == []
+
+
+def test_pcm_rejects_partial_lazy_output():
+    def broken_provider():
+        yield segment(text="incomplete")
+        raise OSError("lazy provider failed")
+
+    engine = TranscriptionEngine(
+        config(), backend_factory=static_factory(StaticModel(broken_provider()))
+    )
+    with pytest.raises(ASRInferenceError) as error:
+        engine.transcribe_pcm(b"\x00\x00" * 8000, sample_rate=16000)
+    assert isinstance(error.value.__cause__, OSError)
+    assert error.value.context["phase"] == "segment_iteration"
+
+
+def test_pcm_rejects_malformed_output_and_accepts_real_silence():
+    model = StaticModel([segment(text=None)])
+    engine = TranscriptionEngine(config(), backend_factory=static_factory(model))
+    with pytest.raises(ASROutputError):
+        engine.transcribe_pcm(b"\x00\x00" * 8000, sample_rate=16000)
+    model.segments = []
+    assert engine.transcribe_pcm(b"\x00\x00" * 8000, sample_rate=16000).segments == []
+
+
+def test_file_only_provider_in_a_custom_engine_gets_exact_pcm_and_cleanup():
+    import wave
+
+    raw = bytes.fromhex("0080 0100 0000 ff7f") * 100
+    dispatched = []
+
+    class FileOnly:
+        def transcribe(self, filename, **kwargs):
+            assert isinstance(filename, str)
+            dispatched.append(Path(filename))
+            with wave.open(filename) as source:
+                assert (source.getframerate(), source.getnchannels(), source.getsampwidth()) == (
+                    16000,
+                    1,
+                    2,
+                )
+                assert source.readframes(source.getnframes()) == raw
+            return [], SimpleNamespace(language="en")
+
+    engine = TranscriptionEngine(config(), backend_factory=lambda *_args: FileOnly())
+    result = engine.transcribe_pcm(raw, sample_rate=16000)
+    assert result.segments == []
+    assert len(dispatched) == 1
+    assert not dispatched[0].exists()

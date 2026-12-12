@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .streaming_pcm import pcm_s16le_to_float32
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -22,9 +24,7 @@ __all__ = [
 ]
 
 # Constants for audio analysis
-_INT16_MAX = 32767
-_INT16_MIN = -32768
-_CLIPPING_THRESHOLD = 0.99  # Samples above this ratio of max are considered clipped
+_CLIPPING_THRESHOLD = int(0.99 * 32767) / 32768  # Retain the original signed threshold.
 _SPEECH_MIN_RMS = 0.01  # Minimum RMS for speech detection
 _SPEECH_MAX_RMS = 0.9  # Maximum RMS (above this is likely noise/clipping)
 _SPEECH_MIN_CENTROID = 200.0  # Minimum spectral centroid for speech (Hz)
@@ -88,26 +88,11 @@ def analyze_chunk_health(
             is_speech_likely=False,
         )
 
-    # Convert PCM bytes (16-bit signed LE) to int16 numpy array
-    samples_int16 = np.frombuffer(pcm_bytes, dtype=np.int16)
-    n_samples = len(samples_int16)
+    samples_float = pcm_s16le_to_float32(pcm_bytes)
+    n_samples = len(samples_float)
 
-    if n_samples == 0:
-        return AudioHealthSnapshot(
-            clipping_ratio=0.0,
-            rms_energy=0.0,
-            snr_proxy=0.0,
-            spectral_centroid=None,
-            quality_score=0.0,
-            is_speech_likely=False,
-        )
-
-    # Convert to float32 normalized to [-1.0, 1.0]
-    samples_float = samples_int16.astype(np.float32) / _INT16_MAX
-
-    # 1. Detect clipping (samples at or near +/- max value)
-    clipping_threshold_int = int(_CLIPPING_THRESHOLD * _INT16_MAX)
-    clipped_count = np.sum(np.abs(samples_int16) >= clipping_threshold_int)
+    # 1. Taking the absolute value in int16 would wrap -32768 back to itself.
+    clipped_count = np.count_nonzero(np.abs(samples_float) >= _CLIPPING_THRESHOLD)
     clipping_ratio = float(clipped_count / n_samples)
 
     # 2. Compute RMS energy

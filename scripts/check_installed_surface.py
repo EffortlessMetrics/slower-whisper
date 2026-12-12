@@ -114,6 +114,8 @@ def exercise(
                 "test_compat_contract.py",
                 "test_asr_engine.py",
                 "test_asr_vad_negotiation.py",
+                "test_streaming_pcm.py",
+                "test_audio_health.py",
                 "test_store_blank_text.py",
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
@@ -135,7 +137,7 @@ def exercise(
             env["SLOWER_WHISPER_BENCHMARKS"] = str(work / "external-corpora")
             options = ["-W", "error"]
             if real:
-                tests.append("test_smoke_compat.py")
+                tests.extend(("test_smoke_compat.py", "test_smoke_pcm.py"))
         elif profile == "api":
             install("pytest-asyncio")
             env["SLOWER_WHISPER_INSTALLED_CLI_PARITY"] = "1"
@@ -144,6 +146,7 @@ def exercise(
                 # Runtime readiness, REST and the public result surfaces.
                 "test_service_lifecycle.py",
                 "test_service_runtime.py",
+                "test_streaming_runtime_asr.py",
                 "test_service_health.py",
                 "test_service_runtime_transcribe.py",
                 "test_service_serialization.py",

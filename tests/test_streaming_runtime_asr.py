@@ -174,3 +174,73 @@ async def test_adapter_fails_typed_when_runtime_is_not_ready() -> None:
         )
 
     assert exc_info.value.context == {"state": "stopped"}
+
+
+@pytest.mark.asyncio
+async def test_runtime_prefers_native_pcm_without_touching_a_temporary_directory(monkeypatch):
+    import tempfile
+    import threading
+
+    from transcription.asr_engine import TranscriptionEngine
+
+    class NativeModel:
+        supports_pcm = True
+
+        def __init__(self):
+            self.calls = []
+
+        def transcribe(self, samples, **kwargs):
+            import numpy as np
+
+            assert samples.dtype == np.float32
+            assert samples.shape == (6,)
+            self.calls.append((samples.copy(), kwargs, threading.get_ident()))
+            data = [SimpleNamespace(start=0.0, end=0.0003, text="  all samples ")]
+            return iter(data), SimpleNamespace(language="en")
+
+    model = NativeModel()
+    runtime = ASRRuntime(
+        runtime_profile(),
+        engine_factory=lambda cfg: TranscriptionEngine(cfg, backend_factory=lambda *args: model),
+    )
+    await runtime.start()
+    adapter = RuntimeIncrementalASRBackend(runtime)
+    try:
+        # The previous implementation failed before dispatch if the temporary volume was full.
+        def no_space(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(tempfile, "TemporaryDirectory", no_space)
+        raw = bytes.fromhex("0080 ffff 0000 0100 0001 ff7f")
+        actual = await adapter.transcribe(raw, sample_rate=16000, start_sample=17, end_sample=23)
+        assert actual == "all samples"
+        [(samples, options, thread)] = model.calls
+        assert thread != threading.get_ident()
+        assert samples.tolist() == [n / 32768 for n in (-32768, -1, 0, 1, 256, 32767)]
+        assert options["language"] == "en"
+        assert options["beam_size"] == 3
+        assert options["vad_parameters"]["min_silence_duration_ms"] == 400
+        assert runtime.max_observed_inferences == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_native_pcm_error_is_never_retried_as_a_file():
+    from transcription.exceptions import ASRInferenceError
+
+    class BrokenNative(RecordingEngine):
+        def transcribe_pcm(self, pcm_s16le, *, sample_rate):
+            raise ASRInferenceError("inference failed")
+
+    runtime = ASRRuntime(runtime_profile(), engine_factory=BrokenNative)
+    await runtime.start()
+    try:
+        with pytest.raises(ASRInferenceError, match="inference failed"):
+            await RuntimeIncrementalASRBackend(runtime).transcribe(
+                pcm(320), sample_rate=16000, start_sample=0, end_sample=320
+            )
+        assert runtime.engine.calls == []
+        assert runtime.status()["active_inferences"] == 0
+    finally:
+        await runtime.close()

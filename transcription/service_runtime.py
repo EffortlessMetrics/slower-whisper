@@ -1,8 +1,8 @@
 """Service-owned ASR runtime lifecycle and capacity boundary.
 
 Direct Python and CLI calls continue to construct their own engines. The FastAPI
-service owns one configured runtime per process so lifecycle and readiness have
-one authority. REST reuse is a later integration seam tracked in issue #623.
+service owns one configured runtime per process. REST requests and live audio
+share its lifecycle, readiness checks and inference slots.
 """
 
 from __future__ import annotations
@@ -326,6 +326,18 @@ class ASRRuntime:
         config: TranscriptionConfig,
     ) -> Transcript:
         """Run a compatible file orchestrator through the owned engine."""
+        return await self.run_inference(
+            lambda engine: transcribe(audio_path, root, config, _engine=engine),
+            config=config,
+        )
+
+    async def run_inference(
+        self,
+        operation: Callable[[Any], Transcript],
+        *,
+        config: TranscriptionConfig,
+    ) -> Transcript:
+        """Run blocking work on the owned engine and retain its slot through cancellation."""
         self.assert_profile(config)
         async with self._inference_limit:
             async with self._state_changed:
@@ -338,22 +350,23 @@ class ASRRuntime:
                 self._state_changed.notify_all()
 
             inference_task = asyncio.create_task(
-                asyncio.to_thread(
-                    transcribe,
-                    audio_path,
-                    root,
-                    config,
-                    _engine=engine,
-                ),
+                asyncio.to_thread(operation, engine),
                 name="slower-whisper-asr-runtime-inference",
             )
             try:
                 return await asyncio.shield(inference_task)
             except asyncio.CancelledError:
-                try:
-                    await inference_task
-                except BaseException:
-                    logger.exception("ASR inference failed after caller cancellation")
+                # A second cancellation must not cancel the asyncio wrapper of
+                # a still-running native thread and release its engine early.
+                while not inference_task.done():
+                    try:
+                        await asyncio.shield(inference_task)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+                if not inference_task.cancelled() and (failure := inference_task.exception()):
+                    logger.error("ASR inference failed after caller cancellation", exc_info=failure)
                 raise
             finally:
                 async with self._state_changed:

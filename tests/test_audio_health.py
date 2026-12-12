@@ -560,3 +560,21 @@ class TestEdgeCases:
         # Speech-like audio should have reasonable quality
         assert result.quality_score > 0.0
         # Note: is_speech_likely depends on energy thresholds
+
+
+@pytest.mark.parametrize(
+    ("values", "clipping"),
+    [
+        ([-32768], 1.0),
+        ([32767], 1.0),
+        ([-32768, -32767, 0, 1, 32767], 0.6),
+        ([-32438, 32438, -32439, 32439], 0.5),
+    ],
+)
+def test_signed_clipping_extremes_and_exact_pcm_scale(values, clipping):
+    raw = np.array(values * 80, dtype="<i2")
+    report = analyze_chunk_health(raw.tobytes())
+    assert report.clipping_ratio == clipping
+    expected = np.sqrt(np.mean((raw.astype(np.float64) / 32768) ** 2))
+    assert 0 <= report.rms_energy <= 1
+    assert report.rms_energy == pytest.approx(expected)

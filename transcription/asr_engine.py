@@ -14,7 +14,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .cache import CachePaths
 from .config import AsrConfig
@@ -25,6 +25,10 @@ from .exceptions import (
     ASRUnavailableError,
 )
 from .models import Segment, Transcript, Word
+from .streaming_pcm import pcm_s16le_to_float32, temporary_pcm_wav
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -376,7 +380,9 @@ class TranscriptionEngine:
             kwargs["word_timestamps"] = True
         return kwargs
 
-    def _transcribe_with_model(self, audio_path: Path) -> Any:
+    def _transcribe_with_model(
+        self, source: str | np.ndarray, decoding_options: Mapping[str, Any] | None
+    ) -> Any:
         """Call model.transcribe, retrying only while VAD kwargs make progress."""
         transcribe_fn = getattr(self.model, "transcribe", None)
         if not callable(transcribe_fn):
@@ -384,6 +390,9 @@ class TranscriptionEngine:
                 "The initialized ASR backend has no callable transcribe method",
                 context={"phase": "dispatch"},
             )
+
+        if decoding_options is not None:
+            return transcribe_fn(source, **decoding_options)
 
         if not (self._supports_vad_filter and self._supports_vad_parameters):
             self._warn_vad_disabled()
@@ -393,7 +402,7 @@ class TranscriptionEngine:
         while True:
             kwargs = self._build_transcribe_kwargs(include_vad=include_vad)
             try:
-                return transcribe_fn(str(audio_path), **kwargs)
+                return transcribe_fn(source, **kwargs)
             except TypeError as exc:
                 unsupported_filter, unsupported_params = self._parse_vad_kwargs_error(exc)
                 if not (unsupported_filter or unsupported_params):
@@ -621,11 +630,32 @@ class TranscriptionEngine:
             extra={"file": audio_path.name},
         )
 
+        return self._transcribe(str(audio_path), audio_path.name, decoding_options)
+
+    def transcribe_pcm(self, pcm_s16le: bytes, *, sample_rate: int) -> Transcript:
+        """Send mono 16 kHz samples directly to faster-whisper and array-capable providers."""
+        if not isinstance(pcm_s16le, bytes):
+            raise TypeError("pcm_s16le must be bytes")
+        if sample_rate != 16_000:
+            raise ValueError("PCM inference requires a 16 kHz sample rate")
+        # The injected backend protocol historically guaranteed only a path.
+        if (
+            self._backend_factory is not None
+            and getattr(self.model, "supports_pcm", False) is not True
+        ):
+            with temporary_pcm_wav(pcm_s16le, sample_rate) as path:
+                return self.transcribe_file(path)
+        return self._transcribe(pcm_s16le_to_float32(pcm_s16le), "active-prefix.wav")
+
+    def _transcribe(
+        self,
+        source: str | np.ndarray,
+        file_name: str,
+        decoding_options: Mapping[str, Any] | None = None,
+    ) -> Transcript:
+        """Apply one provider, result validation and metadata contract to both inputs."""
         try:
-            if decoding_options is None:
-                result = self._transcribe_with_model(audio_path)
-            else:
-                result = self.model.transcribe(str(audio_path), **decoding_options)
+            result = self._transcribe_with_model(source, decoding_options)
         except ASRInferenceError:
             raise
         except Exception as exc:  # noqa: BLE001 - provider exception remains chained
@@ -669,7 +699,7 @@ class TranscriptionEngine:
         ):
             language = decoding_options["language"]
         transcript = Transcript(
-            file_name=audio_path.name,
+            file_name=file_name,
             language=language,
             segments=segment_objects,
             duration_after_vad=duration_after_vad,
