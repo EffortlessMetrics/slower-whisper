@@ -232,3 +232,18 @@ def test_interrupted_download_produces_normal_staging_error(split, monkeypatch):
     with pytest.raises(corpus.STAGING_ERRORS):
         corpus.install_split(SPLIT)
     assert not corpus.split_directory(SPLIT).exists()
+
+
+@pytest.mark.parametrize("flags", [[SPLIT], ["--subset", SPLIT], [f"--subset={SPLIT}"]])
+def test_shell_installer_uses_the_verified_cache_from_another_directory(split, tmp_path, flags):
+    script = ROOT / "scripts/download_librispeech.sh"
+    result = subprocess.run(
+        [str(script), *flags, "--archive", str(split)], cwd=tmp_path, text=True, capture_output=True
+    )
+    assert result.returncode == 0, result.stderr
+    corpus.verify_split(SPLIT)
+    (corpus.split_directory(SPLIT) / corpus.INDEX).unlink()
+    assert subprocess.run([str(script), *flags], cwd=tmp_path, capture_output=True).returncode == 1
+    assert (
+        subprocess.run([str(script), "--subset"], cwd=tmp_path, capture_output=True).returncode == 2
+    )

@@ -17,6 +17,8 @@ uv run --locked slower-whisper benchmark run --track asr \
 
 The preview prints the selected split and the first few matching utterance IDs. It can describe a manifest before downloading audio. Run `verify` separately to check the entire installation. A limit of five exercises the setup. Use the full split for any split-level accuracy claim.
 
+The shell entry point `./scripts/download_librispeech.sh` selects `dev-clean` by default. Use `./scripts/download_librispeech.sh --subset test-clean` or pass `test-clean` as the first positional argument. Both use the same verified installer. An existing directory alone cannot establish that the split is intact.
+
 ## Available splits
 
 | Manifest | Recordings | Speakers | Hours | Compressed bytes |
@@ -60,7 +62,7 @@ An existing split is rechecked and reused. If the original directory was manuall
 ```bash
 export SLOWER_WHISPER_MODEL=base
 export SLOWER_WHISPER_DEVICE=cpu
-export SLOWER_WHISPER_COMPUTE_TYPE=int8
+export SLOWER_WHISPER_COMPUTE_TYPE=float32
 export SLOWER_WHISPER_LANGUAGE=en
 uv run --locked slower-whisper benchmark run --track asr \
   --dataset librispeech-test-clean --output benchmark-results/test-clean.json
