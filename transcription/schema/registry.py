@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..exceptions import ConfigurationError
+from ..validation import load_json
 from .exceptions import (
     SchemaNotFoundError,
     SchemaRegistryError,
@@ -39,6 +42,32 @@ class SchemaInfo:
     path: Path
     hash: str
     content: dict[str, Any]
+
+
+def _version_number(value: object) -> int:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"v?[0-9]+", value):
+        return int(value.removeprefix("v"))
+    raise SchemaVersionError(str(value))
+
+
+def _schema_version(content: dict[str, Any]) -> int:
+    """Use an explicit declaration or field constraint before guessing from a title."""
+    title = content.get("title", "")
+    properties = content.get("properties", {})
+    if not isinstance(title, str) or not isinstance(properties, dict):
+        raise SchemaRegistryError("Invalid schema title or properties")
+    field = properties.get("schema_version")
+    if isinstance(field, dict) and "const" in field:
+        version = _version_number(field["const"])
+        if "schema_version" in content and _version_number(content["schema_version"]) != version:
+            raise SchemaVersionError("conflicting schema versions")
+        return version
+    if "schema_version" in content:
+        return _version_number(content["schema_version"])
+    hint = re.search(r"\bv([0-9]+)\b", title, re.IGNORECASE)
+    return int(hint[1]) if hint else 1
 
 
 class SchemaRegistry:
@@ -143,50 +172,13 @@ class SchemaRegistry:
 
         # Load and parse schema
         try:
-            with open(schema_path, encoding="utf-8") as f:
-                content = json.load(f)
-        except json.JSONDecodeError as e:
-            raise SchemaRegistryError(f"Failed to parse schema file {schema_path}: {e}") from e
-        except OSError as e:
-            raise SchemaRegistryError(f"Failed to read schema file {schema_path}: {e}") from e
+            content = load_json(schema_path)
+        except ConfigurationError as e:
+            raise SchemaRegistryError(str(e)) from e
+        if not isinstance(content, dict):
+            raise SchemaRegistryError(f"Expected a schema object in {schema_path}")
 
-        # Extract schema version
-        # For JSON Schema files, the version is typically in the title or
-        # in the const value of the schema_version property definition
-        version = content.get("schema_version", 1)
-
-        # If schema_version is not at top level, try to extract from title or properties
-        if version == 1:
-            # Try extracting from title (e.g., "Schema v2")
-            title = content.get("title", "")
-            if "v2" in title.lower():
-                version = 2
-            elif "v1" in title.lower():
-                version = 1
-            else:
-                # Try extracting from schema_version property definition
-                properties = content.get("properties", {})
-                schema_version_prop = properties.get("schema_version", {})
-                const_val = schema_version_prop.get("const")
-                if const_val is not None:
-                    version = int(const_val)
-
-        # Ensure version is an integer
-        if isinstance(version, int):
-            pass  # Already an integer
-        elif isinstance(version, str):
-            try:
-                version = int(version)
-            except ValueError as e:
-                raise SchemaVersionError(
-                    str(version),
-                    [f"{k} v{v}" for k, v in self.KNOWN_SCHEMAS.items()],
-                ) from e
-        else:
-            raise SchemaVersionError(
-                str(version),
-                [f"{k} v{v}" for k, v in self.KNOWN_SCHEMAS.items()],
-            )
+        version = _schema_version(content)
 
         # Validate version for known schemas
         if name in self.KNOWN_SCHEMAS:

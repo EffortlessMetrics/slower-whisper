@@ -2,7 +2,7 @@
 
 This package provides tools for schema validation, integrity verification,
 and migration between schema versions. It supports SHA256 hash-based
-integrity checks and optional jsonschema validation.
+integrity checks and validation with the bundled schemas and jsonschema.
 
 Public API:
     - get_schema(): Get a schema by name

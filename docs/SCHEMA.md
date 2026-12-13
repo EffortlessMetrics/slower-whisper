@@ -765,19 +765,33 @@ file intact. Ordinary loading still accepts older files without validation.
 ### Schema Registry
 
 ```python
-from transcription.schema import get_schema, list_schemas, get_schema_hash
+from transcription.schema import SchemaValidator, get_schema, list_schemas
 
-# List available schemas
-schemas = list_schemas()  # ['transcript-v2', 'pr-dossier-v2', 'stream_event']
-
-# Get schema info
+print(list_schemas())
 schema = get_schema("transcript-v2")
 print(f"Version: {schema.version}, Hash: {schema.hash}")
-
-# Verify schema integrity
-from transcription.schema import verify_schema_integrity
-is_valid = verify_schema_integrity("transcript-v2", expected_hash)
+validator = SchemaValidator()
+errors = validator.validate_and_get_errors(migrated, "transcript-v2")
+print(validator.format_errors(errors))
 ```
+
+The package ships `transcript-v2`, `receipt-v1`, `benchmark-result-v1` and
+`stream_event`. The repository also contains a development schema for pull
+request dossiers. To compare a schema against a hash you recorded earlier,
+call `verify_schema_integrity` from `transcription.schema` with the name and
+expected hash.
+
+`validate_data` raises `SchemaValidationError` for a mismatch. Pass
+`raise_on_error=False` for a boolean result on a mismatch. A parse error,
+missing schema or unavailable validator still raises `SchemaError`. Use
+`validate_and_get_errors` to collect diagnostics for these cases. When
+editing custom schemas, call `registry.clear_cache()` on your
+`SchemaRegistry` to reload them on the next validation.
+
+The registry reads an explicit `schema_version` or the constant constraint
+on that field before looking for a version in the title. If both declarations
+are present they must agree. The schema version identifies the document
+format. The `$schema` URI selects the JSON Schema dialect.
 
 ---
 
