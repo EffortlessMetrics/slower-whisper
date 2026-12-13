@@ -4,85 +4,40 @@ This directory contains GitHub Actions workflows for continuous integration and 
 
 ## Workflows
 
-### 📋 `ci.yml` - Continuous Integration
+### Source and installed product
 
-Runs on every push to `main` and on all pull requests.
+Pull requests and pushes to `main` run several workflows. Use the commit
+shown on the run to find the corresponding files and results.
 
-**Jobs:**
+| Workflow | What to inspect |
+| --- | --- |
+| [CI](ci.yml) | Ruff, mypy, wheel smoke, Python 3.12 and 3.13 coverage, real tiny-model smoke, the shared [non-heavy suite](repository-tests.yml), contract tests, docs and benchmark results. |
+| [CI (Nix)](ci-nix.yml) | Pure flake checks and one full run by default. Manual dispatch also offers fast mode. |
+| [Verify (repository)](verify.yml) | The contributor gate on pull requests and pushes. Full and API checks run nightly or on manual dispatch. |
+| [Artifact Integrity](artifact-integrity.yml) and [Installed Public Surface](artifact-installed-public-surface.yml) | Wheel and sdist installation, optional capabilities, entry points, claims and image checks. |
+| Runtime, receipt, store, parity and streaming workflows | Follow the [release evidence map](../../docs/releases/RECOVERY.md) to the workflow or profile covering each requirement. |
 
-1. **Lint** (`lint`)
-   - Runs `ruff check` to enforce code quality standards
-   - Fast-fail job that must pass before other jobs run
+The `test-contracts` job shares one installation across integration,
+library and API BDD, and heavy checks. Each suite retains its report.
+Pull requests check collection of the heavy tests. Pushes to `main` and
+manual runs also execute them. The fast selection still loads real models
+and needs cached weights or network access.
 
-2. **Format Check** (`format`)
-   - Runs `ruff format --check` to ensure consistent code formatting
-   - Fast-fail job
+The `ci-success` job checks the required source jobs and fails if an
+applicable ASR accuracy gate failed or was cancelled. The pull request
+benchmark reports timing and quality. The accuracy gate compares WER
+and CER with a retained reference on `main`, on the Sunday schedule
+and on explicit manual requests. See [CI checks](../../docs/CI_CHECKS.md)
+for selectors, model requirements and benchmark receipts.
 
-3. **Type Check** (`type-check`)
-   - Runs `mypy` for static type checking
-   - Checks `transcription` and `tests` directories
+Scheduled and manual runs also check gated model access. If `HF_TOKEN`
+is missing, the diarization evaluation is skipped and no DER was measured.
+When configured, the job requires real results for all samples, mean DER
+at most 1.0 and speaker-count accuracy of at least 50%.
 
-4. **Test** (`test`)
-   - Runs on Python 3.12 and 3.13 in parallel
-   - Executes pytest with coverage reporting
-   - Excludes `slow` and `heavy` marked tests
-   - Uploads coverage to Codecov (for Python 3.12 only)
-   - Installs system dependencies (ffmpeg, libsndfile1)
-
-5. **Heavy Tests** (`test-heavy`)
-   - Checks strict test collection on every PR with the locked dev and emotion extras
-   - Runs the selected tests with real emotion models on `main` and manual dispatch
-   - Collection and model failures fail the job
-
-6. **Integration Tests** (`test-integration`)
-   - Runs after lint and format checks pass
-   - Tests end-to-end workflows in `test_integration.py`
-
-7. **CI Success** (`ci-success`)
-   - Summary job that gates on all required checks
-   - Fails if any required job fails
-   - Use this as a branch protection rule
-
-8. **Wheel Smoke** (`wheel-smoke`)
-   - Builds the wheel and installs it in a clean venv
-   - Verifies CLI entry points and basic imports work from the packaged artifact
-
-9. **Smoke Tests** (`test-smoke`)
-   - Runs real tiny-model ASR on committed audio fixtures
-   - Validates pipeline, writers, streaming envelope, and compat shim
-   - Gated by `SLOWER_WHISPER_TEST_REAL=1` env var
-
-10. **BDD Library** (`bdd-library`)
-    - Runs Behave BDD scenarios for the Python library contract
-    - Ensures behavioral specifications stay green
-
-11. **BDD API** (`bdd-api`)
-    - Runs Behave BDD scenarios for the REST/FastAPI service contract
-
-12. **Benchmark** (`benchmark`)
-    - Measures offline ASR and incremental streaming on the same three synthetic recordings
-    - Emits JSON results with provenance receipts
-
-13. **Benchmark Gate** (`benchmark-gate`)
-    - Uses the same report on pushes to main, scheduled runs and manual gate requests
-    - Checks WER and CER against the retained ASR reference. Timing is report-only.
-
-14. **Diarization Nightly** (`diarization-nightly`)
-    - Scheduled and manual runs check for `HF_TOKEN` before installing the gated model stack
-    - An absent secret produces a warning and a skipped job. No DER is claimed.
-    - With access configured, all samples must have real measurements. Mean DER must be
-      at most 1.0 and speaker-count accuracy at least 50%. No stub results are accepted.
-
-15. **Docs** (`docs`)
-    - Validates documentation build and link integrity
-
-**Usage:**
 ```bash
-# Trigger workflow manually
-gh workflow run ci.yml
-
-# View workflow runs
 gh run list --workflow=ci.yml
+gh run view RUN_ID --log-failed
 ```
 
 ### 🚀 `release.yml` – Qualify and publish a release
@@ -93,7 +48,7 @@ A matching final tag `vX.Y.Z` starts the final path. The tag must agree with the
 
 The upload and download steps exchange archives. Keep the default directory layout and fail downloads on a digest mismatch. Transport verification covers the GitHub archive. The manifest and image receipts separately verify the files inside it. Registry attestations use the pushed image digest. The workflow disables optional organization storage records so the job can keep its existing permissions.
 
-### 🤖 `dependabot.yml` - Automated Dependency Updates
+### [Dependency updates](../dependabot.yml)
 
 Dependabot checks GitHub Actions and the uv project each Monday with a 14-day cooldown. The Python updater groups related audio, development and ML dependencies. It leaves the four generated pip snapshots to the [reviewed export step](../../docs/DEV_ENV_NIX.md#review-a-dependency-proposal). Major Torch, TorchAudio and Transformers changes still require separate review.
 
@@ -105,75 +60,34 @@ Update checkout and artifact actions across the workflows together. Use the full
 
 ## Running Tests Locally
 
-### Quick Tests (default)
-```bash
-# Run fast tests only
-uv run pytest
+Run the same command as the hosted quick job from the repository root.
+Use [the local gate](../../scripts/ci-local.sh) for the exact type-check
+targets and test selectors.
 
-# With coverage
-uv run pytest --cov=transcription --cov-report=html
+```bash
+./scripts/ci-local.sh fast
 ```
 
-### All Tests (including heavy)
+For a targeted rerun, use the same environment.
+
 ```bash
-# Run all tests
-uv run pytest -m ""
-
-# Run only heavy tests
-uv run pytest -m "heavy"
-
-# Run integration tests
-uv run pytest tests/test_integration.py
-```
-
-### Linting and Formatting
-```bash
-# Check code style
+uv sync --locked --extra dev
+uv run pytest -q tests/test_integration.py
 uv run ruff check .
-
-# Auto-fix issues
-uv run ruff check --fix .
-
-# Check formatting
 uv run ruff format --check .
-
-# Format code
-uv run ruff format .
+uv run pytest -m "not slow and not heavy and not smoke and not e2e" --cov=transcription --cov-report=html
 ```
 
-### Type Checking
+## Merge rules
+
+[Repository settings](../settings.yml) describe the proposed configuration.
+Check the current branch rules and the pull request itself for what GitHub
+enforces. Include the local gate results in the pull request before merging.
+
 ```bash
-# Run mypy
-uv run mypy transcription tests
+gh api repos/{owner}/{repo}/rules/branches/main
+gh pr checks PR_NUMBER
 ```
-
-## Coverage Reports
-
-After running tests with coverage:
-```bash
-# Terminal report
-uv run pytest --cov=transcription --cov-report=term-missing
-
-# HTML report (opens in browser)
-uv run pytest --cov=transcription --cov-report=html
-open htmlcov/index.html
-```
-
-## Branch Protection Rules
-
-Source of truth: [`.github/settings.yml`](../settings.yml) manages branch protection as code.
-
-Current `main` requirements:
-
-1. **Require status checks to pass**:
-   - `CI Success` (from `ci.yml`)
-   - `Verify (quick)` (from `verify.yml`)
-
-2. **Require branches to be up to date** (`strict: true`)
-
-3. **Require one approving review and CODEOWNERS review**
-
-4. **Enforce rules for admins**
 
 ## Secrets Required
 
@@ -184,21 +98,19 @@ Current `main` requirements:
 - Register trusted publishers for the `testpypi` and `pypi` environments on their respective indexes.
 - The tag path also requires package write and attestation permissions for GHCR.
 
-### 🤖 `verify.yml` - Verification CLI (quick + full)
+## Verification modes
 
-Runs `scripts/verify_all.py` inside the Nix dev shell.
+On pull requests and pushes to `main`, **Verify (quick)** runs
+`nix develop .# --command ./scripts/ci-local.sh fast`. The shell script
+checks generated requirements, documentation and hooks before the code
+checks. After pytest it runs the contract checks without repeating the
+unit suite.
 
-**Triggers:**
-- Pull requests and pushes to `main` (quick mode)
-- Nightly schedule (`0 6 * * *`) and manual dispatch (full mode)
-
-**Jobs:**
-1. **Verify (quick)** — `nix run .#verify -- --quick`
-2. **Verify (full)** — `nix develop .# --command uv run python scripts/verify_all.py` (includes Docker + K8s; uses `HF_TOKEN` secret for real pyannote)
-
-**Caches:**
-- `.venv` and `.cache/uv` (Python deps)
-- `~/.cache/huggingface` (full mode)
+The daily run at 06:00 UTC and manual dispatch run **Verify (full)**
+and **Verify (API surface)**. They invoke the standalone
+[verifier](../../scripts/verify_all.py). Full mode includes Docker
+and Kubernetes checks. The standalone `--quick` option remains available
+for a local run without those checks.
 
 ## Troubleshooting
 

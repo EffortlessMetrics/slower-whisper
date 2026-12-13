@@ -24,6 +24,7 @@ GUIDES = (
     "docs/API_SERVICE.md",
     "docs/CLI_REFERENCE.md",
     "docs/CONFIGURATION.md",
+    "docs/CURRENT_STATUS.md",
     "docs/EVENT_ENVELOPE_SPEC.md",
     "docs/FASTER_WHISPER_MIGRATION.md",
     "docs/GPU_SETUP.md",
@@ -34,6 +35,8 @@ GUIDES = (
     "docs/PERFORMANCE.md",
     "docs/POST_PROCESSING.md",
     "docs/QUICKSTART.md",
+    "docs/releases/PACKAGING.md",
+    "docs/releases/RECOVERY.md",
     "docs/STREAMING_ARCHITECTURE.md",
     "docs/STREAMING_API.md",
 )

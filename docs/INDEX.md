@@ -103,12 +103,14 @@ Versioned checklists and older plans record historical work. Use the [current in
 
 | Document | Description |
 |----------|-------------|
+| [releases/RECOVERY.md](releases/RECOVERY.md) | Where to find each v2 qualification check and how to interpret skipped jobs |
+| [releases/CANDIDATES.md](releases/CANDIDATES.md) | Decisions on overlapping implementation and dependency proposals |
 | [releases/RELEASE.md](releases/RELEASE.md) | Current RC rehearsal, artifact verification, publication and recovery |
 | [releases/RELEASE_CHECKLIST_v2.0.0.md](releases/RELEASE_CHECKLIST_v2.0.0.md) | v2.0.0 release checklist (reference) |
 | [releases/v2.0.1.md](releases/v2.0.1.md) | Historical v2.0.1 notes |
 | [releases/RELEASE_CHECKLIST.md](releases/RELEASE_CHECKLIST.md) | v1.1.0 release checklist (reference) |
-| [releases/PRE_RELEASE_TEST_PLAN.md](releases/PRE_RELEASE_TEST_PLAN.md) | Pre-release validation steps |
-| [releases/FINAL_VERIFICATION_CHECKLIST.md](releases/FINAL_VERIFICATION_CHECKLIST.md) | Final verification before tagging |
+| [releases/PRE_RELEASE_TEST_PLAN.md](releases/PRE_RELEASE_TEST_PLAN.md) | Historical v1.1 validation steps |
+| [releases/FINAL_VERIFICATION_CHECKLIST.md](releases/FINAL_VERIFICATION_CHECKLIST.md) | Historical v1.0 verification |
 | [releases/PACKAGING.md](releases/PACKAGING.md) | Packaging and distribution guide |
 | [releases/GITHUB_RELEASE_v1.1.0.md](releases/GITHUB_RELEASE_v1.1.0.md) | GitHub release template for v1.1.0 |
 | [releases/v1.0.0-release-notes.md](releases/v1.0.0-release-notes.md) | v1.0.0 release notes |
@@ -126,7 +128,7 @@ Versioned checklists and older plans record historical work. Use the [current in
 |----------|-------------|----------|
 | [QUICKSTART.md](QUICKSTART.md) | CPU transcription, validation and subtitle export | Starting from scratch |
 | [FASTER_WHISPER_MIGRATION.md](FASTER_WHISPER_MIGRATION.md) | Supported migration subset | Migrating from faster-whisper |
-| [ADVANTAGE_LAYER_QUICKSTART.md](ADVANTAGE_LAYER_QUICKSTART.md) | **End-to-end workflow: store, outcomes, privacy, webhooks, RAG** | Using the full advantage layer |
+| [ADVANTAGE_LAYER_QUICKSTART.md](ADVANTAGE_LAYER_QUICKSTART.md) | Review one recording with local search, outcomes, redaction and retrieval | Working with a saved transcript |
 | [CONFIGURATION.md](CONFIGURATION.md) | Complete configuration guide | Setting up options, using config files, understanding precedence |
 | [QUICKSTART_AUDIO_ENRICHMENT.md](QUICKSTART_AUDIO_ENRICHMENT.md) | Quick guide to audio enrichment | Adding audio features |
 | [MIGRATION_GUIDE.md](MIGRATION_GUIDE.md) | Migration guide for version upgrades | Upgrading between versions |
@@ -160,7 +162,7 @@ Versioned checklists and older plans record historical work. Use the [current in
 
 | Document | Description | Topics |
 |----------|-------------|--------|
-| [ADVANTAGE_LAYER_QUICKSTART.md](ADVANTAGE_LAYER_QUICKSTART.md) | **Complete end-to-end workflow** | Store, outcomes, privacy, webhooks, RAG |
+| [ADVANTAGE_LAYER_QUICKSTART.md](ADVANTAGE_LAYER_QUICKSTART.md) | Local recording review | Store, outcomes, redaction and retrieval |
 | [DATASET_MANIFEST.md](DATASET_MANIFEST.md) | Dataset manifest schema | Benchmark datasets, CI validation |
 
 ### Streaming
@@ -385,7 +387,7 @@ These documents are historical artifacts from the development process and transf
 1. [LLM Prompt Patterns](LLM_PROMPT_PATTERNS.md) - Reference prompts and rendering strategies
 2. [LLM Semantic Annotator](LLM_SEMANTIC_ANNOTATOR.md) - Cloud LLM integration for semantic annotation
 3. [LLM Integration Examples](../examples/llm_integration/README.md) - Working scripts (summarization, QA scoring, coaching)
-4. [README Python API](../README.md#llm-integration-analyze-conversations) - Quick API example with speaker labels
+4. [LLM rendering functions](API_QUICK_REFERENCE.md#llm-rendering-functions) - Render transcript text and speaker labels with the Python API
 5. [Audio Enrichment Guide](AUDIO_ENRICHMENT.md) - Understand the prosody/emotion features
 
 ### "I want to stream audio in real-time"
@@ -394,7 +396,7 @@ These documents are historical artifacts from the development process and transf
 3. [API Service](API_SERVICE.md) - REST API setup
 
 ### "I want to use the advantage layer (store, outcomes, webhooks, RAG)"
-1. [Advantage Layer Quickstart](ADVANTAGE_LAYER_QUICKSTART.md) - Complete end-to-end workflow
+1. [Review one recording](ADVANTAGE_LAYER_QUICKSTART.md) - Local search and exports
 2. CLI: `slower-whisper store` - Conversation store commands
 3. CLI: `slower-whisper outcomes` - Outcomes extraction
 4. CLI: `slower-whisper privacy` - Privacy/redaction tools
@@ -441,9 +443,8 @@ These documents are historical artifacts from the development process and transf
 ## External Resources
 
 ### Community
-- GitHub Repository - View source code and report issues
-- Issue Tracker - Report bugs and request features
-- Discussions - Ask questions and share knowledge
+- [Repository](https://github.com/EffortlessMetrics/slower-whisper) and [issue tracker](https://github.com/EffortlessMetrics/slower-whisper/issues)
+- [Support guide](../.github/SUPPORT.md) for reporting problems and requesting features
 
 ### Related Projects
 - [faster-whisper](https://github.com/guillaumekln/faster-whisper) - Fast Whisper implementation (slower-whisper provides a [migration wrapper](FASTER_WHISPER_MIGRATION.md))
@@ -510,6 +511,4 @@ Use your browser's search (Ctrl+F / Cmd+F) or GitHub's search to find specific t
 
 ---
 
-**Last Updated:** 2026-02-17
-
-**Feedback:** Open an issue or discussion on GitHub if you have suggestions for improving the documentation.
+Last updated 2026-12-12. Send documentation suggestions through the [issue tracker](https://github.com/EffortlessMetrics/slower-whisper/issues).

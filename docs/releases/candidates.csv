@@ -1,0 +1,385 @@
+pull_request,family,disposition,related_merges
+249,Policy proposals,defer,
+250,Terminal decoration,defer,
+251,Segment reads,reference,760
+254,Terminal decoration,defer,
+255,Segment reads,reference,760
+256,Policy proposals,defer,
+257,Policy proposals,defer,
+258,Imports and segment construction,defer,
+259,Terminal decoration,defer,
+260,Batch outputs and HTTP errors,superseded,681
+261,Imports and segment construction,defer,
+262,Terminal decoration,defer,
+263,Engine creation and resume,superseded,688
+264,Policy proposals,defer,
+265,Terminal decoration,defer,
+266,Normalization,superseded,688 756
+267,Download progress,reject,748
+268,Policy proposals,defer,
+269,Actions and image tools,superseded,686 687 737 740
+271,Earlier dependency requests,superseded,725
+272,Earlier dependency requests,superseded,725
+275,CUDA libraries,defer,
+276,Earlier dependency requests,superseded,725
+279,Earlier dependency requests,superseded,725
+280,Policy proposals,defer,
+281,Normalization,superseded,688 756
+282,Terminal decoration,defer,
+283,Normalization,superseded,688 756
+284,HTTP descriptions,reference,755
+285,Batch outputs and HTTP errors,superseded,681
+286,Terminal decoration,defer,
+287,Executable lookup,defer,756
+288,Policy proposals,defer,
+289,Terminal decoration,defer,
+290,Sample actions,reference,748
+291,Policy proposals,defer,
+292,Normalization,superseded,688 756
+293,Sample actions,reference,748
+294,Normalization,superseded,688 756
+295,Policy proposals,defer,
+296,Normalization,superseded,688 756
+297,Policy proposals,defer,
+298,Sample actions,reference,748
+299,HTTP descriptions,reference,755
+300,Policy proposals,defer,
+301,Executable lookup,defer,756
+302,Policy proposals,defer,
+303,Command suggestions,reference,761
+306,Normalization,superseded,688 756
+307,Normalization,superseded,688 756
+311,Earlier dependency requests,superseded,725
+312,Earlier dependency requests,superseded,725
+313,Earlier dependency requests,superseded,725
+314,Incompatible dependency ranges,defer,
+316,Namespace consolidation,reject,684
+317,Policy proposals,defer,
+318,Command suggestions,reference,761
+319,Normalization,superseded,688 756
+320,Terminal decoration,defer,
+321,Policy proposals,defer,
+322,Engine creation and resume,superseded,688
+323,Policy proposals,defer,
+324,Terminal decoration,defer,
+325,Normalization,superseded,688 756
+326,Policy proposals,defer,
+327,Normalization,superseded,688 756
+328,Terminal decoration,defer,
+329,Policy proposals,defer,
+330,Terminal decoration,defer,
+331,Normalization,superseded,688 756
+332,Destructive prompts,reference,739
+333,Engine creation and resume,superseded,688
+334,Policy proposals,defer,
+336,Policy proposals,defer,
+337,Engine creation and resume,superseded,688
+338,Destructive prompts,reference,739
+339,Policy proposals,defer,
+340,Actions and image tools,superseded,686 687 737 740
+341,Actions and image tools,superseded,686 687 737 740
+342,Actions and image tools,superseded,686 687 737 740
+343,Destructive prompts,reference,739
+344,Policy proposals,defer,
+345,Destructive prompts,reference,739
+346,Policy proposals,defer,
+347,Executable lookup,defer,756
+348,Destructive prompts,reference,739
+349,Policy proposals,defer,
+350,Destructive prompts,reference,739
+351,Policy proposals,defer,
+352,Executable lookup,defer,756
+353,Policy proposals,defer,
+354,Keyword matching,reference,746
+355,Destructive prompts,reference,739
+356,Policy proposals,defer,
+357,Destructive prompts,reference,739
+358,Keyword matching,reference,746
+359,Keyword matching,reference,746
+360,Destructive prompts,reference,739
+361,Policy proposals,defer,
+362,Actions and image tools,superseded,686 687 737 740
+363,Actions and image tools,superseded,686 687 737 740
+364,Actions and image tools,superseded,686 687 737 740
+365,Actions and image tools,superseded,686 687 737 740
+366,Destructive prompts,reference,739
+367,Policy proposals,defer,
+368,Keyword matching,reference,746
+369,Destructive prompts,reference,739
+370,Policy proposals,defer,
+371,Keyword matching,reference,746
+372,Destructive prompts,reference,739
+373,Policy proposals,defer,
+374,Keyword matching,reference,746
+375,Policy proposals,defer,
+376,Keyword matching,reference,746
+377,Destructive prompts,reference,739
+378,Policy proposals,defer,
+379,Destructive prompts,reference,739
+380,Keyword matching,reference,746
+381,Keyword matching,reference,746
+382,Destructive prompts,reference,739
+383,Policy proposals,defer,
+384,Keyword matching,reference,746
+385,Policy proposals,defer,
+386,Destructive prompts,reference,739
+387,Destructive prompts,reference,739
+388,Keyword matching,reference,746
+389,Policy proposals,defer,
+390,Destructive prompts,reference,739
+391,Policy proposals,defer,
+392,Keyword matching,reference,746
+393,Policy proposals,defer,
+394,Keyword matching,reference,746
+395,Destructive prompts,reference,739
+396,Keyword matching,reference,746
+397,Policy proposals,defer,
+398,Destructive prompts,reference,739
+399,Destructive prompts,reference,739
+400,Keyword matching,reference,746
+401,Policy proposals,defer,
+402,Keyword matching,reference,746
+403,Destructive prompts,reference,739
+404,Policy proposals,defer,
+405,Keyword matching,reference,746
+406,Policy proposals,defer,
+407,Destructive prompts,reference,739
+408,Destructive prompts,reference,739
+409,Policy proposals,defer,
+410,Keyword matching,reference,746
+411,Destructive prompts,reference,739
+412,Keyword matching,reference,746
+413,Policy proposals,defer,
+414,Policy proposals,defer,
+415,Keyword matching,reference,746
+416,Destructive prompts,reference,739
+417,Keyword matching,reference,746
+418,Policy proposals,defer,
+419,Destructive prompts,reference,739
+420,Destructive prompts,reference,739
+421,Keyword matching,reference,746
+422,Policy proposals,defer,
+423,Keyword matching,reference,746
+424,Policy proposals,defer,
+425,Destructive prompts,reference,739
+426,Destructive prompts,reference,739
+427,Policy proposals,defer,
+428,Actions and image tools,superseded,686 687 737 740
+429,Destructive prompts,reference,739
+430,Policy proposals,defer,
+431,Policy proposals,defer,
+432,Frame energy and VAD,reference,719
+433,Sample actions,reference,748
+434,Policy proposals,defer,
+435,Destructive prompts,reference,739
+436,Frame energy and VAD,reference,719
+437,Policy proposals,defer,
+438,Destructive prompts,reference,739
+439,Frame energy and VAD,reference,719
+440,Frame energy and VAD,reference,719
+441,Destructive prompts,reference,739
+442,Policy proposals,defer,
+443,Policy proposals,defer,
+444,Destructive prompts,reference,739
+445,Frame energy and VAD,reference,719
+446,Frame energy and VAD,reference,719
+447,Policy proposals,defer,
+448,Sample actions,reference,748
+449,Policy proposals,defer,
+450,HTML accessibility,reference,741
+451,Frame energy and VAD,reference,719
+452,Destructive prompts,reference,739
+453,Frame energy and VAD,reference,719
+454,Policy proposals,defer,
+455,Destructive prompts,reference,739
+456,Frame energy and VAD,reference,719
+457,Policy proposals,defer,
+458,Frame energy and VAD,reference,719
+459,Destructive prompts,reference,739
+460,Destructive prompts,reference,739
+461,Frame energy and VAD,reference,719
+462,Policy proposals,defer,
+463,Frame energy and VAD,reference,719
+464,Policy proposals,defer,
+465,Terminal decoration,defer,
+466,Policy proposals,defer,
+467,Frame energy and VAD,reference,719
+468,Destructive prompts,reference,739
+469,Actions and image tools,superseded,686 687 737 740
+470,Destructive prompts,reference,739
+471,Frame energy and VAD,reference,719
+472,Destructive prompts,reference,739
+473,Policy proposals,defer,
+474,Frame energy and VAD,reference,719
+475,Frame energy and VAD,reference,719
+476,Destructive prompts,reference,739
+477,Policy proposals,defer,
+478,Frame energy and VAD,reference,719
+479,Destructive prompts,reference,739
+480,Destructive prompts,reference,739
+481,Policy proposals,defer,
+482,Frame energy and VAD,reference,719
+483,Destructive prompts,reference,739
+484,Frame energy and VAD,reference,719
+485,Policy proposals,defer,
+486,Policy proposals,defer,
+487,Audio measurements,reference,747
+488,Destructive prompts,reference,739
+489,Frame energy and VAD,reference,719
+490,Audio measurements,reference,747
+491,Policy proposals,defer,
+492,Empty cache prompts,reference,761
+493,Audio measurements,reference,747
+494,Policy proposals,defer,
+495,Empty cache prompts,reference,761
+496,Empty cache prompts,reference,761
+497,Audio measurements,reference,747
+498,Policy proposals,defer,
+499,Empty cache prompts,reference,761
+500,Audio measurements,reference,747
+501,Policy proposals,defer,
+502,Audio test isolation,reference,756
+503,Policy proposals,defer,
+504,Frame energy and VAD,reference,719
+505,Destructive prompts,reference,739
+506,Audio measurements,reference,747
+507,Destructive prompts,reference,739
+508,Audio measurements,reference,747
+509,Policy proposals,defer,
+510,Destructive prompts,reference,739
+511,Destructive prompts,reference,739
+512,Policy proposals,defer,
+513,Destructive prompts,reference,739
+514,Policy proposals,defer,
+515,Destructive prompts,reference,739
+516,Policy proposals,defer,
+517,Destructive prompts,reference,739
+518,Audio measurements,reference,747
+519,Frame energy and VAD,reference,719
+520,Policy proposals,defer,
+521,Destructive prompts,reference,739
+522,Policy proposals,defer,
+523,Destructive prompts,reference,739
+524,Audio measurements,reference,747
+525,Third-party review service,defer,
+526,Frame energy and VAD,reference,719
+527,Destructive prompts,reference,739
+528,Policy proposals,defer,
+529,Audio measurements,reference,747
+530,Policy proposals,defer,
+531,Destructive prompts,reference,739
+532,Destructive prompts,reference,739
+533,Policy proposals,defer,
+534,Frame energy and VAD,reference,719
+535,Audio measurements,reference,747
+536,Policy proposals,defer,
+537,Destructive prompts,reference,739
+538,Destructive prompts,reference,739
+540,Audio measurements,reference,747
+541,Policy proposals,defer,
+542,Destructive prompts,reference,739
+543,Frame energy and VAD,reference,719
+544,Destructive prompts,reference,739
+545,Policy proposals,defer,
+546,Policy proposals,defer,
+547,Destructive prompts,reference,739
+548,Policy proposals,defer,
+549,Destructive prompts,reference,739
+550,Policy proposals,defer,
+551,Energy diarization hook,defer,
+552,Frame energy and VAD,reference,719
+553,Frame energy and VAD,reference,719
+554,Policy proposals,defer,
+555,Audio measurements,reference,747
+556,Policy proposals,defer,
+557,HTML accessibility,reference,741
+558,Energy diarization hook,defer,
+559,Audio measurements,reference,747
+560,Policy proposals,defer,
+561,Terminal decoration,defer,
+562,Policy proposals,defer,
+563,Terminal decoration,defer,
+564,Audio measurements,reference,747
+565,Policy proposals,defer,
+566,Audio measurements,reference,747
+567,Destructive prompts,reference,739
+568,Audio measurements,reference,747
+569,Destructive prompts,reference,739
+570,Destructive prompts,reference,739
+571,Audio measurements,reference,747
+572,Policy proposals,defer,
+573,Audio measurements,reference,747
+574,Destructive prompts,reference,739
+575,Policy proposals,defer,
+576,Sample actions,reference,748
+577,Policy proposals,defer,
+578,Audio measurements,reference,747
+579,Destructive prompts,reference,739
+580,Regression arithmetic,defer,
+581,Policy proposals,defer,
+582,Destructive prompts,reference,739
+583,Audio measurements,reference,747
+584,Policy proposals,defer,
+585,Audio measurements,reference,747
+586,Policy proposals,defer,
+587,Destructive prompts,reference,739
+588,Audio measurements,reference,747
+589,Destructive prompts,reference,739
+590,Regression arithmetic,defer,
+591,Policy proposals,defer,
+592,Destructive prompts,reference,739
+593,Policy proposals,defer,
+594,Destructive prompts,reference,739
+595,Audio measurements,reference,747
+596,Destructive prompts,reference,739
+597,Audio measurements,reference,747
+598,Destructive prompts,reference,739
+599,Destructive prompts,reference,739
+600,Audio measurements,reference,747
+601,Policy proposals,defer,
+602,Audio measurements,reference,747
+603,Policy proposals,defer,
+604,Destructive prompts,reference,739
+605,Audio measurements,reference,747
+606,HTML accessibility,reference,741
+607,Destructive prompts,reference,739
+608,Sparse topic similarity,reference,744
+609,HTML accessibility,reference,741
+610,Sparse topic similarity,reference,744
+611,Audio measurements,reference,747
+612,Policy proposals,defer,
+613,HTML accessibility,reference,741
+614,Policy proposals,defer,
+615,HTML accessibility,reference,741
+616,HTML accessibility,reference,741
+617,Destructive prompts,reference,739
+618,HTML accessibility,reference,741
+619,HTML accessibility,reference,741
+649,Dependency age,superseded,705 726
+651,HTML accessibility,reference,741
+652,Frame energy and VAD,reference,719
+657,Installed capabilities,reference,684
+658,Streaming writer,reference,682 683
+661,Batch outputs and HTTP errors,superseded,681
+662,Batch outputs and HTTP errors,superseded,681
+666,Policy proposals,defer,
+669,Batch outputs and HTTP errors,superseded,681
+671,Batch outputs and HTTP errors,superseded,681
+672,Batch outputs and HTTP errors,superseded,681
+673,Batch outputs and HTTP errors,superseded,681
+674,Batch outputs and HTTP errors,superseded,681
+675,Batch outputs and HTTP errors,superseded,681
+677,Test collection,superseded,680 749
+679,Batch outputs and HTTP errors,superseded,681
+714,Incompatible dependency ranges,defer,
+717,Incompatible dependency ranges,defer,
+727,Pytest and Ruff,reference,783
+728,Torch and torchaudio,defer,786
+729,Development and evaluation dependencies,superseded,783
+730,Development and evaluation dependencies,superseded,783
+731,Development and evaluation dependencies,superseded,783
+732,Development and evaluation dependencies,superseded,783
+733,Development and evaluation dependencies,superseded,783
+734,Service dependencies,superseded,784
+735,Development and evaluation dependencies,superseded,783
+736,Development and evaluation dependencies,superseded,783

@@ -2,6 +2,8 @@
 
 The product under test is the wheel and source distribution from a specific commit. A successful source checkout, a tag or an existing package version alone cannot establish what was published. Keep the build identity, package hashes, installation results and image digests together.
 
+Use the [qualification guide](RECOVERY.md) to locate each candidate check and interpret skipped jobs.
+
 ## Choose the run
 
 | Trigger | Built version | External writes |
