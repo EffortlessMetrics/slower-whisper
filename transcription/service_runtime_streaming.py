@@ -262,7 +262,7 @@ async def _attach(
     started: EventEnvelope | None,
     previous_token: str | None,
 ) -> bool:
-    """Replay delivered state, finish pending first deliveries, then rotate credentials."""
+    """Finish replay and make the attachment usable before announcing it."""
     replay, gap = record.ledger.events_since(cursor)
     session = record.session
     if gap or cursor > record.ledger.delivered_through:
@@ -296,11 +296,12 @@ async def _attach(
             "disconnected_seconds": record.disconnected_seconds,
         }
     )
-    # The acknowledgement is connection-specific and carries a secret. It
-    # must never enter the ledger or become visible to another attachment.
+    # The peer can receive the acknowledgement before send_json returns.
+    # Commit readiness first. A lost write still allows a detached retry.
+    record.rotate_token(token, previous=previous_token)
+    # The private acknowledgement must never enter the replay ledger.
     await _send(transport, started, replay_eligible=False)
     await transport.drain()
-    record.rotate_token(token, previous=previous_token)
     logger.info(
         "Stream ready stream=%s epoch=%d cursor=%d delivered=%d durable=%d transient=%d detached_sec=%.3f",
         record.id,

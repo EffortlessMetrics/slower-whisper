@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import httpx
 import pytest
@@ -34,6 +35,89 @@ from transcription.streaming_client import (
     StreamingClient,
     StreamingConfig,
 )
+
+
+@pytest.mark.parametrize("source", ["direct", "reservation", "resume"])
+def test_stream_is_ready_when_start_reaches_client(monkeypatch, source):
+    """Hold the writer after delivery, before send_json returns to the route."""
+    sent = WebSocket.send_json
+    release = asyncio.Event()
+
+    async def hold_start(self, data, *args, **kwargs):
+        await sent(self, data, *args, **kwargs)
+        if data["type"] == "SESSION_STARTED":
+            await asyncio.wait_for(release.wait(), timeout=5)
+
+    with TestClient(application()) as client:
+        message = start_message()
+        previous = None
+        if source == "reservation":
+            created = client.post("/stream/sessions").json()
+            previous = created["attach_token"]
+            message = resume(created["session_id"], previous)
+        elif source == "resume":
+            with client.websocket_connect("/stream") as first:
+                first.send_json(start_message())
+                initial = receive_json_bounded(first)
+            previous = initial["payload"]["attach_token"]
+            detached(client, initial["stream_id"], previous)
+            message = resume(initial["stream_id"], previous, initial["event_id"])
+
+        monkeypatch.setattr(WebSocket, "send_json", hold_start)
+        with client.websocket_connect("/stream") as socket:
+            socket.send_json(message)
+            started = receive_json_bounded(socket)
+            try:
+                assert started["type"] == "SESSION_STARTED"
+                path = f"/stream/sessions/{started['stream_id']}"
+                current = started["payload"]["attach_token"]
+                status = client.get(path, headers=authorization(current))
+                assert status.status_code == 200
+                assert status.json()["status"] == "active"
+                if previous:
+                    assert client.get(path, headers=authorization(previous)).status_code == 404
+            finally:
+                client.portal.call(release.set)
+            socket.send_json({"type": "END_SESSION"})
+            assert receive_json_bounded(socket)["type"] == "SESSION_ENDED"
+
+
+def test_reservation_can_retry_after_failed_start_write(monkeypatch):
+    original = WebSocket.send_json
+    released = threading.Event()
+
+    async def fail_start(self, data, *args, **kwargs):
+        if data["type"] == "SESSION_STARTED":
+            raise OSError("start write interrupted")
+        await original(self, data, *args, **kwargs)
+
+    app = application()
+    with TestClient(app) as client:
+        reservation = client.post("/stream/sessions").json()
+        attach = resume(reservation["session_id"], reservation["attach_token"])
+        registry = app.state.streaming_registry
+        release = registry.release
+
+        def mark_released(*args, **kwargs):
+            release(*args, **kwargs)
+            released.set()
+
+        with monkeypatch.context() as fault:
+            fault.setattr(WebSocket, "send_json", fail_start)
+            fault.setattr(registry, "release", mark_released)
+            with client.websocket_connect("/stream") as socket:
+                socket.send_json(attach)
+                # A close frame alone does not guarantee teardown has finished.
+                assert released.wait(timeout=5)
+                assert socket.receive()["type"] == "websocket.close"
+        with client.websocket_connect("/stream") as retry:
+            retry.send_json(attach)
+            ready = receive_json_bounded(retry)
+            assert ready["type"] == "SESSION_STARTED"
+            assert ready["stream_id"] == reservation["session_id"]
+            retry.send_json({"type": "END_SESSION"})
+            assert receive_json_bounded(retry)["type"] == "SESSION_ENDED"
+    assert DeterministicEngine.calls == []
 
 
 @pytest.mark.parametrize("fail_type", ["FINALIZED", "SESSION_ENDED"])

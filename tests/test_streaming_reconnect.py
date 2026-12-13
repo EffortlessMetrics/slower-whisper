@@ -181,7 +181,8 @@ def test_abandoned_direct_stream_expires_once_and_excludes_new_clients():
             socket.send_json(start_message())
             started = receive_json_bounded(socket)
             sid, token = started["stream_id"], started["payload"]["attach_token"]
-            record = registry.authorized(sid, token)
+            record = client.portal.call(registry.authorized, sid, token)
+            assert record is not None
             socket.send_json(audio_message(pcm(5_000, 1000), 1))
             socket.send_json({"type": "PING", "timestamp": 45})
             assert receive_json_bounded(socket)["payload"]["last_audio_sequence"] == 1
