@@ -59,6 +59,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 - A failed audio extraction preserves the previous transcript when no segment succeeded. Existing results with only failed measurements can be retried.
 - The [service](docs/API_SERVICE.md) exposes Prometheus text with cumulative latency buckets and an attached-session count.
 - Read-only streaming snapshots leave pending turns and role assignments intact. WebSocket reconnect preserves pending audio and final delivery within the same process.
+- The [Python streaming client](docs/STREAMING_API.md) stops before delivering an event with a negative clock, reversed audio interval or nonfinite JSON value.
 - All [LibriSpeech setup commands](docs/LIBRISPEECH_SETUP.md) use the runner's cache location. Three corrected archive digests, full extraction checks and a split-aware dry run prevent misleading verification results.
 - Empty configuration files preserve environment settings for transcription and enrichment.
 - Preserve unreadable batch outputs on resume. Preserve subtitle timing, text and cue boundaries on export.

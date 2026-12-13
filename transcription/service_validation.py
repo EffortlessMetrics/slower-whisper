@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile, status
 
-from ._json_io import loads_finite
+from ._json_io import finite_nonnegative, loads_finite
 from .models import Transcript
 from .service_settings import HTTP_413_TOO_LARGE, STREAMING_CHUNK_SIZE
 from .source_identity import safe_source_name
@@ -283,24 +282,20 @@ def _validate_audio_format_python(audio_path: Path) -> None:
         ) from e
 
 
-def _finite_nonnegative(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < math.inf
-
-
 def _valid_word(word: object) -> bool:
     """Require real intervals before the legacy file reader can supply defaults."""
     if (
         not isinstance(word, dict)
         or not isinstance(word.get("word"), str)
-        or not _finite_nonnegative(word.get("start"))
-        or not _finite_nonnegative(word.get("end"))
+        or not finite_nonnegative(word.get("start"))
+        or not finite_nonnegative(word.get("end"))
         or word["end"] < word["start"]
     ):
         return False
     confidence = word.get("probability", 1.0)
     speaker = word.get("speaker")
     return (
-        _finite_nonnegative(confidence)
+        finite_nonnegative(confidence)
         and confidence <= 1
         and (
             speaker is None
@@ -386,8 +381,8 @@ def validate_transcript_json(transcript_content: bytes) -> Transcript:
             not isinstance(segment, dict)
             or type(segment.get("id")) is not int
             or not isinstance(segment.get("text"), str)
-            or not _finite_nonnegative(segment.get("start"))
-            or not _finite_nonnegative(segment.get("end"))
+            or not finite_nonnegative(segment.get("start"))
+            or not finite_nonnegative(segment.get("end"))
             or segment["end"] < segment["start"]
         ):
             raise HTTPException(

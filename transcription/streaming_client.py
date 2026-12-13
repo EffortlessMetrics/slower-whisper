@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from ._json_io import finite_nonnegative, loads_finite
 from ._streaming_dispatch import ClientDispatcher, PendingAudio
 
 logger = logging.getLogger(__name__)
@@ -153,7 +154,7 @@ class StreamEvent:
             StreamEvent instance.
 
         Raises:
-            ValueError: If required fields are missing.
+            ValueError: If required fields are missing or event metadata is invalid.
         """
         if not isinstance(data, dict):
             raise ValueError("Streaming events must be JSON objects")
@@ -162,24 +163,37 @@ class StreamEvent:
         if missing:
             raise ValueError(f"Missing required fields: {missing}")
 
+        segment_id = data.get("segment_id")
+        start = data.get("ts_audio_start")
+        end = data.get("ts_audio_end")
         if (
             type(data["event_id"]) is not int
             or data["event_id"] < 1
             or not isinstance(data["stream_id"], str)
             or not data["stream_id"]
             or not isinstance(data["type"], str)
+            or not data["type"]
+            or type(data["ts_server"]) is not int
+            or data["ts_server"] < 0
             or not isinstance(data["payload"], dict)
+            or (segment_id is not None and (not isinstance(segment_id, str) or not segment_id))
         ):
             raise ValueError("Invalid streaming envelope")
+        if (
+            (start is not None and not finite_nonnegative(start))
+            or (end is not None and not finite_nonnegative(end))
+            or (start is not None and end is not None and end < start)
+        ):
+            raise ValueError("Invalid streaming audio interval")
         return cls(
             event_id=data["event_id"],
             stream_id=data["stream_id"],
             type=data["type"],
             ts_server=data["ts_server"],
             payload=data["payload"],
-            segment_id=data.get("segment_id"),
-            ts_audio_start=data.get("ts_audio_start"),
-            ts_audio_end=data.get("ts_audio_end"),
+            segment_id=segment_id,
+            ts_audio_start=start,
+            ts_audio_end=end,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -756,7 +770,7 @@ class StreamingClient:
         except Exception as exc:
             raise ConnectionError("Socket disconnected") from exc
         try:
-            return StreamEvent.from_dict(json.loads(raw))
+            return StreamEvent.from_dict(loads_finite(raw))
         except (TypeError, ValueError, KeyError, RecursionError) as exc:
             raise ProtocolError("Invalid streaming event") from exc
 

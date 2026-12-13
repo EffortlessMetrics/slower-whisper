@@ -14,6 +14,11 @@ def _finite(value: str) -> float:
     return number
 
 
-def loads_finite(text: str) -> Any:
+def finite_nonnegative(value: object) -> bool:
+    """Check an unsigned JSON number without coercing booleans or strings."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < math.inf
+
+
+def loads_finite(text: str | bytes) -> Any:
     """Reject nonstandard constants and exponents outside the float range, at any depth."""
     return json.loads(text, parse_constant=_finite, parse_float=_finite)
