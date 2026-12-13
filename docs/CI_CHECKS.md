@@ -70,8 +70,8 @@ runs two jobs on pull requests and pushes to `main`.
 
 ### Public models in CI
 
-The Python matrix, combined contract job, non-heavy suite, Nix CI and quick
-verification use the [same model setup](../.github/actions/test-models/action.yml).
+The Python matrix, combined contract job, non-heavy suite, Nix CI and both
+quick and full verification use the [same model setup](../.github/actions/test-models/action.yml).
 The [preparation script](../scripts/prepare_test_models.py) checks 14 files
 across the base and tiny ASR checkpoints and both emotion models. Each
 `scripts/*-model.sha256` file names a public repository, revision and file
@@ -96,7 +96,8 @@ Use `fast` locally for shorter feedback. For a hosted run, open
 - Pull requests and pushes to `main` run the [contributor gate](../scripts/ci-local.sh) in the [Verify workflow](../.github/workflows/verify.yml). To reproduce it, use `./scripts/ci-local.sh fast` or `nix develop .# --command ./scripts/ci-local.sh fast`.
 - The gate checks dependencies, docs, formatting, pre-commit hooks, lint and types, then runs the unit selection with coverage once. The final `--contracts --skip-sync` step uses that same dev environment for schema, diarization and both BDD suites. Real ASR and emotion tests need cached weights or network access.
 - For the standalone verifier, `nix run .#verify -- --quick` retains its own dependency, lint, type and unit checks. Use the contributor gate to include pre-commit and check generated requirements.
-- The nightly and manual runs use `nix develop` with the full and diarization extras for `scripts/verify_all.py` and run the API verifier in a separate job.
+- The nightly and manual runs use `nix develop` with the locked full and diarization extras for `scripts/verify_all.py` and run the API verifier in a separate job. Both jobs use `--skip-sync` because `uv run --locked` prepares the environment.
+- Scheduled, manual, push and pull request runs each have a separate concurrency group per ref. A new commit on a pull request cancels its previous quick check. Pushing to `main` leaves the full checks running.
 - Both quick/full verify invoke `benchmarks/check_diarization_stub.py` to run a fresh stub-mode diarization eval on committed smoke fixtures (no HF_TOKEN required).
 - The flake provides the same uv version to the apps and development shell.
 
@@ -315,8 +316,8 @@ runs on every pull request and push to `main`.
 
 The Nix store cache is shared across runs. The flake sets
 `UV_CACHE_DIR="$PWD/.cache/uv"` and uses `.venv` in the checkout. Both are
-local to the runner. The scheduled and manual full verifier retains its
-Hugging Face cache. The [benchmark workflow](#benchmark-ci-integration)
+local to the runner. The scheduled and manual full verifier uses the four
+public checkpoints above. The [benchmark workflow](#benchmark-ci-integration)
 manages a separate pinned model snapshot.
 
 ---
