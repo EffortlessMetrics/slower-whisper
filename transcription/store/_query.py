@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from ._actions import action_filter
 from .types import QueryError, SemanticQuery, StoreQuery
 
 _ORDER = {
@@ -96,14 +97,6 @@ def _semantic(filters: SemanticQuery, clauses: list[str], args: list[Any]) -> No
                 f"WHERE value IN ({_marks(labels)}))"
             )
             args.extend((path, *labels))
-    if filters.has_action_items is not None:
-        linked = """
-            EXISTS (
-                SELECT 1 FROM action_items a, json_each(a.segment_ids_json) i
-                WHERE a.transcript_id = t.transcript_id AND i.value = s.segment_index
-            )
-        """
-        clauses.append(linked if filters.has_action_items else "NOT " + linked)
 
 
 @dataclass(frozen=True)
@@ -189,24 +182,9 @@ def select(query: StoreQuery, *, recent: bool = False) -> Selection:
         order = _ORDER[query.order_by]
     source += " JOIN transcripts t ON s.transcript_id = t.transcript_id"
 
-    if query.time_range:
-        if query.time_range.start is not None:
-            clauses.append("s.start_time >= ?")
-            args.append(query.time_range.start)
-        if query.time_range.end is not None:
-            clauses.append("s.end_time <= ?")
-            args.append(query.time_range.end)
-    if query.speakers and query.speakers.speaker_ids:
-        ids = query.speakers.speaker_ids
-        match = f"s.speaker_id IN ({_marks(ids)})"
-        if query.speakers.exclude:
-            # Unattributed speech did not match any of the selected IDs.
-            match = f"(s.speaker_id IS NULL OR NOT ({match}))"
-        clauses.append(match)
-        args.extend(ids)
     if query.transcripts:
         for column, values in (
-            ("s.transcript_id", query.transcripts.transcript_ids),
+            ("t.transcript_id", query.transcripts.transcript_ids),
             ("t.file_name", query.transcripts.file_names),
             ("t.language", query.transcripts.languages),
         ):
@@ -223,6 +201,31 @@ def select(query: StoreQuery, *, recent: bool = False) -> Selection:
             op = "<=" if dates.include_before else "<"
             clauses.append(f"t.ingested_at {op} ?")
             args.append(_bound(dates.before))
+    if query.semantic and query.semantic.has_action_items is not None:
+        # Reuse the indexed text and recording filters. A query for one file
+        # should not need to parse the action JSON of every other recording.
+        recordings = ""
+        if clauses:
+            scope = source if ranked else "FROM transcripts t"
+            recordings = f"SELECT t.transcript_id {scope} WHERE " + " AND ".join(clauses)
+            args.extend(tuple(args))
+        clauses.append(action_filter(query.semantic.has_action_items, recordings))
+
+    if query.time_range:
+        if query.time_range.start is not None:
+            clauses.append("s.start_time >= ?")
+            args.append(query.time_range.start)
+        if query.time_range.end is not None:
+            clauses.append("s.end_time <= ?")
+            args.append(query.time_range.end)
+    if query.speakers and query.speakers.speaker_ids:
+        ids = query.speakers.speaker_ids
+        match = f"s.speaker_id IN ({_marks(ids)})"
+        if query.speakers.exclude:
+            # Unattributed speech did not match any of the selected IDs.
+            match = f"(s.speaker_id IS NULL OR NOT ({match}))"
+        clauses.append(match)
+        args.extend(ids)
     if query.semantic:
         _semantic(query.semantic, clauses, args)
     for tag in dict.fromkeys(query.tags):

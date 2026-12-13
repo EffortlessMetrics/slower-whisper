@@ -418,6 +418,19 @@ within one semantic field and combines different fields with AND.
 In Python, `SpeakerQuery(speaker_ids=["A"], exclude=True)` drops segments
 attributed to A and retains matching segments with no speaker ID.
 
+### Action citations
+
+`store actions list --format json` and Python's `list_actions()` report the
+first valid passage in `source_entry_id`. Without a matching passage, the
+field is an empty string and `source_file` still identifies the recording.
+Use `get_action_items()` for all valid `segment_ids` in citation order.
+For actions created in the same second, the newest database row appears first.
+
+Search and export use the same links. A citation must be a nonnegative
+integer in the action's array and match a segment of that recording.
+Listing or searching ignores stale IDs and malformed references in older
+stores. It leaves the stored values unchanged.
+
 ### Export the store
 
 ```bash
