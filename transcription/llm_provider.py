@@ -16,6 +16,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
+
 
 class LLMProviderDependencyError(ImportError):
     """A declared provider extra is required for the requested operation."""
@@ -115,7 +117,7 @@ class AnthropicProvider(LLMProvider):
             )
 
         client = anthropic.AsyncAnthropic(api_key=api_key)
-        model = self.config.model or "claude-sonnet-4-20250514"
+        model = self.config.model or DEFAULT_ANTHROPIC_MODEL
 
         try:
             message = await client.messages.create(

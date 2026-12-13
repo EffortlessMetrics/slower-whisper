@@ -10,6 +10,7 @@ from importlib import import_module
 
 from transcription import load_transcript, render_conversation_for_llm
 from transcription.exceptions import SlowerWhisperError
+from transcription.llm_provider import DEFAULT_ANTHROPIC_MODEL
 
 
 def analyze_conversation(json_path: str, use_audio_cues: bool = True) -> str:
@@ -37,7 +38,7 @@ def analyze_conversation(json_path: str, use_audio_cues: bool = True) -> str:
     try:
         with sdk.Anthropic(api_key=key) as client:
             response = client.messages.create(
-                model=os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-5-20250929"),
+                model=os.environ.get("ANTHROPIC_MODEL", DEFAULT_ANTHROPIC_MODEL),
                 max_tokens=2048,
                 system=(
                     "Summarize the conversation, decisions and open questions. Cite timestamps. "

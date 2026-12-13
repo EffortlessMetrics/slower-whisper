@@ -8,10 +8,10 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..llm_provider import LLMConfig, create_llm_provider
+from ..llm_provider import DEFAULT_ANTHROPIC_MODEL, LLMConfig, create_llm_provider
 from .results import content_digest
 
-DEFAULT_MODEL = "claude-sonnet-4-6"
+DEFAULT_MODEL = DEFAULT_ANTHROPIC_MODEL
 SCORES = ("faithfulness", "coverage", "clarity")
 MAX_SUMMARY_TOKENS = 500
 MAX_JUDGE_TOKENS = 300

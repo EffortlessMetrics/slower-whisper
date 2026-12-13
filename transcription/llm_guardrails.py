@@ -34,14 +34,15 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .llm_provider import DEFAULT_ANTHROPIC_MODEL
+
 if TYPE_CHECKING:
     from transcription.llm_provider import LLMProvider, LLMResponse
 
 logger = logging.getLogger(__name__)
 
 
-# Model pricing per 1M tokens (input/output) as of Jan 2026
-# Prices in USD
+# Estimated USD per million tokens at standard input and output rates.
 MODEL_PRICING: dict[str, dict[str, float]] = {
     # OpenAI models
     "gpt-4o": {"input": 2.50, "output": 10.00},
@@ -55,6 +56,7 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
     # Anthropic models
     "claude-3-5-sonnet-20241022": {"input": 3.00, "output": 15.00},
     "claude-sonnet-4-20250514": {"input": 3.00, "output": 15.00},
+    "claude-sonnet-4-6": {"input": 3.00, "output": 15.00},
     "claude-3-5-haiku-20241022": {"input": 0.80, "output": 4.00},
     "claude-3-opus-20240229": {"input": 15.00, "output": 75.00},
     # Default fallback for unknown models
@@ -449,11 +451,10 @@ class GuardedLLMProvider:
         # Estimate cost based on token count (rough estimate: 4 chars per token)
         estimated_input = len(combined_text) // 4
         estimated_output = self.provider.config.max_tokens // 2  # Assume half max
-        estimated_cost = self.guardrails.estimate_cost(
-            self.provider.config.model or "gpt-4o",
-            estimated_input,
-            estimated_output,
+        model = self.config.model or (
+            DEFAULT_ANTHROPIC_MODEL if self.config.provider == "anthropic" else "gpt-4o"
         )
+        estimated_cost = self.guardrails.estimate_cost(model, estimated_input, estimated_output)
         self.guardrails.check_budget(estimated_cost)
 
         # Wait for rate limit
@@ -481,7 +482,7 @@ class GuardedLLMProvider:
                 estimated_input = response.tokens_used - estimated_output
 
             actual_cost = self.guardrails.track_cost(
-                self.provider.config.model or "gpt-4o",
+                model,
                 estimated_input,
                 max(0, estimated_output),
             )

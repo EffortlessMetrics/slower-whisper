@@ -68,8 +68,9 @@ a mention of price. It says nothing about the caller's willingness to pay.
 
 Choose a cloud provider only with permission to send the text and any
 preceding chunks in the context. Requests can incur charges. Configure
-the provider before creating the adapter. A model name can be supplied
-with `model=` when creating a model adapter.
+the provider before creating the adapter. The Anthropic adapter defaults
+to `claude-sonnet-4-6`. Supply `model=` when creating the adapter to select
+another model available to your account.
 
 Treat model output as a suggestion. Review action items against the source.
 An adapter can return a failed request as an empty annotation with zero

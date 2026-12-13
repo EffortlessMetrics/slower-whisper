@@ -201,13 +201,12 @@ class TestCostTracking:
         assert guardrails.stats.total_tokens_used == 1500
         assert guardrails.stats.total_requests == 1
 
-    def test_track_cost_anthropic_model(self) -> None:
+    @pytest.mark.parametrize("model", ["claude-sonnet-4-20250514", "claude-sonnet-4-6"])
+    def test_track_cost_anthropic_model(self, model: str) -> None:
         """Test cost tracking for Anthropic models."""
         guardrails = LLMGuardrails()
 
-        cost = guardrails.track_cost(
-            "claude-sonnet-4-20250514", input_tokens=2000, output_tokens=1000
-        )
+        cost = guardrails.track_cost(model, input_tokens=2000, output_tokens=1000)
 
         # claude-sonnet: $3.00/1M input, $15.00/1M output
         expected = (2000 / 1_000_000) * 3.00 + (1000 / 1_000_000) * 15.00
@@ -377,6 +376,24 @@ class TestGuardedLLMProvider:
 
         assert guardrails.stats.total_tokens_used > 0
         assert guardrails.stats.total_cost_usd > 0
+
+    @pytest.mark.asyncio
+    async def test_unspecified_anthropic_model_uses_sonnet_rates(self) -> None:
+        from transcription.llm_provider import LLMConfig
+
+        provider = self._create_mock_provider(tokens_used=10)
+        provider.config = LLMConfig(provider="anthropic", max_tokens=2000)
+        # One estimated input token and 1,000 output tokens fit a $0.012
+        # budget at GPT-4o rates, but exceed it at Sonnet rates.
+        limits = LLMGuardrails(cost_budget_usd=0.012)
+        guarded = GuardedLLMProvider(provider, limits)
+        with pytest.raises(CostBudgetExceeded):
+            await guarded.complete("a", "bc")
+        provider.complete.assert_not_called()
+
+        limits.cost_budget_usd = 0.1
+        await guarded.complete("a", "bc")
+        assert limits.stats.total_cost_usd == pytest.approx((3 + 9 * 15) / 1_000_000)
 
     def test_guarded_complete_sync(self) -> None:
         """Test synchronous wrapper."""

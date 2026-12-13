@@ -71,8 +71,9 @@ Analysis stays local by default even if a provider key is present. This changes
 the earlier automatic behavior. `--skip-llm` remains valid. To send rendered
 transcript text, including timestamps and any audio cues, to Anthropic, install
 `slower-whisper[semantic-anthropic]`, configure `ANTHROPIC_API_KEY` and select
-`--with-llm`. The provider may charge for the request. Set `ANTHROPIC_MODEL`
-to select a model available to your account.
+`--with-llm`. The provider may charge for the request. Analysis defaults to
+`claude-sonnet-4-6`. Set `ANTHROPIC_MODEL` to select another model available
+to your account.
 
 ```bash
 slower-whisper-dogfood --file meeting.wav --root review --skip-transcribe \

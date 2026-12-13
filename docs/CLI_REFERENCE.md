@@ -297,8 +297,8 @@ output.
   `--backend llm` defaults to OpenAI. Select `--provider openai` with
   `slower-whisper[semantic-openai]` or `--provider anthropic` with
   `slower-whisper[semantic-anthropic]` and configure the selected provider.
-  Use `--model` to override its default. A provider or model flag requires
-  explicit `--backend llm`.
+  Anthropic defaults to `claude-sonnet-4-6`. Use `--model` to override the
+  provider default. A provider or model flag requires explicit `--backend llm`.
 
 The model must return an outcomes array. A valid empty array means it found
 no outcomes. Each result needs an exact quote from a segment in the current

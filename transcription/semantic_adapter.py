@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from . import _semantic_response as responses
+from .llm_provider import DEFAULT_ANTHROPIC_MODEL
 
 if TYPE_CHECKING:
     from .models import Segment
@@ -314,7 +315,7 @@ class SemanticAnnotation:
     Attributes:
         schema_version: Version of the annotation schema (e.g., "0.1.0").
         provider: Provider identifier ("local", "anthropic", "openai").
-        model: Model identifier (e.g., "keyword-v1", "claude-3-5-sonnet").
+        model: Model identifier (e.g., "keyword-v1", "claude-sonnet-4-6").
         normalized: The standardized annotation data.
         confidence: Overall confidence score for the annotation (0.0-1.0).
         latency_ms: Time taken to produce this annotation in milliseconds.
@@ -941,7 +942,7 @@ class CloudLLMSemanticAdapter:
         raise NotImplementedError
 
     def _get_model_name(self) -> str:
-        """Return model identifier (e.g., 'gpt-4o', 'claude-3-5-sonnet')."""
+        """Return model identifier (e.g., 'gpt-4o', 'claude-sonnet-4-6')."""
         raise NotImplementedError
 
     async def _make_request_async(self, system: str, user: str) -> tuple[str, int]:
@@ -1338,7 +1339,7 @@ class AnthropicSemanticAdapter(CloudLLMSemanticAdapter):
     Example:
         >>> adapter = AnthropicSemanticAdapter(
         ...     api_key="sk-ant-...",  # Or use ANTHROPIC_API_KEY env
-        ...     model="claude-sonnet-4-20250514",
+        ...     model="claude-sonnet-4-6",
         ... )
         >>> annotation = adapter.annotate_chunk(text, context)
         >>> health = adapter.health_check()
@@ -1347,7 +1348,7 @@ class AnthropicSemanticAdapter(CloudLLMSemanticAdapter):
     def __init__(
         self,
         api_key: str | None = None,
-        model: str = "claude-sonnet-4-20250514",
+        model: str = DEFAULT_ANTHROPIC_MODEL,
         guardrails: Any | None = None,
         temperature: float = 0.3,
         max_tokens: int = 1024,
@@ -1361,7 +1362,7 @@ class AnthropicSemanticAdapter(CloudLLMSemanticAdapter):
 
         Args:
             api_key: Anthropic API key. If None, uses ANTHROPIC_API_KEY env var.
-            model: Model to use (default: claude-sonnet-4-20250514).
+            model: Model to use (default: claude-sonnet-4-6).
             guardrails: Optional LLMGuardrails for rate limiting, cost tracking, PII.
             temperature: Sampling temperature (default: 0.3 for consistency).
             max_tokens: Maximum tokens in response (default: 1024).
@@ -1939,7 +1940,7 @@ def create_adapter(
                  - context_window: Previous chunks to include (default: 3, zero omits history)
                  For "anthropic":
                  - api_key: Anthropic API key (or use ANTHROPIC_API_KEY env)
-                 - model: Model to use (default: "claude-sonnet-4-20250514")
+                 - model: Model to use (default: "claude-sonnet-4-6")
                  - guardrails: Optional LLMGuardrails instance
                  - temperature: Sampling temperature (default: 0.3)
                  - max_tokens: Max tokens for response (default: 1024)
@@ -1964,7 +1965,7 @@ def create_adapter(
         >>> annotation = adapter.annotate_chunk("I'll send the report", context)
 
         >>> # Use Anthropic adapter
-        >>> adapter = create_adapter("anthropic", model="claude-sonnet-4-20250514")
+        >>> adapter = create_adapter("anthropic", model="claude-sonnet-4-6")
         >>> annotation = adapter.annotate_chunk("I'll send the report", context)
     """
     if provider == "local":

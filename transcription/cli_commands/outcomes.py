@@ -45,7 +45,7 @@ def build_outcomes_parser(
     p_outcomes_extract.add_argument(
         "--model",
         default=None,
-        help="Model to use for LLM backend (e.g., gpt-4o, claude-sonnet-4-20250514).",
+        help="Override the selected provider's default model.",
     )
     p_outcomes_extract.add_argument(
         "--no-dedupe",

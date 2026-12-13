@@ -392,7 +392,8 @@ class TestAnthropicSemanticAdapter:
     def test_adapter_model_name_default(self) -> None:
         """Test default model name."""
         adapter = AnthropicSemanticAdapter(api_key="test-key")
-        assert adapter._get_model_name() == "claude-sonnet-4-20250514"
+        assert adapter._get_model_name() == "claude-sonnet-4-6"
+        assert adapter._provider.config.model == adapter._get_model_name()
 
     def test_adapter_model_name_custom(self) -> None:
         """Test custom model name."""
@@ -422,7 +423,7 @@ class TestAnthropicSemanticAdapter:
         assert isinstance(result, SemanticAnnotation)
         assert result.schema_version == SEMANTIC_SCHEMA_VERSION
         assert result.provider == "anthropic"
-        assert result.model == "claude-sonnet-4-20250514"
+        assert result.model == "claude-sonnet-4-6"
         assert result.confidence == 0.85
 
         # Verify normalized annotation

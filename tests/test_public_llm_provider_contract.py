@@ -39,7 +39,13 @@ class TestAnthropicProviderContract:
             await provider.complete("system", "user")
 
     @pytest.mark.asyncio
-    async def test_complete_normalizes_text_and_usage(self) -> None:
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [(None, "claude-sonnet-4-6"), ("configured-model", "configured-model")],
+    )
+    async def test_complete_normalizes_text_and_usage(
+        self, model: str | None, expected: str
+    ) -> None:
         message = SimpleNamespace(
             content=[
                 SimpleNamespace(type="text", text="hello"),
@@ -56,6 +62,7 @@ class TestAnthropicProviderContract:
             LLMConfig(
                 provider="anthropic",
                 api_key="test-key",
+                model=model,
                 temperature=0.2,
                 max_tokens=17,
             )
@@ -66,7 +73,7 @@ class TestAnthropicProviderContract:
 
         sdk.AsyncAnthropic.assert_called_once_with(api_key="test-key")
         create.assert_awaited_once_with(
-            model="claude-sonnet-4-20250514",
+            model=expected,
             max_tokens=17,
             temperature=0.2,
             system="system",
