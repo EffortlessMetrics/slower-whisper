@@ -61,14 +61,8 @@ def _to_dict(obj: object) -> dict[str, Any] | object:
     return obj
 
 
-def write_json(transcript: Transcript, out_path: Path) -> None:
-    """
-    Write transcript to JSON with a stable schema for downstream processing.
-
-    Schema v2 includes:
-    - audio_state field for segments (v1.0+)
-    - speakers and turns arrays (v1.1+, optional)
-    """
+def transcript_to_dict(transcript: Transcript) -> dict[str, Any]:
+    """Build the schema v2 document without writing a file or changing the caller."""
     raw_meta: Any = transcript.meta
     if raw_meta is None:
         meta_out: dict[str, Any] = {}
@@ -91,7 +85,6 @@ def write_json(transcript: Transcript, out_path: Path) -> None:
         meta_out["diarization"] = _to_dict(diar_meta)
 
     meta_out = ensure_generation_receipt(meta_out)
-    transcript.meta = meta_out
 
     data = {
         "schema_version": SCHEMA_VERSION,
@@ -126,8 +119,15 @@ def write_json(transcript: Transcript, out_path: Path) -> None:
     if getattr(transcript, "chunks", None) is not None:
         data["chunks"] = [_to_dict(c) for c in transcript.chunks or []]
 
+    return data
+
+
+def write_json(transcript: Transcript, out_path: Path) -> None:
+    """Write a schema v2 transcript and attach its generation receipt to the caller."""
+    data = transcript_to_dict(transcript)
     with atomic_text(out_path) as stream:
         json.dump(data, stream, ensure_ascii=False, indent=2)
+    transcript.meta = data["meta"]
 
 
 def load_transcript_from_json(json_path: Path) -> Transcript:

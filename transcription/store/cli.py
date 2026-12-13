@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .store import ConversationStore, get_default_store_path
+from .store import ConversationStore
 from .types import (
     ActionItem,
     ActionStatus,
@@ -267,7 +267,7 @@ def build_store_parser(subparsers: argparse._SubParsersAction) -> None:
             "--store",
             type=Path,
             default=None,
-            help=f"Path to store database (default: {get_default_store_path()})",
+            help="Path to store database (default: ~/.slower-whisper/store.db).",
         )
 
     # =========================================================================
@@ -293,7 +293,10 @@ def build_store_parser(subparsers: argparse._SubParsersAction) -> None:
         "--on-duplicate",
         choices=["skip", "replace", "error"],
         default="skip",
-        help="How to handle duplicate entries (default: skip).",
+        help=(
+            "Match the recording name (default: skip). Replace refreshes the recording, "
+            "its tags and all extracted actions, including completed items."
+        ),
     )
 
     # =========================================================================
