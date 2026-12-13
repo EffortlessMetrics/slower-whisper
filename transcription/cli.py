@@ -16,6 +16,7 @@ from typing import cast
 
 from . import __version__
 from . import api as api_module
+from ._file_io import require_distinct_output
 from .benchmark_cli import build_benchmark_parser, handle_benchmark_command
 from .cli_commands.cache import CACHE_NAMES, handle_cache_command
 from .cli_commands.samples import build_samples_parser, handle_samples_command
@@ -701,11 +702,7 @@ def _default_export_path(input_path: Path, fmt: str) -> Path:
 def _handle_export_command(args: argparse.Namespace) -> int:
     output_path = args.output or _default_export_path(args.transcript, args.format)
     try:
-        # A missing directory in "new/../input.json" can appear during export.
-        if output_path.resolve() == args.transcript.resolve() or (
-            output_path.exists() and output_path.samefile(args.transcript)
-        ):
-            raise ConfigurationError("Choose an export destination different from the input.")
+        require_distinct_output(args.transcript, output_path)
         transcript = api_module.load_transcript(args.transcript)
         export_transcript(transcript, args.format, output_path, unit=args.unit)
     except (OSError, ValueError) as exc:
