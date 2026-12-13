@@ -17,11 +17,21 @@ PERFECT = evaluation.SampleResult("perfect", evaluation.DerMetrics(0.0), 2, 2, 0
 def test_perfect_overlapping_speakers_and_missed_speaker():
     pytest.importorskip("pyannote.metrics.diarization")
     reference = [SpeakerTurn(0, 3, "a"), SpeakerTurn(0, 3, "b")]
-    perfect = evaluation.compute_der(reference, reference)
+    perfect = evaluation.compute_der(reference, reference, duration=3.0)
     assert perfect == evaluation.DerMetrics(0.0, 0.0, 0.0, 0.0)
-    missed = evaluation.compute_der(reference, reference[:1])
+    missed = evaluation.compute_der(reference, reference[:1], duration=3.0)
     assert missed.value == pytest.approx(0.5)
     assert missed.missed == pytest.approx(3.0)
+
+
+def test_full_recording_counts_false_alarms_in_trailing_silence():
+    pytest.importorskip("pyannote.metrics.diarization")
+    reference = [SpeakerTurn(0, 3, "a"), SpeakerTurn(0, 3, "b")]
+    hypothesis = [*reference, SpeakerTurn(3, 6, "late")]
+    score = evaluation.compute_der(reference, hypothesis, duration=4.0)
+    # One false-alarm second lies inside the recording, two seconds outside.
+    assert score.false_alarm == pytest.approx(1.0)
+    assert score.value == pytest.approx(1 / 6)
 
 
 @pytest.mark.parametrize("value", [None, -0.1, math.nan, math.inf, -math.inf])

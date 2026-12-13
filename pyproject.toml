@@ -132,7 +132,7 @@ integrations = [
 # Documentation (Sphinx 9.1+ requires Python 3.12+)
 docs = [
     "Sphinx==9.1.0; python_version >= '3.12'",
-    "myst-parser==5.0.0; python_version >= '3.12'",
+    "myst-parser==5.2.0; python_version >= '3.12'",
     "sphinx-rtd-theme==3.1.0; python_version >= '3.12'",
     "sphinx-autodoc-typehints==3.6.2; python_version >= '3.12'",
     "docutils==0.22.4; python_version >= '3.12'",
@@ -317,31 +317,7 @@ module = [
 ]
 ignore_missing_imports = true
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
-addopts = [
-    "-v",
-    "--strict-markers",
-    "--cov=transcription",
-    "--cov=slower_whisper",
-    "--cov-report=term-missing",
-    "--cov-report=html",
-    "-m", "not smoke and not e2e and not slow and not heavy",
-]
-markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "heavy: marks tests requiring heavy ML models (emotion, diarization)",
-    "integration: marks tests as integration tests",
-    "requires_gpu: marks tests that require GPU (reserved for future GPU-specific tests)",
-    "requires_enrich: marks tests that require enrichment dependencies",
-    "requires_diarization: marks tests that require pyannote.audio diarization extra",
-    "smoke: real model + tiny audio, less than 30s per test",
-    "e2e: full end-to-end pipeline with real ASR model",
-]
-
+# Test discovery and pytest options live in pytest.ini.
 [tool.coverage.run]
 source = ["transcription", "slower_whisper"]
 omit = [
