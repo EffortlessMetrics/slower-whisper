@@ -269,6 +269,7 @@ def test_resumed_chunks_keep_unassigned_speech_inside_a_turn(resume_project, mon
         "transcription.diarization.Diarizer.run",
         lambda *_: [SpeakerTurn(0, 0.003, "A"), SpeakerTurn(0.006, 0.01, "A")],
     )
+    request.chunk_pause_split_threshold_s = 0
     assert pipeline.run_pipeline(cfg, request).diarized_only == 1
     saved = writers.load_transcript_from_json(path)
     assert [t["segment_ids"] for t in saved.turns] == [[7, 8]]

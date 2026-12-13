@@ -128,11 +128,12 @@ def test_voice_in_only_one_half_does_not_imply_two_speakers(recording):
     assert result.turns[0]["speaker_id"] == result.segments[0].speaker["id"]
 
 
-def test_retrieval_keeps_speech_beyond_the_last_assignment(recording):
+@pytest.mark.parametrize("pause", [0.0, 1.0])
+def test_retrieval_keeps_speech_beyond_the_last_assignment(recording, pause):
     from transcription.chunking import ChunkingConfig, build_chunks
 
     result = assign(recording, [Segment(1, 0, 1, "first"), Segment(2, 4, 5, "last")])
-    (chunk,) = build_chunks(result, ChunkingConfig())
+    (chunk,) = build_chunks(result, ChunkingConfig(pause_split_threshold_s=pause))
     assert chunk.segment_ids == [1, 2]
     assert chunk.text == "first last"
     assert result.turns[0]["segment_ids"] == [1]

@@ -354,7 +354,8 @@ def _compute_split_score(
     token_score = min(1.0, token_estimate / config.target_tokens)
 
     # Gap contribution (0.0 to 0.5 - pauses are natural break points)
-    gap_score = min(0.5, gap / (config.pause_split_threshold_s * 2))
+    threshold = config.pause_split_threshold_s
+    gap_score = 0.5 if gap >= threshold else gap / (threshold * 2)
 
     # Combine base scores
     base_score = max(duration_score, token_score) + gap_score
