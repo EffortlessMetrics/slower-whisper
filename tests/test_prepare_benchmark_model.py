@@ -106,6 +106,8 @@ def test_reject_unknown_snapshot_inputs_before_measurement(tmp_path, inputs):
 def test_failed_verification_does_not_publish_bad_weights_or_reference(tmp_path, inputs):
     _, snapshot, ref = inputs
     model.SHA256["model.bin"] = "0" * 64
-    with pytest.raises(ValueError, match="SHA-256 mismatch for benchmark input model.bin"):
+    with pytest.raises(
+        ValueError, match="SHA-256 mismatch for Systran/faster-whisper-base input model.bin"
+    ):
         model.prepare(tmp_path)
     assert not (snapshot / "model.bin").exists() and not ref.exists()

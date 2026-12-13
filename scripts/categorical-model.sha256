@@ -1,0 +1,4 @@
+# https://huggingface.co/ehcalabres/wav2vec2-lg-xlsr-en-speech-emotion-recognition/tree/b520c9c46a719e36e1b9a91cad2cb5d0668757d8
+426c4ca049ca49a1aaf6193edefd825901cfdf9e475f26bb980d156ef3f84c84  config.json
+33bd858e5a4dc3241a60e99dd46818bead624f889244ce5d6b6618426915fea0  model.safetensors
+60ca5a31e13f69ee2fbf147504c8676db5f6398fd7a6b12294341dff838edfcf  preprocessor_config.json

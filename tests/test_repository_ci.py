@@ -26,7 +26,8 @@ def test_common_suite_runs_once_and_is_required_for_ci_success():
     suite = workflow("repository-tests.yml")
     assert set(suite["on"]) == {"workflow_call"}
     steps = suite["jobs"]["test"]["steps"]
-    assert "uv sync --locked --python 3.12 --extra dev --extra api" in steps[-2]["run"]
+    assert "uv sync --locked --python 3.12 --extra dev --extra api" in steps[-3]["run"]
+    assert steps[-2]["uses"] == "./.github/actions/test-models"
     assert "not slow and not heavy and not requires_gpu" in steps[-1]["run"]
     assert "--no-cov" in steps[-1]["run"]
     for contract in ("incremental-asr", "surface-parity", "websocket-real-asr"):
