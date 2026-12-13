@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from .._file_io import atomic_text
 from ..chunking import _estimate_tokens, _estimate_tokens_for_words
-from ._rag_topics import topic_groups
+from ._rag_topics import topic_groups, topic_ranges
 
 if TYPE_CHECKING:
     from ..models import Segment, Transcript
@@ -334,10 +334,10 @@ class RAGExporter:
         groups = groupby(ordered, key=window_index)
         return self._chunk_groups(transcript.file_name, (group for _, group in groups))
 
-    def _chunk_by_topic(self, transcript: Transcript) -> list[RAGChunk]:
+    def _chunk_by_topic(self, transcript: Transcript, topics: list[object]) -> list[RAGChunk]:
         """Group segments contained in each annotated topic."""
         chunks: list[RAGChunk] = []
-        for metadata, segments in topic_groups(transcript):
+        for metadata, segments in topic_groups(transcript, topics):
             for batch, tokens in self._split_group(segments):
                 chunk = self._make_chunk(transcript.file_name, len(chunks), batch, tokens)
                 chunk.metadata.update(metadata)
@@ -412,9 +412,8 @@ class RAGExporter:
             raise ValueError("max_chunk_tokens must be a positive integer")
         requested = ChunkingStrategy(self.config.chunking_strategy)
         strategy = requested
-        if strategy == ChunkingStrategy.BY_TOPIC and not (transcript.annotations or {}).get(
-            "topics"
-        ):
+        topics = topic_ranges(transcript) if requested == ChunkingStrategy.BY_TOPIC else []
+        if strategy == ChunkingStrategy.BY_TOPIC and not topics:
             logger.warning("No topic annotations found, falling back to speaker turn chunking")
             strategy = ChunkingStrategy.BY_SPEAKER_TURN
         if strategy == ChunkingStrategy.BY_SEGMENT:
@@ -424,7 +423,7 @@ class RAGExporter:
         elif strategy == ChunkingStrategy.BY_TIME:
             chunks = self._chunk_by_time(transcript)
         else:
-            chunks = self._chunk_by_topic(transcript)
+            chunks = self._chunk_by_topic(transcript, topics)
 
         # Generate embeddings if requested
         if self.config.include_embeddings and chunks:

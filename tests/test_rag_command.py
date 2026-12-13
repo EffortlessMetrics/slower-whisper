@@ -229,14 +229,21 @@ def test_nonfinite_window_index_is_rejected():
         export(fixture(), "by_time", 5e-324)
 
 
-def test_topic_fallback_is_visible_and_selected_ranges_retain_names(tmp_path, capsys):
-    source = save(tmp_path)
+@pytest.mark.parametrize("annotations", [None, {}, {"semantic": {}}, {"topics": []}])
+def test_topic_fallback_is_visible(annotations, tmp_path, capsys):
+    doc = fixture()
+    doc.annotations = annotations
+    source = tmp_path / "recording.json"
+    writers.write_json(doc, source)
     output = tmp_path / "topic.json"
     assert cli.main(["rag", str(source), "--strategy", "by_topic", "-o", str(output)]) == 0
     assert "Strategy: by_speaker_turn" in capsys.readouterr().out
     metadata = RAGBundle.load(output).metadata
     assert metadata["requested_chunking_strategy"] == "by_topic"
     assert metadata["chunking_strategy"] == "by_speaker_turn"
+
+
+def test_selected_ranges_retain_names():
     doc = fixture()
     doc.annotations = {"topics": [{"start": 100}, {"name": "Actions", "start": 1, "end": 3}]}
     bundle = export(doc, "by_topic")
@@ -305,6 +312,11 @@ def test_disjoint_topics_do_not_rescan_the_entire_ordered_recording():
 @pytest.mark.parametrize(
     "topics",
     [
+        None,
+        {},
+        "",
+        False,
+        0,
         "a label",
         {"name": "unexpected"},
         ["a label"],
@@ -325,6 +337,15 @@ def test_invalid_topic_range_keeps_the_existing_bundle(topics, tmp_path, capsys)
     assert cli.main(["rag", str(source), "--strategy", "by_topic", "-o", str(path)]) == 1
     assert path.read_bytes() == b"prior"
     assert "topic" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("annotations", [[], "unexpected"])
+def test_malformed_annotations_only_block_topic_export(annotations):
+    doc = fixture()
+    doc.annotations = annotations
+    with pytest.raises(ValueError, match="topic"):
+        export(doc, "by_topic")
+    assert ids(export(doc, "by_speaker_turn")) == [[2, 4], [6], [8]]
 
 
 def test_missing_current_and_legacy_audio_measurements():

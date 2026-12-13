@@ -39,11 +39,23 @@ def _contained(
             yield segment
 
 
-def topic_groups(transcript: Transcript) -> Iterator[tuple[dict[str, str], Iterator[Segment]]]:
-    """Preserve overlapping topics and the IDs produced by TopicSegmenter."""
-    topics = (transcript.annotations or {}).get("topics")
+def topic_ranges(transcript: Transcript) -> list[object]:
+    """Distinguish absent or empty topic lists from malformed annotations."""
+    annotations = transcript.annotations
+    if annotations is None:
+        return []
+    if not isinstance(annotations, dict):
+        raise ValueError("Expected an annotations object for topic export")
+    topics = annotations.get("topics", [])
     if not isinstance(topics, list):
         raise ValueError("Expected a list of topic ranges")
+    return topics
+
+
+def topic_groups(
+    transcript: Transcript, topics: list[object]
+) -> Iterator[tuple[dict[str, str], Iterator[Segment]]]:
+    """Preserve overlapping topics and the IDs produced by TopicSegmenter."""
     duration = transcript.duration
     ordered = _chronological(transcript.segments)
     for topic in topics:
