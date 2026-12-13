@@ -34,6 +34,7 @@ _BASE = (
     "test_exporters.py",
     "test_readable_exports.py",
     "test_rag_command.py",
+    "test_chunk_passages.py",
     "test_schema_migration.py",
     "test_schema_validator.py",
     "test_diarization_stub.py",

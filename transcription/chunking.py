@@ -36,6 +36,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from ._json_io import finite_nonnegative
+from ._segment_ids import validate_segment_ids
 from .models import Chunk, Transcript
 from .turn_helpers import turn_to_dict
 
@@ -76,14 +78,24 @@ class ChunkingConfig:
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
+        if type(self.target_tokens) is not int or self.target_tokens <= 0:
+            raise ValueError("target_tokens must be a positive integer")
+        for name, value in (
+            ("target_duration_s", self.target_duration_s),
+            ("max_duration_s", self.max_duration_s),
+        ):
+            if not finite_nonnegative(value) or value == 0:
+                raise ValueError(f"{name} must be finite and positive")
+        if not finite_nonnegative(self.pause_split_threshold_s):
+            raise ValueError("pause_split_threshold_s must be finite and nonnegative")
         if not 0.0 <= self.turn_affinity <= 1.0:
             raise ValueError(f"turn_affinity must be in [0.0, 1.0], got {self.turn_affinity}")
         if not 0.0 <= self.cross_turn_penalty <= 2.0:
             raise ValueError(
                 f"cross_turn_penalty must be in [0.0, 2.0], got {self.cross_turn_penalty}"
             )
-        if self.min_turn_gap_s < 0.0:
-            raise ValueError(f"min_turn_gap_s must be >= 0.0, got {self.min_turn_gap_s}")
+        if not finite_nonnegative(self.min_turn_gap_s):
+            raise ValueError("min_turn_gap_s must be >= 0.0 and finite")
 
 
 def _speaker_id(value: Any) -> str | None:
@@ -124,7 +136,7 @@ def _normalize_turns(turns: Iterable[Any]) -> list[dict[str, Any]]:
         turn_id = str(turn_dict.get("id") or f"turn_{idx}")
         start = float(turn_dict.get("start", 0.0))
         end = float(turn_dict.get("end", 0.0))
-        text = str(turn_dict.get("text", ""))
+        text = str(turn_dict.get("text") or "")
         segment_ids = list(turn_dict.get("segment_ids", []) or [])
         speaker_id = _speaker_id(turn_dict.get("speaker_id"))
 
@@ -150,12 +162,18 @@ def _chunk_units(transcript: Transcript) -> list[dict[str, Any]]:
     segments = transcript.segments
     offset = 0
     for unit in units:
+        start = offset
         for key in unit["segment_ids"]:
             # Diarization can leave unlabelled speech between two members of
             # the same turn. Fall back to the original passages in that case.
             if type(key) is not int or offset >= len(segments) or segments[offset].id != key:
                 return _segment_units(transcript)
             offset += 1
+        if not unit["text"].strip():
+            # Turn text is optional in v2. Restore it before deciding splits.
+            unit["text"] = " ".join(
+                text for i in range(start, offset) if (text := segments[i].text.strip())
+            )
     return units if offset == len(segments) else _segment_units(transcript)
 
 
@@ -376,6 +394,44 @@ def _compute_split_score(
     return base_score
 
 
+def _should_split(
+    current: list[dict[str, Any]],
+    end: float,
+    words: int,
+    following: dict[str, Any],
+    following_words: int,
+    config: ChunkingConfig,
+) -> bool:
+    """Evaluate the boundary before the following unit once."""
+    start = current[0]["start"]
+    if max(end, following["end"]) - start > config.max_duration_s:
+        return True
+    # Round once per proposed chunk, just as _finalize_chunk does for its receipt.
+    if _estimate_tokens_for_words(words + following_words) > config.target_tokens:
+        return True
+
+    duration = max(0.0, end - start)
+    tokens = _estimate_tokens_for_words(words)
+    boundary = _is_turn_boundary(current[-1], following)
+    if (
+        config.turn_affinity >= 0.7
+        and boundary
+        and (duration >= config.target_duration_s * 0.5 or tokens >= config.target_tokens * 0.5)
+    ):
+        return True
+
+    reached_duration = duration >= config.target_duration_s
+    if not reached_duration and tokens < config.target_tokens:
+        return False
+    gap = max(0.0, following["start"] - end)
+    if gap >= config.pause_split_threshold_s:
+        return True
+
+    # At the token target alone, retain the higher score required for an early split.
+    score = _compute_split_score(duration, tokens, gap, boundary, config)
+    return score >= (1.0 if reached_duration else 1.2)
+
+
 def build_chunks(transcript: Transcript, config: ChunkingConfig) -> list[Chunk]:
     """Build stable, turn-aware chunks for retrieval.
 
@@ -404,6 +460,7 @@ def build_chunks(transcript: Transcript, config: ChunkingConfig) -> list[Chunk]:
         List of Chunk objects with turn-aware metadata.
     """
 
+    validate_segment_ids(segment.id for segment in transcript.segments)
     # Prefer existing turn structure; otherwise fall back to segments.
     if transcript.turns is None:
         try:
@@ -415,125 +472,21 @@ def build_chunks(transcript: Transcript, config: ChunkingConfig) -> list[Chunk]:
 
     units = _chunk_units(transcript)
 
-    if not units:
-        transcript.chunks = []
-        return []
-
     chunks: list[Chunk] = []
     current: list[dict[str, Any]] = []
-    chunk_start = 0.0
     chunk_end = 0.0
-    token_estimate = 0
-
-    for idx, unit in enumerate(units):
-        unit_tokens = _estimate_tokens(unit.get("text", ""))
-
-        # Check if we should split before adding this unit
-        if current:
-            gap_prev = max(0.0, unit.get("start", 0.0) - chunk_end)
-            current_duration = max(chunk_end - chunk_start, 0.0)
-
-            # Check for turn boundary at this position
-            is_boundary = _is_turn_boundary(current[-1], unit)
-
-            # Compute split score considering turn affinity
-            split_score = _compute_split_score(
-                current_duration,
-                token_estimate,
-                gap_prev,
-                is_boundary,
-                config,
-            )
-
-            # Traditional split conditions (pause + soft limit)
-            pause_triggered = gap_prev >= config.pause_split_threshold_s and (
-                current_duration >= config.target_duration_s
-                or token_estimate >= config.target_tokens
-            )
-
-            # Turn-aware split: high affinity + at boundary + reached threshold
-            turn_triggered = (
-                config.turn_affinity >= 0.7
-                and is_boundary
-                and (
-                    current_duration >= config.target_duration_s * 0.5
-                    or token_estimate >= config.target_tokens * 0.5
-                )
-            )
-
-            # Score-based split for moderate affinity
-            score_triggered = split_score >= 1.0 and current_duration >= config.target_duration_s
-
-            if pause_triggered or turn_triggered or score_triggered:
-                chunks.append(_finalize_chunk(len(chunks), current, config))
-                current = []
-                token_estimate = 0
-
-        if not current:
-            chunk_start = unit.get("start", 0.0)
-            chunk_end = chunk_start
-
-        prospective_end = max(chunk_end, unit.get("end", chunk_start))
-        prospective_duration = max(prospective_end - chunk_start, 0.0)
-        prospective_tokens = token_estimate + unit_tokens
-
-        # Hard limit check - must split if exceeded
-        over_hard = (
-            prospective_duration > config.max_duration_s
-            or prospective_tokens > config.target_tokens
-        )
-        if over_hard and current:
+    words = 0
+    for unit in units:
+        unit_words = len(unit["text"].split())
+        if current and _should_split(current, chunk_end, words, unit, unit_words, config):
             chunks.append(_finalize_chunk(len(chunks), current, config))
             current = []
-            token_estimate = 0
-            chunk_start = unit.get("start", 0.0)
-            prospective_end = unit.get("end", chunk_start)
-            prospective_tokens = unit_tokens
+            words = 0
 
-        current.append(unit)
         # Start-ordered units can have nested intervals whose ends move backwards.
-        chunk_end = prospective_end
-        token_estimate = prospective_tokens
-
-        # Look ahead: should we split after this unit?
-        if idx + 1 < len(units):
-            next_unit = units[idx + 1]
-            next_start = next_unit.get("start", unit.get("end", chunk_start))
-            gap_next = max(0.0, next_start - chunk_end)
-            current_duration = max(chunk_end - chunk_start, 0.0)
-
-            is_boundary = _is_turn_boundary(unit, next_unit)
-
-            split_score = _compute_split_score(
-                current_duration,
-                token_estimate,
-                gap_next,
-                is_boundary,
-                config,
-            )
-
-            hit_soft_limit = (
-                current_duration >= config.target_duration_s
-                or token_estimate >= config.target_tokens
-            )
-
-            # Traditional pause-based split
-            pause_split = hit_soft_limit and gap_next >= config.pause_split_threshold_s
-
-            # Turn boundary split with high affinity
-            turn_split = (
-                config.turn_affinity >= 0.7
-                and is_boundary
-                and current_duration >= config.target_duration_s * 0.6
-            )
-
-            # Score-based split
-            score_split = split_score >= 1.2 and hit_soft_limit
-
-            if pause_split or turn_split or score_split:
-                chunks.append(_finalize_chunk(len(chunks), current, config))
-                current = []
-                token_estimate = 0
+        chunk_end = max(chunk_end, unit["end"]) if current else unit["end"]
+        current.append(unit)
+        words += unit_words
 
     if current:
         chunks.append(_finalize_chunk(len(chunks), current, config))
