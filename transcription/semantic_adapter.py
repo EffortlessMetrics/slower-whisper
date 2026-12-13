@@ -609,7 +609,7 @@ class LocalKeywordAdapter:
 
         # Build temporary transcript for the annotator
         segment = Segment(
-            id=0,
+            id=context.segment_ids[0] if len(context.segment_ids) == 1 else 0,
             start=context.start,
             end=context.end,
             text=text,
@@ -631,12 +631,21 @@ class LocalKeywordAdapter:
         risk_tags = semantic.get("risk_tags", [])
         actions_raw = semantic.get("actions", [])
 
+        # The temporary segment represents the entire chunk. Its placeholder
+        # ID is never a source citation. Only a single input can be named
+        # unambiguously in the legacy, singular keyword-match field.
+        if len(context.segment_ids) != 1:
+            for match in semantic.get("matches", []):
+                match.pop("segment_id", None)
+        for action in actions_raw:
+            action["segment_ids"] = context.segment_ids.copy()
+
         # Convert legacy actions to ActionItem objects
         action_items = [
             ActionItem(
                 text=str(a.get("text", "")),
                 speaker_id=a.get("speaker_id"),
-                segment_ids=a.get("segment_ids", []),
+                segment_ids=context.segment_ids.copy(),
                 pattern=a.get("pattern"),
                 confidence=1.0,  # Rule-based = full confidence
             )
@@ -712,7 +721,7 @@ Rules:
 - topics: Identify key themes discussed (max 5)
 - intent: The primary intent of the speaker(s)
 - sentiment: Overall emotional tone
-- action_items: Any commitments, promises, or tasks mentioned
+- action_items: Only commitments, promises or tasks in the current text. Use previous chunks for context only.
 - risk_tags: Potential concerns or risks identified
 - If uncertain about a field, use null or empty list
 
@@ -847,11 +856,12 @@ class CloudLLMSemanticAdapter:
 
         return CLOUD_SEMANTIC_EXTRACTION_SYSTEM_PROMPT, user_prompt
 
-    def _parse_response(self, response_text: str) -> NormalizedAnnotation:
+    def _parse_response(self, response_text: str, context: ChunkContext) -> NormalizedAnnotation:
         """Parse JSON response into NormalizedAnnotation.
 
         Args:
             response_text: Raw text response from LLM.
+            context: Source chunk for any extracted actions.
 
         Returns:
             NormalizedAnnotation parsed from response.
@@ -879,6 +889,7 @@ class CloudLLMSemanticAdapter:
                     ActionItem(
                         text=str(item.get("text", "")),
                         speaker_id=item.get("speaker_id"),
+                        segment_ids=context.segment_ids.copy(),
                         confidence=float(item.get("confidence", 0.8)),
                     )
                 )
@@ -1127,7 +1138,7 @@ class CloudLLMSemanticAdapter:
             response_text, retry_history = _run_async_safely(_annotate())
 
             # Parse response
-            normalized = self._parse_response(response_text)
+            normalized = self._parse_response(response_text, context)
 
             # Compute latency
             end_time = time.perf_counter_ns()
