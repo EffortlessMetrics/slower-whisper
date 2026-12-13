@@ -34,11 +34,12 @@ import asyncio
 import json
 import logging
 import random
-import re
 import time
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from . import _semantic_response as responses
 
 if TYPE_CHECKING:
     from .models import Segment
@@ -856,58 +857,6 @@ class CloudLLMSemanticAdapter:
 
         return CLOUD_SEMANTIC_EXTRACTION_SYSTEM_PROMPT, user_prompt
 
-    def _parse_response(self, response_text: str, context: ChunkContext) -> NormalizedAnnotation:
-        """Parse JSON response into NormalizedAnnotation.
-
-        Args:
-            response_text: Raw text response from LLM.
-            context: Source chunk for any extracted actions.
-
-        Returns:
-            NormalizedAnnotation parsed from response.
-
-        Raises:
-            ValueError: If response is not valid JSON or missing required fields.
-        """
-        # Strip markdown code blocks if present
-        text = response_text.strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        if text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        text = text.strip()
-
-        data = json.loads(text)
-
-        # Parse action items
-        action_items = []
-        for item in data.get("action_items", []):
-            if isinstance(item, dict):
-                action_items.append(
-                    ActionItem(
-                        text=str(item.get("text", "")),
-                        speaker_id=item.get("speaker_id"),
-                        segment_ids=context.segment_ids.copy(),
-                        confidence=float(item.get("confidence", 0.8)),
-                    )
-                )
-
-        # Parse sentiment
-        sentiment_raw = data.get("sentiment")
-        sentiment: Literal["positive", "negative", "neutral"] | None = None
-        if sentiment_raw in ("positive", "negative", "neutral"):
-            sentiment = sentiment_raw
-
-        return NormalizedAnnotation(
-            topics=list(data.get("topics", [])),
-            intent=data.get("intent"),
-            sentiment=sentiment,
-            action_items=action_items,
-            risk_tags=list(data.get("risk_tags", [])),
-        )
-
     def _classify_error(self, error: Exception) -> str:
         """Classify an error for retry decision.
 
@@ -917,6 +866,8 @@ class CloudLLMSemanticAdapter:
         Returns:
             Error type: "rate_limit", "timeout", "transient", "malformed", or "fatal".
         """
+        if isinstance(error, responses.SemanticResponseError):
+            return "malformed"
         error_str = str(error).lower()
         error_type = type(error).__name__.lower()
 
@@ -1138,7 +1089,9 @@ class CloudLLMSemanticAdapter:
             response_text, retry_history = _run_async_safely(_annotate())
 
             # Parse response
-            normalized = self._parse_response(response_text, context)
+            normalized = NormalizedAnnotation.from_dict(
+                responses.cloud_response(response_text, context.segment_ids)
+            )
 
             # Compute latency
             end_time = time.perf_counter_ns()
@@ -1614,27 +1567,9 @@ class LocalLLMSemanticAdapter:
     # Default model if none specified
     DEFAULT_MODEL = "Qwen/Qwen2.5-7B-Instruct"
 
-    # Valid risk types for validation
-    VALID_RISK_TYPES = frozenset(
-        {
-            "escalation",
-            "churn_risk",
-            "compliance",
-            "sentiment_negative",
-            "legal",
-            "pricing_objection",
-            "competitor_mention",
-            "customer_frustration",
-            "agent_error",
-            "other",
-        }
-    )
-
-    # Valid severity levels for validation
-    VALID_SEVERITIES = frozenset({"low", "medium", "high", "critical"})
-
-    # Valid priority levels for validation
-    VALID_PRIORITIES = frozenset({"low", "medium", "high"})
+    VALID_RISK_TYPES = responses.VALID_RISK_TYPES
+    VALID_SEVERITIES = responses.VALID_SEVERITIES
+    VALID_PRIORITIES = responses.VALID_PRIORITIES
 
     def __init__(
         self,
@@ -1743,139 +1678,6 @@ class LocalLLMSemanticAdapter:
             return ACTION_EXTRACTION_PROMPT.format(**format_kwargs)
         else:  # combined (default)
             return COMBINED_EXTRACTION_PROMPT.format(**format_kwargs)
-
-    def _extract_json_from_response(self, response: str) -> str | None:
-        """Extract JSON from LLM response, handling markdown code blocks.
-
-        Args:
-            response: Raw LLM response string.
-
-        Returns:
-            Extracted JSON string, or None if no JSON found.
-        """
-        response = response.strip()
-
-        # Try to extract from markdown code block
-        if "```" in response:
-            # Pattern to match JSON in code blocks
-            code_block_pattern = r"```(?:json)?\s*([\s\S]*?)```"
-            matches = re.findall(code_block_pattern, response)
-            if matches:
-                return str(matches[0]).strip()
-
-        # Try to find JSON object directly
-        # Look for outermost { } pair
-        brace_start = response.find("{")
-        if brace_start != -1:
-            # Find matching closing brace
-            depth = 0
-            for i, char in enumerate(response[brace_start:], start=brace_start):
-                if char == "{":
-                    depth += 1
-                elif char == "}":
-                    depth -= 1
-                    if depth == 0:
-                        return response[brace_start : i + 1]
-
-        return None
-
-    def _parse_llm_response(self, response: str) -> dict[str, Any]:
-        """Parse and validate LLM JSON response.
-
-        Args:
-            response: Raw LLM response string.
-
-        Returns:
-            Parsed and validated dictionary with topics, risks, and actions.
-            Returns empty structure if parsing fails.
-        """
-        # Default empty structure
-        empty_result: dict[str, Any] = {"topics": [], "risks": [], "actions": []}
-
-        # Extract JSON from response
-        json_str = self._extract_json_from_response(response)
-        if not json_str:
-            logger.warning("LocalLLMSemanticAdapter: No JSON found in response")
-            return empty_result
-
-        # Parse JSON
-        try:
-            parsed = json.loads(json_str)
-        except json.JSONDecodeError as e:
-            logger.warning(f"LocalLLMSemanticAdapter: JSON parse error: {e}")
-            return empty_result
-
-        if not isinstance(parsed, dict):
-            logger.warning("LocalLLMSemanticAdapter: Response is not a JSON object")
-            return empty_result
-
-        # Validate and normalize topics
-        topics = []
-        for topic in parsed.get("topics", []):
-            if isinstance(topic, dict) and "label" in topic:
-                validated_topic = {
-                    "label": str(topic["label"]).lower().replace(" ", "_"),
-                    "confidence": self._clamp_confidence(topic.get("confidence", 0.5)),
-                    "evidence": str(topic.get("evidence", ""))[:100],  # Limit length
-                }
-                topics.append(validated_topic)
-
-        # Validate and normalize risks
-        risks = []
-        for risk in parsed.get("risks", []):
-            if isinstance(risk, dict) and "type" in risk:
-                risk_type = str(risk["type"]).lower()
-                if risk_type not in self.VALID_RISK_TYPES:
-                    risk_type = "other"
-
-                severity = str(risk.get("severity", "medium")).lower()
-                if severity not in self.VALID_SEVERITIES:
-                    severity = "medium"
-
-                validated_risk = {
-                    "type": risk_type,
-                    "severity": severity,
-                    "confidence": self._clamp_confidence(risk.get("confidence", 0.5)),
-                    "evidence": str(risk.get("evidence", ""))[:100],
-                }
-                risks.append(validated_risk)
-
-        # Validate and normalize actions
-        actions = []
-        for action in parsed.get("actions", []):
-            if isinstance(action, dict) and "description" in action:
-                priority = action.get("priority")
-                if priority and str(priority).lower() not in self.VALID_PRIORITIES:
-                    priority = None
-                elif priority:
-                    priority = str(priority).lower()
-
-                validated_action = {
-                    "description": str(action["description"]),
-                    "assignee": action.get("assignee"),
-                    "due": action.get("due"),
-                    "priority": priority,
-                    "verbatim": str(action.get("verbatim", ""))[:200],
-                    "confidence": self._clamp_confidence(action.get("confidence", 0.8)),
-                }
-                actions.append(validated_action)
-
-        return {"topics": topics, "risks": risks, "actions": actions}
-
-    def _clamp_confidence(self, value: Any) -> float:
-        """Clamp confidence value to valid range [0.0, 1.0].
-
-        Args:
-            value: Value to clamp.
-
-        Returns:
-            Float clamped to [0.0, 1.0].
-        """
-        try:
-            conf = float(value)
-            return max(0.0, min(1.0, conf))
-        except (TypeError, ValueError):
-            return 0.5
 
     def _build_normalized_annotation(
         self, parsed: dict[str, Any], context: ChunkContext
@@ -2041,8 +1843,12 @@ class LocalLLMSemanticAdapter:
         try:
             response = self._provider.generate(prompt, system_prompt=system_prompt)
             raw_output = response.text
+            parsed = responses.local_response(raw_output, self.extraction_mode)
         except Exception as e:
-            logger.warning(f"LocalLLMSemanticAdapter: LLM call failed: {e}")
+            error = {"error": str(e)}
+            if isinstance(e, responses.SemanticResponseError):
+                error["error_type"] = "malformed"
+            logger.warning("LocalLLMSemanticAdapter: Annotation failed: %s", e)
             end_time = time.perf_counter_ns()
             return SemanticAnnotation(
                 provider="local-llm",
@@ -2050,11 +1856,8 @@ class LocalLLMSemanticAdapter:
                 normalized=NormalizedAnnotation(),
                 confidence=0.0,
                 latency_ms=(end_time - start_time) // 1_000_000,
-                raw_model_output={"error": str(e)},
+                raw_model_output=error,
             )
-
-        # Parse response
-        parsed = self._parse_llm_response(raw_output)
 
         # Build normalized annotation
         normalized = self._build_normalized_annotation(parsed, context)
