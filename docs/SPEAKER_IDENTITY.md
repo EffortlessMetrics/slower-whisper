@@ -22,7 +22,16 @@ Registry management works in the base installation. Audio commands need SoundFil
 python -m pip install '.[emotion]' 'speechbrain==1.0.3' 'hyperpyyaml==1.2.2' 'ruamel.yaml==0.18.17' 'torchaudio==2.8.0' 'torch==2.8.0' 'huggingface-hub<1'
 ```
 
-SpeechBrain downloads the public ECAPA model on first use. The other tested backend is `resemblyzer==0.1.4` with `setuptools<81` and a C compiler for its WebRTC dependency. Select one backend explicitly so that installing another package cannot change the choice. Automatic selection tries SpeechBrain first.
+SpeechBrain downloads the public ECAPA model on first use. Select one backend explicitly so that installing another package cannot change the choice. Automatic selection tries SpeechBrain first.
+
+For Resemblyzer on Python 3.12, use a C compiler for its WebRTC dependency. Resemblyzer requires the legacy `typing` distribution. Its latest version declares Python below 3.5. This installation pins a compatible distribution in that environment only. Python continues to import its standard library `typing` module.
+
+```bash
+python -m pip install '.[emotion]' 'resemblyzer==0.1.4' 'setuptools<81' 'typing==3.7.4.3'
+python -m pip check
+```
+
+Replace `--backend speechbrain` with `--backend resemblyzer` in these commands to use that backend.
 
 ```bash
 slower-whisper speakers register "Reader" --from-clip introduction.wav --start 2 --end 9 \
@@ -38,6 +47,8 @@ Choose a clean passage you have checked for a single voice. Enrollment requires 
 Pass `--transcript introduction.json` to screen the enrollment interval against diarization for the same recording and time origin. One speaker's segments must cover the active audio. Unlabelled silence is allowed. The screen checks gaps for activity, including short gaps and the end of the clip. It rejects missing or conflicting labels, intersecting segments and overlap flags. Unlabelled background voices within a labelled segment can still escape detection.
 
 For matching a diarized transcript, the tool takes the longest eligible segment of at least one second per local speaker. It skips intersecting segments and ambiguous assignments. In Python, apply suggestions to the original transcript object before changing its timing, segment order or speaker assignments. Generate a new mapping for a different recording or an edited transcript.
+
+To add a description, pass `--metadata '{"role":"reader"}'` to `register`. Use a JSON object with strings, booleans, finite numbers or null values. Omit the flag if there is no metadata. A blank name, invalid metadata or a template field stops registration before opening the database or reading audio.
 
 ### Interpret the result
 
@@ -59,7 +70,7 @@ From a checkout with FFmpeg including the Flite filter, use a new directory and 
 
 ```bash
 python benchmarks/generate_voice_smoke.py /tmp/voice-smoke
-uv run --locked --extra dev --with 'resemblyzer==0.1.4' --with 'setuptools<81' \
+uv run --locked --extra dev --with 'resemblyzer==0.1.4' --with 'setuptools<81' --with 'typing==3.7.4.3' \
   slower-whisper speakers evaluate /tmp/voice-smoke/manifest.json \
   --backend resemblyzer --device cpu --max-unknown-far 0.05 --output /tmp/voice-smoke/report.json
 uv run --locked slower-whisper speakers verify-evaluation /tmp/voice-smoke/report.json
