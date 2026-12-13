@@ -280,6 +280,55 @@ async def test_writer_failure_is_explicit_and_releases_pending_memory() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [False, True], ids=["cancelled-send", "explicit-abort"])
+async def test_interrupted_writer_wakes_pressure_replay_and_drain(shutdown):
+    sending = asyncio.Event()
+    write = asyncio.get_running_loop().create_future()
+
+    async def send(frame):
+        if frame["event_id"] == 2:
+            sending.set()
+            await write
+
+    async def read():
+        pytest.fail("the reader should remain paused while the live queue is full")
+
+    transport = OutboundEventController(send, limits=_limits(max_queue_events=3, pressure_events=2))
+    first, second, third, fourth = [_event(i, ServerMessageType.FINALIZED) for i in range(1, 5)]
+    transport.bind_stream(first.stream_id)
+    await transport.publish_many([first, second])
+    await asyncio.wait_for(sending.wait(), 1)
+    await transport.publish_many([third, fourth])
+    waiters = [
+        asyncio.create_task(transport.receive(read)),
+        asyncio.create_task(transport.publish_replay([first])),
+        asyncio.create_task(transport.drain()),
+    ]
+    try:
+        await asyncio.sleep(0)
+        assert not any(task.done() for task in waiters)
+        assert transport.metrics.pressure_waits == 1
+        if shutdown:
+            await transport.abort()
+        else:
+            write.cancel()
+        results = await asyncio.wait_for(asyncio.gather(*waiters, return_exceptions=True), 1)
+        assert all(isinstance(result, StreamingTransportDeliveryError) for result in results)
+        if not shutdown:
+            assert all(isinstance(result.__cause__, asyncio.CancelledError) for result in results)
+        assert transport.failed is not shutdown
+        assert transport.metrics.delivery_failures == (0 if shutdown else 1)
+        assert transport.queued_events == transport.queued_bytes == 0
+        assert transport.metrics.delivered_events == 1
+        assert transport.replay_since(0) == ([first], False)
+        with pytest.raises(StreamingTransportDeliveryError):
+            await transport.publish(fourth)
+    finally:
+        await transport.abort()
+        await asyncio.gather(*waiters, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_admission_controller_is_bounded_and_idempotent() -> None:
     admission = StreamingAdmissionController(1)
     await admission.acquire("one")

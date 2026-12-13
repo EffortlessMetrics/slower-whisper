@@ -29,6 +29,11 @@ Events are classified by server policy:
 
 Durable events do not silently disappear. If durable work cannot fit inside the bounded queue, the route reports `streaming_transport_capacity_exceeded` from a reserved slot and closes with code 1013. If the write itself fails, the metrics record the failure.
 
+If a pending write is cancelled, the writer releases the queue and wakes the
+reader, replay producers and anyone waiting for delivery to finish. They receive
+a delivery error. Only successful sends enter replay history. An explicit
+connection abort releases the same waiters without counting a write failure.
+
 ## Replay truth
 
 Replay is recorded only after the sole writer successfully sends an event. Event creation, queue admission, and attempted delivery are not delivery evidence.
