@@ -25,6 +25,13 @@ def sample(seed: int = 1, space: EmbeddingSpace = SPACE) -> SpeakerVector:
     return SpeakerVector((values / np.linalg.norm(values)).astype("<f4"), space)
 
 
+def test_serialization_omits_nonfinite_and_nested_legacy_descriptors():
+    legacy = {"label": "Reader", "rank": 1, "bad": float("nan"), "raw": [0.01]}
+    data = Speaker("id", "Name", metadata=legacy).to_dict()
+    assert data["metadata"] == {"label": "Reader", "rank": 1}
+    assert json.loads(json.dumps(data, allow_nan=False)) == data
+
+
 def stored(path: Path, key: str) -> bytes:
     with closing(sqlite3.connect(path)) as db:
         return db.execute("SELECT embedding FROM speaker_profiles WHERE id=?", (key,)).fetchone()[0]
@@ -77,6 +84,8 @@ def test_only_single_audited_access_exposes_a_vector(tmp_path, caplog):
         assert "embedding" not in logs
         for metadata in (
             {"vector": "data"},
+            {"private": float("nan")},
+            {"private": float("inf")},
             {"Nested": [1]},
             {"VoicePrint": 1.234},
             {"template": "hidden"},

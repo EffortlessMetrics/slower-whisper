@@ -16,6 +16,7 @@ from typing import Any, Literal
 import numpy as np
 
 from ._speaker_db import SpeakerDatabase
+from ._speaker_samples import SampleError
 from ._speaker_vectors import EmbeddingSpace, SpeakerVector, cosine_scorer, extend_centroid, prepare
 
 _PUBLIC = "id, name, metadata_json, created_at, updated_at, sample_count, space_json, embedding_dim"
@@ -31,7 +32,18 @@ def _metadata(data: Any) -> dict[str, Any] | None:
         if isinstance(key, str)
         and key.casefold() not in {"embedding", "embeddings", "voiceprint", "vector", "template"}
         and (value is None or isinstance(value, str | bool | int | float))
+        and (not isinstance(value, float) or math.isfinite(value))
     }
+
+
+def validate_profile(name: str, metadata: dict[str, Any] | None) -> None:
+    """Reject invalid enrollment data before extracting or storing a voice template."""
+    if not isinstance(name, str) or not name.strip():
+        raise SampleError("A speaker name is required")
+    if metadata is not None and (
+        not isinstance(metadata, dict) or set(_metadata(metadata) or {}) != set(metadata)
+    ):
+        raise SampleError("Speaker metadata accepts descriptive scalar fields only")
 
 
 @dataclass
@@ -142,12 +154,7 @@ class SpeakerRegistry:
         space: EmbeddingSpace | None = None,
     ) -> str:
         """Explicitly enroll one authorized sample. Supply a space for external models."""
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("A speaker name is required")
-        if metadata is not None and (
-            not isinstance(metadata, dict) or set(_metadata(metadata) or {}) != set(metadata)
-        ):
-            raise ValueError("Speaker metadata accepts descriptive scalar fields only")
+        validate_profile(name, metadata)
         vector, space = prepare(embedding, space)
         speaker_id = str(uuid.uuid4())
         with self._storage.transaction() as db:

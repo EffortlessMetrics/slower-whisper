@@ -177,6 +177,79 @@ def test_missing_migration_file_is_never_created(tmp_path):
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    "name, metadata",
+    [
+        (" ", "{}"),
+        ("Reader", ""),
+        ("Reader", "null"),
+        ("Reader", "[]"),
+        ("Reader", "not-json-private"),
+        ("Reader", '{"role": {"private": 2}}'),
+        ("Reader", '{"VeCtor": "private"}'),
+        ("Reader", '{"private": NaN}'),
+        ("Reader", '{"private": 1e400}'),
+    ],
+)
+def test_invalid_profile_never_starts_enrollment(tmp_path, monkeypatch, capsys, name, metadata):
+    audio = tmp_path / "clip.wav"
+    audio.touch()
+    path = tmp_path / "voices.db"
+    enroll = Mock(return_value=VECTOR)
+    monkeypatch.setattr(SpeakerEmbedder, "extract_enrollment", enroll)
+    assert (
+        run(
+            path,
+            "register",
+            name,
+            "--from-clip",
+            str(audio),
+            "--metadata",
+            metadata,
+            "--backend",
+            "resemblyzer",
+            "--device",
+            "cpu",
+        )
+        == 1
+    )
+    enroll.assert_not_called()
+    assert not path.exists()
+    output = capsys.readouterr()
+    assert not output.out and "private" not in output.err
+    assert ("name" if not name.strip() else "metadata") in output.err
+
+
+def test_new_profile_uses_only_descriptive_fields(tmp_path, monkeypatch, capsys):
+    audio = tmp_path / "clip.wav"
+    audio.touch()
+    path = tmp_path / "voices.db"
+    monkeypatch.setattr(SpeakerEmbedder, "extract_enrollment", Mock(return_value=VECTOR))
+    metadata = {"label": "Équipe", "verified": False, "index": 42, "value": 0.5, "note": None}
+    assert (
+        run(
+            path,
+            "register",
+            "Reader",
+            "--from-clip",
+            str(audio),
+            "--metadata",
+            json.dumps(metadata),
+            "--backend",
+            "resemblyzer",
+            "--device",
+            "cpu",
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert run(path, "list", "--format", "json") == 0
+    (profile,) = json.loads(capsys.readouterr().out)
+    assert profile["metadata"] == metadata
+    assert run(path, "export", profile["id"]) == 0
+    assert json.loads(capsys.readouterr().out)["profile"] == profile
+
+
 def test_enrollment_signal_and_multiple_label_screens(monkeypatch):
     rate = 16000
     valid = np.full(4 * rate, 0.05, dtype=np.float32)

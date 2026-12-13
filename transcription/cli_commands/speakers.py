@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .._file_io import atomic_text
+from .._json_io import loads_finite
 from .._speaker_db import PurgePendingError, RegistryFormatError
 from .._speaker_samples import SampleError
 from ..speaker_identity import (
@@ -16,7 +17,7 @@ from ..speaker_identity import (
     apply_identity_mapping,
     map_diarization_to_identity,
 )
-from ..speaker_registry import tied_leaders, validate_threshold
+from ..speaker_registry import tied_leaders, validate_profile, validate_threshold
 from .shared import confirm_action
 
 
@@ -118,6 +119,20 @@ def build_speakers_parser(subparsers: Any) -> None:
     command("finish-purge", "Retry database cleanup once competing readers close.")
 
 
+def _registration_metadata(name: str, raw: str | None) -> dict[str, Any] | None:
+    metadata = None
+    if raw is not None:
+        message = "Supply --metadata as a JSON object of descriptive scalar fields."
+        try:
+            metadata = loads_finite(raw)
+        except (ValueError, RecursionError) as exc:
+            raise SampleError(message) from exc
+        if not isinstance(metadata, dict):
+            raise SampleError(message)
+    validate_profile(name, metadata)
+    return metadata
+
+
 def handle_speakers_command(args: Any) -> int:
     """Keep diagnostics useful without printing user-supplied vectors or model errors."""
     try:
@@ -126,6 +141,9 @@ def handle_speakers_command(args: Any) -> int:
             from .voice_evaluation import handle_evaluation
 
             return handle_evaluation(args)
+        metadata = (
+            _registration_metadata(args.name, args.metadata) if action == "register" else None
+        )
         if (
             action in {"migrate", "finish-purge"}
             and not SpeakerRegistry.resolve_path(args.registry).is_file()
@@ -155,7 +173,7 @@ def handle_speakers_command(args: Any) -> int:
                     action
                 ](registry, args)
             if action in ("register", "apply", "match"):
-                return _handle_audio(registry, args)
+                return _handle_audio(registry, args, metadata)
             print("Unknown speakers action.", file=sys.stderr)
     except (PurgePendingError, RegistryFormatError, SampleError) as exc:
         print(str(exc), file=sys.stderr)
@@ -177,7 +195,7 @@ def handle_speakers_command(args: Any) -> int:
     return 1
 
 
-def _handle_audio(registry: SpeakerRegistry, args: Any) -> int:
+def _handle_audio(registry: SpeakerRegistry, args: Any, metadata: dict[str, Any] | None) -> int:
     from ..device import resolve_device
     from ..writers import load_transcript_from_json
 
@@ -195,7 +213,6 @@ def _handle_audio(registry: SpeakerRegistry, args: Any) -> int:
         return _handle_apply(registry, args, embedder)
     if action == "register":
         print("Enroll only with consent. The local voice template is unencrypted.", file=sys.stderr)
-        metadata = json.loads(args.metadata) if args.metadata else None
         transcript = load_transcript_from_json(args.transcript) if args.transcript else None
         embedding = embedder.extract_enrollment(
             args.audio_file, args.start, args.end, transcript=transcript
