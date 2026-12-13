@@ -18,6 +18,7 @@ from transcription.schema import (
     migrate_v1_to_v2,
     validate_data,
 )
+from transcription.store import ConversationStore, SemanticQuery, StoreQuery
 
 
 def legacy():
@@ -70,6 +71,71 @@ def test_missing_ids_are_sequential_even_when_a_python_mapping_is_reused():
     source = {"file": "a.wav", "language": "en", "segments": [row] * 3}
     assert [s["id"] for s in auto_migrate(source)["segments"]] == [0, 1, 2]
     assert "id" not in row
+
+
+def test_action_item_search_returns_the_same_passage_before_and_after_migration(tmp_path):
+    source = {
+        "file": "meeting.wav",
+        "segments": [
+            {"id": 8, "text": "Intro"},
+            {"text": "Assign budget"},
+            {"text": "Goodbye"},
+        ],
+        "annotations": {
+            "semantic": {
+                "actions": [{"text": "Follow up", "segment_ids": [1]}],
+                "matches": [{"segment_id": 2}],
+            },
+            "speaker_identity": {"a": {"evidence": {"segment_id": 8}}},
+        },
+    }
+    migrated = auto_migrate(source)
+    assert validate_data(migrated, "transcript-v2")
+    query = StoreQuery(semantic=SemanticQuery(has_action_items=True))
+    for label, data in (("original", source), ("migrated", migrated)):
+        path = tmp_path / f"{label}.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with ConversationStore(tmp_path / f"{label}.db") as store:
+            assert store.ingest_file(path) == 3
+            (entry,) = store.search(query)
+            assert (entry["segment_index"], entry["text"]) == (1, "Assign budget")
+    assert [s["id"] for s in migrated["segments"]] == [8, 1, 2]
+    assert migrated["annotations"] == source["annotations"]
+
+
+def test_collision_does_not_displace_another_legacy_position():
+    # The first passage has lost its implicit ID to the last. Reserve position
+    # one before choosing a replacement, even when there are no annotations.
+    source = {"file": "a.wav", "segments": [{}, {}, {"id": 0}]}
+    assert [s["id"] for s in auto_migrate(source)["segments"]] == [2, 1, 0]
+
+
+@pytest.mark.parametrize("ref", [0, 1])
+@pytest.mark.parametrize(
+    "reference",
+    [
+        lambda i: {"turns": [{"segment_ids": [i]}]},
+        lambda i: {"chunks": [{"segment_ids": [i]}]},
+        lambda i: {"annotations": {"semantic": {"actions": [{"segment_ids": [i]}]}}},
+        lambda i: {"annotations": {"semantic": {"matches": [{"segment_id": i}]}}},
+        lambda i: {"annotations": {"speaker_identity": {"a": {"evidence": {"segment_id": i}}}}},
+    ],
+    ids=["turn", "chunk", "action", "match", "speaker"],
+)
+def test_reject_ambiguous_or_dangling_references_before_allocating_ids(ref, reference):
+    # Both passages claim 0. Neither claimed 1, even if it would be allocated.
+    data = {"file": "meeting.wav", "segments": [{}, {"id": 0}], **reference(ref)}
+    before = copy.deepcopy(data)
+    with pytest.raises(SchemaMigrationError, match="reference"):
+        auto_migrate(data)
+    assert data == before
+
+
+@pytest.mark.parametrize("ids", [[False], [1.0], [-1], ["0"], [None], [{}], "0"])
+def test_malformed_references_do_not_coerce_to_passage_ids(ids):
+    data = {"file": "test.wav", "segments": [{}, {}], "chunks": [{"segment_ids": ids}]}
+    with pytest.raises(SchemaMigrationError, match="reference"):
+        auto_migrate(data)
 
 
 @pytest.mark.parametrize("version", [1, "1", "v1", None])

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ._legacy_segments import migrate_segments
 from .exceptions import SchemaMigrationError, SchemaVersionError
 
 
@@ -192,42 +193,6 @@ def detect_schema_version(data: dict[str, Any]) -> str:
     )
 
 
-def _migrate_segments(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep explicit IDs so that existing references still name the same passages."""
-    if not isinstance(segments, list):
-        raise SchemaMigrationError("v1", "v2", "Expected a list of segments")
-    reserved: set[int] = set()
-    for index, row in enumerate(segments):
-        if not isinstance(row, dict):
-            raise SchemaMigrationError("v1", "v2", f"Expected an object at segment {index}")
-        if "id" in row:
-            key = row["id"]
-            if type(key) is not int or key < 0 or key in reserved:
-                raise SchemaMigrationError(
-                    "v1", "v2", f"Invalid or duplicate ID at segment {index}"
-                )
-            reserved.add(key)
-
-    # An explicit ID later in the transcript must take precedence over a
-    # generated one. The cursor advances at most once per segment.
-    result = []
-    next_id = 0
-    for row in segments:
-        segment = copy.deepcopy(row)
-        if "id" not in segment:
-            while next_id in reserved:
-                next_id += 1
-            segment["id"] = next_id
-            next_id += 1
-        segment.setdefault("start", 0.0)
-        segment.setdefault("end", 0.0)
-        segment.setdefault("text", "")
-        for field in ("speaker", "tone", "audio_state", "words"):
-            segment.setdefault(field, None)
-        result.append(segment)
-    return result
-
-
 def migrate_v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
     """Migrate transcript data from v1 to v2 format.
 
@@ -261,7 +226,7 @@ def migrate_v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
     migrated = copy.deepcopy({key: value for key, value in data.items() if key != "segments"})
     migrated["schema_version"] = 2
     migrated["file"] = migrated["file_name"] = filename
-    migrated["segments"] = _migrate_segments(data.get("segments", []))
+    migrated["segments"] = migrate_segments(data)
     migrated.setdefault("language", "en")
     for field in ("meta", "annotations", "speakers", "turns", "speaker_stats", "chunks"):
         migrated.setdefault(field, None)

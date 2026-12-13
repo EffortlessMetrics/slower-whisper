@@ -710,12 +710,21 @@ An unversioned transcript with `segments` and either `file` or `file_name`
 is treated as v1. The migration writes integer version 2 and the same source
 name under both keys. Conflicting filenames raise `SchemaMigrationError`.
 
-Existing segment IDs must be distinct nonnegative integers. The migration
-reserves all supplied IDs, then fills each gap in input order with the lowest
-unused ID. For example, `[missing, 0, missing, 8, 2]` becomes
-`[1, 0, 3, 8, 2]`. It leaves references to existing IDs alone. If an older
-migration assigned zero to several segments, start from the original file.
-Resolve duplicate IDs and ambiguous references before importing or indexing.
+Supplied segment IDs must be distinct nonnegative integers. A segment
+without an ID keeps its zero-based position, as it does on direct store
+import. For example, `[8, missing, missing]` becomes `[8, 1, 2]`. An action
+item citing segment 1 still points to the second passage.
+
+If a supplied ID and a missing ID claim the same position, the supplied
+ID wins. The displaced segment receives the lowest available ID after
+reserving all other positions and supplied IDs. For example,
+`[missing, missing, 0]` becomes `[2, 1, 0]` if no link refers to 0.
+
+The migration raises `SchemaMigrationError` when a turn, chunk, semantic
+action, keyword match or speaker identity cites an ambiguous or missing
+segment. Resolve those links in the source first. Check references in
+custom annotations separately. If an earlier migration assigned zero to
+several segments, start from the original file and rebuild dependent indexes.
 
 Review the legacy defaults for missing fields. Language defaults to `en`,
 times to zero and text to an empty string. Missing optional annotations
