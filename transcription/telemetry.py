@@ -31,6 +31,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from enum import Enum
+from importlib import import_module, metadata
 from pathlib import Path
 from typing import Any
 
@@ -330,28 +331,12 @@ def _check_python_version() -> DoctorCheck:
     version = sys.version_info
     version_str = f"{version.major}.{version.minor}.{version.micro}"
 
-    if version.major != 3:
+    if not (3, 12) <= (version.major, version.minor) < (3, 15):
         return DoctorCheck(
             name="Python Version",
             status=CheckStatus.FAIL,
-            message=f"Python 3.10+ required, found Python {version.major}",
-            details={"version": version_str},
-        )
-
-    if version.minor < 10:
-        return DoctorCheck(
-            name="Python Version",
-            status=CheckStatus.FAIL,
-            message=f"Python 3.10+ required, found Python {version_str}",
-            details={"version": version_str, "minimum": "3.10"},
-        )
-
-    if version.minor < 11:
-        return DoctorCheck(
-            name="Python Version",
-            status=CheckStatus.WARN,
-            message=f"Python {version_str} (3.11+ recommended for best performance)",
-            details={"version": version_str, "recommended": "3.11+"},
+            message=f"Python >=3.12,<3.15 required, found Python {version_str}",
+            details={"version": version_str, "minimum": "3.12", "maximum_exclusive": "3.15"},
         )
 
     return DoctorCheck(
@@ -366,6 +351,8 @@ def _check_required_deps() -> DoctorCheck:
     """Check that required dependencies are installed."""
     required = [
         ("faster_whisper", "faster-whisper"),
+        ("jsonschema", "jsonschema"),
+        ("typing_extensions", "typing-extensions"),
         ("ctranslate2", "ctranslate2"),
         ("numpy", "numpy"),
     ]
@@ -375,9 +362,8 @@ def _check_required_deps() -> DoctorCheck:
 
     for module, package in required:
         try:
-            mod = __import__(module)
-            ver = getattr(mod, "__version__", "unknown")
-            versions[package] = ver
+            import_module(module)
+            versions[package] = metadata.version(package)
         except ImportError:
             missing.append(package)
 
@@ -398,7 +384,7 @@ def _check_required_deps() -> DoctorCheck:
 
 
 def _check_optional_deps() -> DoctorCheck:
-    """Check optional dependencies (diarization, emotion, etc.)."""
+    """Identify optional installations without loading the diarization pipeline."""
     optional = {
         "pyannote.audio": ("diarization", "pyannote-audio"),
         "transformers": ("emotion/diarization", "transformers"),
@@ -411,8 +397,13 @@ def _check_optional_deps() -> DoctorCheck:
 
     for module, (feature, package) in optional.items():
         try:
-            mod = __import__(module.split(".")[0])
-            ver = getattr(mod, "__version__", "unknown")
+            # pyannote.metrics provides the same namespace as pyannote.audio.
+            # Check the exact distribution and avoid initializing the audio stack.
+            if module == "pyannote.audio":
+                ver = metadata.version(package)
+            else:
+                # Keep build details like the local CUDA suffix on torch.
+                ver = getattr(import_module(module), "__version__", "unknown")
             available[package] = {"version": ver, "feature": feature}
         except ImportError:
             missing.append(f"{package} ({feature})")
@@ -553,55 +544,30 @@ def _check_ffmpeg() -> DoctorCheck:
 
 
 def _check_model_cache() -> DoctorCheck:
-    """Check model cache status."""
+    """Check the expected local files without claiming a successful model load."""
+    from ._cached_models import model_inventory
     from .cache import CachePaths
 
     paths = CachePaths.from_env()
-
+    hub = Path(os.environ.get("HF_HUB_CACHE") or paths.hf_home / "hub").expanduser()
     cache_info: dict[str, Any] = {
         "root": str(paths.root),
         "exists": paths.root.exists(),
+        **model_inventory(paths, hub),
     }
-
-    models_found = []
-
-    # Check whisper models
-    if paths.whisper_root.exists():
-        whisper_models = list(paths.whisper_root.glob("*"))
-        if whisper_models:
-            cache_info["whisper_models"] = [m.name for m in whisper_models]
-            models_found.extend([f"whisper/{m.name}" for m in whisper_models])
-
-    # Check HF cache for common models
-    hf_hub = paths.hf_home / "hub"
-    if hf_hub.exists():
-        hf_models = [
-            d.name for d in hf_hub.iterdir() if d.is_dir() and d.name.startswith("models--")
-        ]
-        if hf_models:
-            cache_info["hf_models_count"] = len(hf_models)
-            models_found.append(f"{len(hf_models)} HF model(s)")
-
-    if not paths.root.exists():
+    if not cache_info["whisper_models"]:
         return DoctorCheck(
             name="Model Cache",
             status=CheckStatus.WARN,
-            message="Cache directory not yet created",
+            message=f"No complete Whisper file set found in {paths.whisper_root}",
             details=cache_info,
         )
 
-    if not models_found:
-        return DoctorCheck(
-            name="Model Cache",
-            status=CheckStatus.WARN,
-            message="Cache exists but no models downloaded yet",
-            details=cache_info,
-        )
-
+    count = len(cache_info["whisper_models"]) + len(cache_info["emotion_models"])
     return DoctorCheck(
         name="Model Cache",
         status=CheckStatus.PASS,
-        message=f"Cache at {paths.root}, {len(models_found)} model(s) found",
+        message=f"Found {count} Whisper or emotion model file set(s) in {paths.root}",
         details=cache_info,
     )
 
@@ -733,12 +699,11 @@ def _check_numpy_version() -> DoctorCheck:
 
         details = {"version": version}
 
-        # numpy 2.x can cause issues with some packages
-        if major >= 2:
+        if not (2, 0) <= (major, minor) < (2, 6):
             return DoctorCheck(
                 name="NumPy Version",
                 status=CheckStatus.WARN,
-                message=f"NumPy {version} (v2.x may have compatibility issues with some packages)",
+                message=f"NumPy {version} installed, enrichment requires >=2,<2.6",
                 details=details,
             )
 
