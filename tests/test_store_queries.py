@@ -17,6 +17,7 @@ from transcription.store import (
     QueryFilter,
     SemanticQuery,
     SpeakerQuery,
+    StoreError,
     StoreQuery,
     TextQuery,
     TimeRange,
@@ -240,6 +241,19 @@ def test_excluding_a_speaker_retains_unattributed_matches(database):
 def test_invalid_match_type_cannot_silently_broaden_a_query(database):
     with ConversationStore(database) as store, pytest.raises(QueryError, match="match type"):
         store.search(StoreQuery(text=TextQuery("hello", match_type="unknown")))
+
+
+def test_closed_store_does_not_reopen_for_a_read(tmp_path):
+    store = ConversationStore(tmp_path / "store.db")
+    store.close()
+    with pytest.raises(StoreError, match="not connected"):
+        store.search(StoreQuery())
+    with pytest.raises(StoreError, match="not connected"):
+        store.list_transcripts()
+    with pytest.raises(StoreError, match="not connected"):
+        store.list_entries()
+    with pytest.raises(StoreError, match="not connected"):
+        store.query(QueryFilter())
 
 
 def test_uninitialized_database_reports_row_and_count_errors():
