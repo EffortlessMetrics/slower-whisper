@@ -47,6 +47,8 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Fixed
 
+- Release candidate source archives carry the same project version in `pyproject.toml` and `uv.lock`. This restores locked installs and exports from the unpacked source.
+- Source distributions built from Git archives now include the changelog, third-party notices and six other declared inputs that were present only in checkout builds.
 - [Speaker matches](docs/SPEAKER_IDENTITY.md#interpret-the-result) reject repeated segment IDs and check that each citation belongs to the indicated speaker before updating the transcript.
 - [HTTP enrichment](docs/API_SERVICE.md) preserves word timestamps, confidences and speaker labels. Reprocess the original transcript if an older response omitted words. A complete measurement failure now returns HTTP 500. Partial results retain the status of each measurement.
 - Emotion classifiers reject nonfinite inputs and outputs and rank categories before rounding displayed probabilities. Refresh existing measurements to apply these corrections.

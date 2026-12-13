@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import tomllib
 from pathlib import Path
+from typing import Any
 
 STABLE = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 CANDIDATE = re.compile(r"candidate-([1-9]\d*)-([1-9]\d{0,3})")
@@ -35,6 +36,29 @@ def artifact_version(project_version: str, build_id: str) -> str:
     return project_version
 
 
+def locked_project(lock: dict[str, Any], name: str, version: str) -> dict[str, Any]:
+    """Identify the root of this single-project lock before stamping or accepting it."""
+    roots = [
+        p
+        for p in lock.get("package", [])
+        if isinstance(p, dict) and p.get("source") == {"editable": "."}
+    ]
+    if len(roots) != 1 or (roots[0].get("name"), roots[0].get("version")) != (name, version):
+        raise ValueError("Expected one matching project in uv.lock")
+    return roots[0]
+
+
+def _candidate_lock(text: str, name: str, base: str, version: str) -> str:
+    """Change only the root package, preserving dependency pins and the resolved cutoff."""
+    expected = tomllib.loads(text)
+    locked_project(expected, name, base)["version"] = version
+    prefix = f'\nname = "{name}"\nversion = '
+    updated = text.replace(f'{prefix}"{base}"\n', f'{prefix}"{version}"\n')
+    if tomllib.loads(updated) != expected:
+        raise ValueError("Could not set just the project version in uv.lock")
+    return updated
+
+
 def prepare_metadata(path: Path, project_version: str, build_id: str) -> str:
     """Edit only the disposable build copy and require all other TOML data to be unchanged."""
     text = path.read_text(encoding="utf-8")
@@ -49,5 +73,10 @@ def prepare_metadata(path: Path, project_version: str, build_id: str) -> str:
         parsed["project"]["version"] = version
         if count != 1 or tomllib.loads(updated) != parsed:
             raise ValueError("Could not set just the project version")
+        lock = path.with_name("uv.lock")
+        locked = _candidate_lock(
+            lock.read_text(encoding="utf-8"), parsed["project"]["name"], project_version, version
+        )
         path.write_text(updated, encoding="utf-8")
+        lock.write_text(locked, encoding="utf-8")
     return version

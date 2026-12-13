@@ -24,10 +24,18 @@ BUILD = "qualification-123-2"
 
 
 def _build(
-    directory: Path, *, change_wheel=None, change_sdist=None, build_id=BUILD, version=None
+    directory: Path,
+    *,
+    change_wheel=None,
+    change_sdist=None,
+    omit_sdist: str | None = None,
+    build_id=BUILD,
+    version=None,
 ) -> dict[str, bytes]:
     project = qualification.PROJECT
-    metadata = f"Name: {project['name']}\nVersion: {version or project['version']}\n"
+    project_name = project["name"]
+    release = version or project["version"]
+    metadata = f"Name: {project_name}\nVersion: {release}\n"
     metadata += "".join(f"Provides-Extra: {extra}\n" for extra in project["optional-dependencies"])
     metadata += "\nFixture package description.\n"
     files = dict.fromkeys(qualification.REQUIRED, b"")
@@ -38,12 +46,58 @@ def _build(
         wheel.writestr("example.dist-info/METADATA", metadata)
         for name, data in (files | (change_wheel or {})).items():
             wheel.writestr(name, data)
+    inputs = dict.fromkeys(qualification.SDIST_INPUTS, b"")
+    identity = f'name = "{project_name}"\nversion = "{release}"\n'.encode()
+    inputs["pyproject.toml"] = b"[project]\n" + identity
+    inputs["uv.lock"] = b"[[package]]\n" + identity + b'source = { editable = "." }\n'
+
     with tarfile.open(directory / "example.tar.gz", mode="w:gz") as source:
-        for name, data in (files | {"PKG-INFO": metadata.encode()} | (change_sdist or {})).items():
+        contents = inputs | files | {"PKG-INFO": metadata.encode()} | (change_sdist or {})
+        if omit_sdist is not None:
+            del contents[omit_sdist]
+        for name, data in contents.items():
             item = tarfile.TarInfo("example/" + name)
             item.size = len(data)
             source.addfile(item, io.BytesIO(data))
     return files
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["CHANGELOG.md", "THIRD_PARTY_NOTICES.md", ".pre-commit-config.yaml", "LICENSE-MIT", "uv.lock"],
+)
+def test_source_only_inputs_are_required_even_when_the_wheel_matches(tmp_path, name):
+    staged = _build(tmp_path, omit_sdist=name)
+    with pytest.raises(ValueError, match="Missing") as error:
+        qualification.record(tmp_path, COMMIT, BUILD, staged=staged)
+    assert name in str(error.value)
+    assert not (tmp_path / "input-receipt.json").exists()
+
+
+@pytest.mark.parametrize("filename", ["pyproject.toml", "uv.lock"])
+def test_candidate_rejects_stale_version_in_packed_source(tmp_path, filename):
+    build = "candidate-12-3"
+    version = qualification.artifact_version(qualification.PROJECT["version"], build)
+    original = (qualification.ROOT / filename).read_bytes()
+    staged = _build(tmp_path, build_id=build, version=version, change_sdist={filename: original})
+    with pytest.raises(ValueError, match=filename):
+        qualification.record(tmp_path, COMMIT, build, staged=staged)
+    assert not (tmp_path / "input-receipt.json").exists()
+
+
+def test_source_requirements_cover_literal_includes_only():
+    manifest = """
+    # include old
+    include README.md *.cfg .config # release files
+    include package/schema.json file?.py docs/[abc].txt
+    recursive-include package *.md
+    exclude other
+    """
+    assert qualification.literal_includes(manifest) == {
+        "README.md",
+        ".config",
+        "package/schema.json",
+    }
 
 
 def _stage(root: Path, files: dict[str, bytes]) -> None:

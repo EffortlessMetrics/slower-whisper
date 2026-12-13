@@ -72,12 +72,18 @@ yarn.lock text -diff
 .gitignore export-ignore
 .gitattributes export-ignore
 .github/ export-ignore
-.pre-commit-config.yaml export-ignore
 tests/ export-ignore
 benchmarks/ export-ignore
 docs/ export-ignore
 *.md export-ignore
 
-# Building from a source archive still needs the description and bundled schema guide.
+# Keep the Markdown inputs declared by MANIFEST.in in release builds from git archive.
+/AGENTS.md -export-ignore
+/CHANGELOG.md -export-ignore
+/CLAUDE.md -export-ignore
+/CONTRIBUTING.md -export-ignore
 /README.md -export-ignore
+/ROADMAP.md -export-ignore
+/SECURITY.md -export-ignore
+/THIRD_PARTY_NOTICES.md -export-ignore
 /transcription/schemas/README.md -export-ignore

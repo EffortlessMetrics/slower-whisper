@@ -50,13 +50,57 @@ def test_ambiguous_candidate_counter_rejected(attempt):
 def test_candidate_changes_only_the_version_in_the_staging_copy(tmp_path):
     project = tmp_path / "pyproject.toml"
     project.write_bytes((ROOT / "pyproject.toml").read_bytes())
+    lock = tmp_path / "uv.lock"
+    lock.write_bytes((ROOT / "uv.lock").read_bytes())
     prior = tomllib.loads(project.read_text())
+    locked = tomllib.loads(lock.read_text())
     version = prepare_metadata(project, BASE, "candidate-12-3")
     assert version == BASE + "rc120003"
     prior["project"]["version"] = version
+    (root,) = [p for p in locked["package"] if p["source"] == {"editable": "."}]
+    root["version"] = version
     assert tomllib.loads(project.read_text()) == prior
+    assert tomllib.loads(lock.read_text()) == locked
     with pytest.raises(ValueError, match="differs"):
         prepare_metadata(project, BASE, "candidate-12-4")
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "",
+        'name = "another"\nversion = "1.0.0"\nsource = { editable = "." }',
+        'name = "demo"\nversion = "1.0.1"\nsource = { editable = "." }',
+        'name = "demo"\nversion = "1.0.0"\nsource = { registry = "other" }',
+        'name = "demo"\nversion = "1.0.0"\nsource = { editable = "." }\n'
+        '[[package]]\nname = "demo"\nversion = "1.0.0"\nsource = { editable = "." }',
+        'name = "demo"\nversion = "1.0.0"\nsource = { editable = "." }\n'
+        '[[package]]\nname = "demo"\nversion = "1.0.0"\nsource = { registry = "other" }',
+    ],
+    ids=["missing", "other-name", "stale", "registry-only", "two-roots", "duplicate-name"],
+)
+def test_candidate_rejects_missing_stale_or_ambiguous_root_before_writing(tmp_path, entry):
+    project = tmp_path / "pyproject.toml"
+    original = '[project]\nname = "demo"\nversion = "1.0.0"\n'
+    project.write_text(original)
+    lock = tmp_path / "uv.lock"
+    before = "[[package]]\n" + entry
+    lock.write_text(before)
+    with pytest.raises(ValueError, match="lock"):
+        prepare_metadata(project, "1.0.0", "candidate-9-1")
+    assert project.read_text() == original
+    assert lock.read_text() == before
+
+
+def test_candidate_preserves_other_packages_with_the_same_version(tmp_path):
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname = "demo"\nversion = "1.0.0"\n')
+    dependency = '[[package]]\nname = "other"\nversion = "1.0.0"\nsource = { registry = "test" }\n'
+    root = '[[package]]\nname = "demo"\nversion = "1.0.0"\nsource = { editable = "." }\n'
+    lock = tmp_path / "uv.lock"
+    lock.write_text(dependency + root)
+    prepare_metadata(project, "1.0.0", "candidate-9-1")
+    assert lock.read_text() == dependency + root.replace("1.0.0", "1.0.0rc90001")
 
 
 def test_build_refuses_unrelated_commit_and_old_output(tmp_path, monkeypatch):

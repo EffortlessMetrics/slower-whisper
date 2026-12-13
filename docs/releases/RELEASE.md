@@ -13,7 +13,7 @@ Use the [qualification guide](RECOVERY.md) to locate each candidate check and in
 | Manual Release with `publish_testpypi=true` | Unique `X.Y.ZrcN` | TestPyPI only |
 | Authorized push of `vX.Y.Z` | Exact `X.Y.Z` from `pyproject.toml` | TestPyPI, PyPI, GHCR and a matching GitHub Release after their gates |
 
-A manual run uses the workflow run ID followed by a four-digit attempt number as `N`. The builder writes the version into a disposable Git archive before constructing either distribution. Rerunning a manual build produces a new RC number. A final tag has its own accepted pair. That pair travels through TestPyPI and PyPI unchanged. No job renames an RC into a final version.
+A manual run uses the workflow run ID followed by a four-digit attempt number as `N`. The builder sets the version in both `pyproject.toml` and the project entry in `uv.lock` inside a temporary Git archive. It preserves dependency pins and the recorded cutoff for new uploads. Rerunning a manual build produces a new RC number. A final tag has its own accepted pair. That pair travels through TestPyPI and PyPI unchanged. No job renames an RC into a final version.
 
 ## Before a final tag
 
@@ -27,6 +27,7 @@ A manual run uses the workflow run ID followed by a four-digit attempt number as
 ## What the workflow checks
 
 - [Distribution build](../../scripts/build_distributions.py) creates one wheel and one sdist with package-local source and build identity. Twine checks both. Their independent manifest digest travels as a workflow output.
+- [Source inventory](../../scripts/qualify_artifacts.py) requires every file named explicitly by an `include` line in [MANIFEST.in](../../MANIFEST.in). Keep these inputs in [Git exports](../../.gitattributes). A checkout build can contain files that `git archive` omits. The check verifies the packaged project name and version in both TOML files and compares both distributions against the staged runtime packages.
 - [Installed acceptance](../../.github/workflows/artifact-installed-public-surface.yml) checks both files on Python 3.12 and 3.13 outside the checkout. It includes actual CPU inference, the migration subset, store queries, service lifecycle, HTTP output, provenance, VAD, bounded delivery, replay and reconnect. The reusable source CI consumes the same wheel for its wheel smoke.
 - [Deployment acceptance](../DOCKER_DEPLOYMENT_GUIDE.md) checks every variant. Final tag runs preserve the tested image archives for two days. Each later push checks the loaded image ID, the accepted wheel and the registry manifest. GPU library loading is distinct from hardware inference.
 - [Index verification](../../scripts/publication.py) rejects conflicting bytes and incomplete or yanked versions. An exact existing pair can be reverified. Only the two accepted distributions enter the upload directory. Public metadata and actual downloaded bytes must agree with the same manifest. Each published wheel and sdist is installed separately in fresh base and API environments on Python 3.12 and 3.13. Real CPU and controlled API tests run again.

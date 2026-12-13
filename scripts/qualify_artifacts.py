@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING or __package__:
-    from .release_version import artifact_version
+    from .release_version import artifact_version, locked_project
 else:
-    from release_version import artifact_version
+    from release_version import artifact_version, locked_project
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
@@ -47,6 +47,19 @@ EXCLUDED = (
     "k8s/",
     "config/",
 )
+
+
+def literal_includes(manifest: str) -> set[str]:
+    """Require each explicit include. Leave glob and recursive selection to setuptools."""
+    paths: set[str] = set()
+    for line in manifest.splitlines():
+        fields = line.partition("#")[0].split()
+        if fields and fields[0] == "include":
+            paths.update(name for name in fields[1:] if not any(c in name for c in "*?["))
+    return paths
+
+
+SDIST_INPUTS = literal_includes((ROOT / "MANIFEST.in").read_text(encoding="utf-8"))
 
 
 def digest(path: Path) -> str:
@@ -89,6 +102,8 @@ def inventory(
     """Compare the complete installed payload including data files, excluding packaging metadata."""
     forbidden = {name for name in files if name.startswith(EXCLUDED)}
     missing = REQUIRED.difference(files)
+    if not wheel:
+        missing.update(SDIST_INPUTS.difference(files))
     if missing or forbidden:
         raise ValueError(f"Missing {sorted(missing)}. Repository-only files {sorted(forbidden)}")
     if wheel:
@@ -96,11 +111,15 @@ def inventory(
     else:
         metadata = files["PKG-INFO"]
     package = BytesParser().parsebytes(metadata, headersonly=True)
-    if (package["Name"], package["Version"]) != (
-        PROJECT["name"],
-        artifact_version(PROJECT["version"], build_id),
-    ):
+    name = PROJECT["name"]
+    version = artifact_version(PROJECT["version"], build_id)
+    if (package["Name"], package["Version"]) != (name, version):
         raise ValueError("Distribution name or version differs from the intended package")
+    if not wheel:
+        project = tomllib.loads(files["pyproject.toml"].decode()).get("project", {})
+        if (project.get("name"), project.get("version")) != (name, version):
+            raise ValueError("Unpacked pyproject.toml differs from the intended package")
+        locked_project(tomllib.loads(files["uv.lock"].decode()), name, version)
     description = package.get_payload()
     if not isinstance(description, str) or not description.strip():
         raise ValueError("Missing distribution description")
