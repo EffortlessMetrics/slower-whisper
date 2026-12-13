@@ -1265,15 +1265,12 @@ rm -rf .pytest_cache __pycache__
 rm -rf .coverage htmlcov/
 ```
 
-**Build distribution packages:**
+**Test distribution packages**
 
-```bash
-# Build wheel and source distribution
-uv run python -m build
-
-# Install locally from source
-uv pip install -e .
-```
+Use the [installed checks](docs/INSTALLED_PRODUCT.md#reproduce-the-checks)
+to build and exercise both archives from a committed revision. The builder
+works from Git, so edits in the working tree are excluded. For an editable
+development environment, use `uv sync --locked --extra dev`.
 
 ### Troubleshooting
 
@@ -1395,7 +1392,7 @@ When asking for help, provide context:
 
 1. **Describe your goal:** What are you trying to accomplish?
 2. **Show your attempt:** Share the code or commands you tried
-3. **Include error messages:** Full traceback, not just the last line
+3. Include the relevant traceback after removing private text, local paths and credentials.
 4. **Mention your environment:**
    - Operating System (Windows/Linux/macOS)
    - Python version (`python --version`)
@@ -1405,13 +1402,16 @@ When asking for help, provide context:
 **Good question example:**
 
 ```text
-I'm trying to add a new prosody feature for voice quality. I added
-a function in prosody.py but getting:
+I'm adding a voice quality feature in transcription/prosody.py. When I
+import it from the package, Python raises this error.
 
   ImportError: cannot import name 'extract_voice_quality'
 
-I'm running Python 3.11 on Ubuntu 22.04 with the dev dependencies
-installed via `uv sync --extra dev`. Here's my code: [paste code]
+I'm running Python 3.12 on Ubuntu 22.04. I installed the development
+dependencies with `uv sync --locked --extra dev`. This is the smallest
+example I can reproduce it with.
+
+from transcription import extract_voice_quality
 ```
 
 ---
@@ -1582,203 +1582,26 @@ Additionally, the project maintains:
 
 ### Pre-Release Checklist
 
-Before creating a release, ensure:
-
-1. **All tests pass**
-
-   ```bash
-   # Run full test suite including slow and heavy tests
-   uv run pytest
-   uv run pytest -m heavy
-   uv run pytest -m slow
-
-   # Check code coverage (aim for >80%)
-   uv run pytest --cov=transcription --cov-report=term-missing
-   ```
-
-2. **Code quality checks pass**
-
-   ```bash
-   # Run all linters and formatters
-   uv run ruff check .
-   uv run ruff format --check .
-   uv run mypy transcription tests
-
-   # Run pre-commit on all files
-   uv run pre-commit run --all-files
-   ```
-
-3. **Examples and documentation are up-to-date**
-
-   ```bash
-   # Verify all example scripts work
-   uv run python examples/basic_transcription.py
-   uv run python examples/enrichment_workflow.py
-
-   # Check that documentation reflects current features
-   # Review README.md, docs/ARCHITECTURE.md, etc.
-   ```
-
-4. **CHANGELOG.md is updated**
-   - Move "Unreleased" changes to new version section
-   - Add release date
-   - Ensure all changes are documented
+1. Use a pull request for the version, lockfile, migration notes and changelog.
+   Check both package indexes before choosing a version. Review schema changes
+   separately from the Python package version.
+2. Run `./scripts/ci-local.sh`, include the results and review the
+   [qualification evidence](docs/releases/RECOVERY.md) for that revision.
+   Run the slow and heavy suites, check coverage against the 80% target and
+   verify the current examples. Document any skipped hardware, gated model or
+   optional provider checks.
+3. For a rehearsal, run **Release** manually with the publication option off.
+   Keep the run, revision, manifest digest, package hashes and image results.
+   A public TestPyPI rehearsal requires authorization and consumes a version.
 
 ### Creating a Release
 
-#### Step 1: Update version numbers
-
-```bash
-# Edit pyproject.toml
-# Change version = "x.y.z" to new version
-
-# If JSON schema changed, update in transcription/models.py:
-# SCHEMA_VERSION = 3  # Only if breaking changes to core fields
-
-# If audio_state structure changed, update in transcription/models.py:
-# AUDIO_STATE_VERSION = "2.0.0"  # Major.Minor.Patch
-```
-
-#### Step 2: Update CHANGELOG.md
-
-```markdown
-## [x.y.z] - YYYY-MM-DD
-
-### Added
-- New feature 1 with usage example
-- New feature 2
-
-### Changed
-- Modified behavior description
-- Updated dependency version
-
-### Fixed
-- Bug fix with issue reference (#123)
-- Performance improvement details
-
-### Deprecated
-- Feature being phased out (will be removed in version X.Y.Z)
-
-### Removed
-- Deprecated feature that was previously warned about
-
-### Security
-- Security vulnerability fix (if applicable)
-```
-
-#### Step 3: Commit version changes
-
-```bash
-# Commit version bump and changelog
-git add pyproject.toml CHANGELOG.md transcription/models.py
-git commit -m "Bump version to x.y.z"
-
-# Push to main (or release branch)
-git push origin main
-```
-
-#### Step 4: Create and push git tag
-
-```bash
-# Create annotated tag
-git tag -a vx.y.z -m "Release version x.y.z
-
-Major changes:
-- Feature 1
-- Feature 2
-- Bug fix 3"
-
-# Push tag to GitHub
-git push origin vx.y.z
-```
-
-#### Step 5: Build distribution packages
-
-```bash
-# Clean old builds
-rm -rf dist/ build/ *.egg-info
-
-# Build wheel and source distribution
-uv run python -m build
-
-# Verify the build
-ls dist/
-# Should show:
-# slower_whisper-x.y.z-py3-none-any.whl
-# slower-whisper-x.y.z.tar.gz
-```
-
-#### Step 6: Test the distribution (optional but recommended)
-
-```bash
-# Create a fresh virtual environment
-python -m venv test_env
-source test_env/bin/activate
-
-# Install from the built wheel
-pip install dist/slower_whisper-x.y.z-py3-none-any.whl
-
-# Test that it works
-slower-whisper --help
-python -c "from transcription import api; print(api.__version__)"
-
-# Deactivate and remove test environment
-deactivate
-rm -rf test_env
-```
-
-#### Step 7: Publish to PyPI (if applicable)
-
-```bash
-# Install/upgrade twine
-uv pip install --upgrade twine
-
-# Check the distribution
-uv run twine check dist/*
-
-# Upload to TestPyPI first (recommended)
-uv run twine upload --repository testpypi dist/*
-# Then test install:
-pip install --index-url https://test.pypi.org/simple/ slower-whisper
-
-# Upload to PyPI (production)
-uv run twine upload dist/*
-# You'll be prompted for PyPI credentials or API token
-```
-
-#### Step 8: Create GitHub Release
-
-1. Go to <https://github.com/EffortlessMetrics/slower-whisper/releases/new>
-2. Select the tag you just pushed (vx.y.z)
-3. Title: "Release x.y.z" or "Version x.y.z - Feature Name"
-4. Description: Copy relevant sections from CHANGELOG.md
-5. Attach distribution files (optional):
-   - Upload `dist/slower_whisper-x.y.z-py3-none-any.whl`
-   - Upload `dist/slower-whisper-x.y.z.tar.gz`
-6. Check "Set as the latest release"
-7. Click "Publish release"
-
-#### Step 9: Post-release tasks
-
-Add the "Unreleased" section back to `CHANGELOG.md`:
-
-```markdown
-## [Unreleased]
-
-### Added
-
-### Changed
-
-### Fixed
-```
-
-Then commit and push:
-
-```bash
-git add CHANGELOG.md
-git commit -m "Prepare CHANGELOG for next release"
-git push origin main
-```
+Use the [release playbook](docs/releases/RELEASE.md) for the approved tag
+and publication. The workflow builds one wheel and one source archive,
+qualifies them, checks the public installations and verifies the release
+assets. Images install the accepted wheel. Keep the original artifacts for
+recovery. If publication stops, follow the recovery procedure in the same
+playbook before retrying.
 
 ### Release Types
 
@@ -1825,36 +1648,15 @@ git push origin main
 
 ### Hotfix Releases
 
-For critical bugs in production:
-
-1. Create hotfix branch from tagged release:
-
-   ```bash
-   git checkout -b hotfix/x.y.z vx.y.z-1
-   ```
-
-1. Fix the bug and add tests
-
-1. Update version to x.y.Z (increment patch)
-
-1. Follow normal release process
-
-1. Merge hotfix back to main:
-
-   ```bash
-   git checkout main
-   git merge hotfix/x.y.z
-   git push origin main
-   ```
+Prepare the smallest fix against the affected release, include a regression
+test and submit the change for review. Use a new patch version and follow the
+same qualification and publication procedure. Include the fix on `main`
+through a pull request if it landed on a maintenance branch.
 
 ### Release Announcement
 
-After publishing:
-
-- Announce on project discussion/forum
-- Update documentation website (if applicable)
-- Notify users of breaking changes (major releases)
-- Share on social media/relevant communities (optional)
+Link the verified assets and update the changelog after publication. Describe
+breaking changes, migration steps and any limits on hardware or model support.
 
 ---
 

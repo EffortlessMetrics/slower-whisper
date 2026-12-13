@@ -8,8 +8,12 @@
 |-------|--------|-------------|
 | Release recovery | Open | #620 |
 | Persistent speaker identity | Open | #647 |
-| Benchmark evidence | Open | #135 |
-| Dataset coverage | Open | #48 |
+| Benchmark evidence | ✅ Complete | — |
+| Dataset coverage | ✅ Complete | — |
+
+[Release qualification](docs/releases/RECOVERY.md) tracks the checks for [#620](https://github.com/EffortlessMetrics/slower-whisper/issues/620). [#647](https://github.com/EffortlessMetrics/slower-whisper/issues/647) needs consented cross-session measurements before stable use.
+
+The completed tracks cover [benchmark receipts](docs/BENCHMARKS.md#output-format) and [dataset support](docs/BENCHMARKS.md#supported-datasets). Quality claims still need results on a named corpus. See the [candidate review](docs/releases/CANDIDATES.md) for the chosen implementations and deferred proposals.
 
 ## Candidate scope
 

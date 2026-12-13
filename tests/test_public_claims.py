@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import ast
+import csv
 import inspect
 import json
+import os
 import re
+import stat
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -25,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_current_guides_match_python_and_cli_interfaces():
+    if os.name == "posix" and (ROOT / ".git").exists():
+        assert (ROOT / "scripts/verify_code_examples.py").stat().st_mode & stat.S_IXUSR
     assert not (issues := examples.verify(ROOT)), "\n".join(map(str, issues))
 
 
@@ -177,3 +183,78 @@ def test_quickstart_does_not_write_back_to_the_cli_project():
     guide = (ROOT / "docs/QUICKSTART.md").read_text()
     assert 'root="python-output"' in guide
     assert 'root="."' not in guide
+
+
+def test_maintainer_guide_points_to_existing_source_and_dataset_paths():
+    guide = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    surfaces = guide.split("## Key Surfaces", 1)[1].split("\n## ", 1)[0]
+    paths = re.findall(r"^\| [^|]+ \| `([^`]+)` \|$", surfaces, re.MULTILINE)
+    assert paths
+    for path in paths:
+        assert any(ROOT.glob(path)), path
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "README.md",
+        "CONTRIBUTING.md",
+        "CLAUDE.md",
+        ".github/workflows/README.md",
+        "ROADMAP.md",
+        "docs/CI_CHECKS.md",
+        "docs/INDEX.md",
+        "docs/ADVANTAGE_LAYER_QUICKSTART.md",
+        "docs/CURRENT_STATUS.md",
+        "docs/releases/RECOVERY.md",
+        "docs/releases/CANDIDATES.md",
+        "docs/releases/RELEASE.md",
+        "docs/releases/PACKAGING.md",
+        "CHANGELOG.md",
+    ],
+)
+def test_project_guides_link_to_existing_files_and_headings(name):
+    """Check ordinary inline repository links offline, including the release path."""
+    source = ROOT / name
+    text = source.read_text(encoding="utf-8")
+    if name == "CHANGELOG.md":
+        text = re.split(r"^## \[\d", text, maxsplit=1, flags=re.M)[0]
+    for link in re.findall(r"\[[^\]\n]*\]\(([^)\s]+)\)", text):
+        if link.startswith(("http:", "https:", "mailto:")):
+            continue
+        relative, _, anchor = link.partition("#")
+        path = source.parent / relative if relative else source
+        assert path.exists(), f"{name} links to missing {link}"
+        if anchor and path.suffix == ".md":
+            headings = re.findall(r"^#{1,6}\s+(.+)$", path.read_text(encoding="utf-8"), re.M)
+            slugs = {
+                re.sub(r"[^\w -]", "", heading.strip().lower()).replace(" ", "-")
+                for heading in headings
+            }
+            assert anchor in slugs, f"{name} links to missing heading {link}"
+
+
+def test_candidate_review_accounts_for_each_proposal_once():
+    directory = ROOT / "docs" / "releases"
+    with (directory / "candidates.csv").open(encoding="utf-8", newline="") as source:
+        proposals = list(csv.DictReader(source))
+    numbers = [int(row["pull_request"]) for row in proposals]
+    assert numbers == sorted(set(numbers))
+    actual = Counter(
+        (row["family"], row["disposition"], row["related_merges"]) for row in proposals
+    )
+
+    review = (directory / "CANDIDATES.md").read_text(encoding="utf-8")
+    families = re.findall(
+        r"^\| ([^|]+) \| (\d+) \| (reference|superseded|defer|reject) \| (.*?) \| ",
+        review,
+        re.M,
+    )
+    assert families and len({row[0] for row in families}) == len(families)
+    reported = {
+        (family, decision, " ".join(re.findall(r"/pull/(\d+)", links))): int(count)
+        for family, count, decision, links in families
+    }
+    assert actual == reported
+    for decision, total in Counter(row["disposition"] for row in proposals).items():
+        assert f"**{decision.capitalize()} ({total})**" in review

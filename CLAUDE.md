@@ -1,7 +1,8 @@
 # CLAUDE.md — Repo Guide (slower-whisper)
 
-**Status:** v2.0.0-ready — ETL for conversations with streaming, semantic adapters, benchmarks
-**Current focus:** v2.0 release prep, issue tracker reconciliation, docs polish
+`main` is an unreleased v2 candidate. Check the [current status](docs/CURRENT_STATUS.md)
+and [release evidence](docs/releases/RECOVERY.md) for the revision under review.
+
 **What it is:** Audio → receipts. Schema-versioned JSON with speakers, timestamps, enrichment, and a stable contract for LLM pipelines.
 
 If this doc disagrees with code, update it.
@@ -21,11 +22,11 @@ nix-clean run .#verify -- --quick
 
 **PR requirement:** Paste gate receipts before merging.
 
-The unit/fast phases exclude heavy, smoke and e2e tests. The full local gate runs
+The unit/fast phases exclude slow, heavy, smoke and e2e tests. The full local gate runs
 real-model smoke separately with `SLOWER_WHISPER_TEST_REAL=1`. Fast mode still
 runs BDD verification and real-ASR integration contracts, so it requires their
-model assets; it is not an offline qualification route. Keep those real-backend
-assertions intact when testing wrapper logic with fakes.
+model assets. The hosted `Verify (quick)` job runs the same fast command.
+Keep those real-backend assertions intact when testing wrapper logic with fakes.
 
 ---
 
@@ -68,10 +69,10 @@ assertions intact when testing wrapper logic with fakes.
    - `event_id` is monotonically increasing per stream
    - FINALIZED events never dropped; PARTIAL can be dropped under backpressure
 
-10. **slower_whisper maintains faster-whisper API compatibility**
-    - `WhisperModel`, `Segment`, `Word`, `TranscriptionInfo` match faster-whisper signatures
-    - `Segment` supports both attribute access and tuple unpacking
-    - Extensions (`diarize`, `enrich`, `last_transcript`) are additive, not breaking
+10. **Preserve the [documented migration subset](docs/FASTER_WHISPER_MIGRATION.md)**
+    - Keep the public `WhisperModel`, `Segment`, `Word` and `TranscriptionInfo` imports stable.
+    - Test the supported keywords against the installed backend. Positional arguments, defaults and return types can differ between the libraries.
+    - Preserve the eager segment list, named attributes and legacy tuple order. Keep `diarize`, `enrich` and `last_transcript` additive.
 
 11. **Post-processing runs in dependency order**
     - `PostProcessor` executes: safety → environment → prosody → turn-taking
@@ -87,15 +88,18 @@ assertions intact when testing wrapper logic with fakes.
 
 ## Test Tiers
 
-Tests are organized into tiers that run at different stages. The `ci-success` job requires lint, format, type checks, wheel smoke, fast tests, smoke, the applicable heavy checks, integration, both BDD jobs and docs.
+The `ci-success` job requires lint, format, type checks, wheel smoke, fast tests,
+real-model smoke, repository tests, the combined integration, BDD and heavy
+checks, and docs. A failed or cancelled ASR accuracy gate also blocks it.
 
 | Tier | When | What | Blocks merge? |
 |------|------|------|---------------|
 | **Fast** | Every PR | Unit tests, lint, type-check, format | Yes |
 | **Smoke** | Every PR | Real tiny model ASR + compat + pipeline + writers + streaming envelope | Yes |
 | **Heavy** | PRs, main and manual runs | Strict collection on PRs, collection and execution on main and manual runs | Yes, for collection on PRs |
-| **Nightly** | Weekly schedule | Diarization (real pyannote), benchmark gate | No (alerts) |
-| **Release** | Tag push | All of the above | PyPI publish |
+| **Weekly** | Sunday at 02:00 UTC | ASR accuracy and gated diarization when available | ASR gate only |
+| **Nightly** | Daily at 06:00 UTC | Full verification and API checks | Separate scheduled run |
+| **Release** | Manual rehearsal or matching version tag | Check the accepted wheel, sdist and images | See the [release playbook](docs/releases/RELEASE.md) |
 
 PRs also collect the heavy selection with the declared emotion and dev extras, without
 executing model tests. Main and manual CI runs execute that same heavy selection.
@@ -114,7 +118,7 @@ executing model tests. Main and manual CI runs execute that same heavy selection
 | JSON I/O | `transcription/writers.py` |
 | Benchmark CLI | `transcription/benchmark_cli.py` |
 | Benchmarks (datasets) | `transcription/benchmarks.py` |
-| Dataset manifests | `benchmarks/datasets/*/manifest.json` |
+| Dataset manifests | `benchmarks/datasets/*/*/manifest.json` |
 | Benchmark baselines | `benchmarks/baselines/` |
 | Manifest schema | `benchmarks/manifest_schema.json` |
 | Semantic adapters | `transcription/semantic_adapter.py` |
@@ -135,7 +139,8 @@ executing model tests. Main and manual CI runs execute that same heavy selection
 
 - `nix …` inside devshell may fail (`CXXABI_1.3.15 not found`) — use `nix-clean`
 - Some tests skipped by markers (gpu/diarization/heavy) — intentional
-- `uv sync --extra full --extra dev` for all features
+- `uv sync --locked --extra full --extra dev` installs audio enrichment and development tools.
+  See [installed profiles](docs/INSTALLED_PRODUCT.md) for the API, semantic providers and integrations.
 
 ---
 

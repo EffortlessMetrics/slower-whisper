@@ -55,15 +55,15 @@ nix-clean run .#verify -- --quick
 Common tooling (run only what is relevant):
 
 ```bash
-pytest
-pytest -m "not heavy"        # avoid heavy ML model tests
-ruff check .
-black .
-pyright
-mypy transcription
+uv sync --locked --extra dev
+uv run pytest -m "not slow and not heavy and not smoke and not e2e"
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy transcription/ slower_whisper/
 ```
 
 Notes:
+- The fast tests include real model loads. See `docs/CI_CHECKS.md` for the contributor gate.
 - Devshell exports `LD_LIBRARY_PATH` for wheels; use `nix-clean` to avoid ABI issues.
 - Some tests are intentionally skipped via markers (gpu/diarization/heavy).
 

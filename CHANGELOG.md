@@ -11,14 +11,27 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Added
 
+- [Enrich one transcript](docs/CLI_REFERENCE.md#command-slower-whisper-enrich) in place with `enrich --file`. Preview the same selection with `--dry-run`.
+- [Review one recording](docs/ADVANTAGE_LAYER_QUICKSTART.md) from transcription through a searchable local store, cited outcomes and retrieval chunks built from a redacted copy.
+- [Webhook delivery](docs/CLI_REFERENCE.md#command-slower-whisper-webhook) can save failed events with `--dead-letter-path`. Replay checks the entire queue and its destination before sending. Keep the queue private.
+- [Release qualification](docs/releases/RECOVERY.md) maps each recovery requirement to its evidence. The [proposal index](docs/releases/CANDIDATES.md) links older work to the selected implementations.
+- Both stages accept [YAML and JSON](docs/CONFIGURATION.md). The CLI honors the selected device and precision through preflight and model loading.
+- Use `partial_results=False` to wait for final utterances and reduce repeated recognition work. Compare modes with the [streaming benchmark](docs/BENCHMARKS.md#compare-streaming-modes).
+- Export TextGrid alongside the other [transcript formats](docs/CLI_REFERENCE.md). Praat reads the generated files in the installed prosody checks.
 - The [benchmark report](docs/CI_CHECKS.md#benchmark-ci-integration) measures offline and incremental ASR on the same clips. Accuracy checks reuse the saved result. Latency, throughput and real-time factor are informational.
-
 - Opt into [local measurement reuse](docs/CONFIGURATION.md#reuse-segment-measurements) with `enrich --cache`. Inspect and remove the stored results independently with `cache --show` and `cache --clear enrichment`.
 - Enrichment reuses prosody measurements for the baseline and supports [bounded segment concurrency](docs/PERFORMANCE.md#segment-enrichment) with `--max-workers`. The default is one worker.
 - `slower-whisper transcribe --dry-run` and `slower-whisper enrich --dry-run` preview per-file work and total audio duration without writing project files.
 
 ### Changed
 
+- The [Python 3.14 base check](docs/DEV_ENV_NIX.md) installs the locked runtime and exercises the bundled voice detector. The complete hosted installation matrix still runs on Python 3.12 and 3.13.
+- The service and development locks include updated FastAPI, test, type checking and documentation tools. Pytest uses one configuration. Model checks verify pinned files before offline inference.
+- The [contributor gate](docs/CI_CHECKS.md) runs on pull requests and pushes to `main`. It checks the generated requirements and hooks and runs the fast tests once before the BDD scenarios. The benchmark manifest records the public model revision with its checksums.
+- [The single-recording check](docs/DOGFOOD_QUICKSTART.md) uses only the requested file. It requires `--with-llm` to send text to a provider, even with credentials configured.
+- Enrichment can add transcript-only metadata without the original recording. Segment readers reuse open WAV files while preserving separate seek positions for concurrent reads.
+- [Outcome extraction](docs/CLI_REFERENCE.md#command-slower-whisper-outcomes) checks model citations against source segments. A provider failure or mismatched quote fails the request and preserves the existing report.
+- The [Nix workflow](docs/CI_CHECKS.md) runs the full suite once by default. Fast mode remains available locally and by manual dispatch. Both benchmark tracks use the same verified public model revision in CI.
 - [Benchmark results](docs/BENCHMARKS.md#output-format) include input, build and runtime evidence. New baselines retain the original result. Legacy references remain readable but cannot pass a gate without a fresh run.
 - The experimental [speaker registry](docs/SPEAKER_IDENTITY.md) omits vectors from ordinary reads, purges template copies and requires explicit migration of version 1 databases. Cross-recording links now live in annotations and summary fields, keeping local diarization IDs intact.
 - CLI and Python enrichment use the same decision for skipping a file or adding missing speaker and semantic metadata to existing audio features.
@@ -32,8 +45,19 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Fixed
 
+- **Older OpenAI and Anthropic adapters could include all earlier chunks when `context_window=0`.** Leave `previous_chunks` empty on older releases to omit history. The default still includes up to three earlier chunks.
+- Semantic action items carry the source chunk's IDs. Malformed model replies return an error and zero confidence. An empty list can still be a valid result.
+- **Avoid clearing shared caches with older releases.** [Cache cleanup](docs/MODEL_CACHE.md) now skips shared locations and preserves settings outside Hub downloads. Size estimates count a linked weight once per cache.
+- `doctor` checks the declared Python and NumPy requirements and distinguishes complete model snapshots from partial downloads.
+- **Regenerate [redacted copies](docs/PRIVACY.md) from the originals into a new folder.** Older copies can retain source text in words, turns and annotations. Older reports can include original values. Upgrading leaves existing files unchanged.
+- [Store imports](docs/CLI_REFERENCE.md#command-slower-whisper-store) replace duplicates in one transaction when requested. Query pages and totals share a snapshot. Summaries include segment speaker IDs and take one database statement per page. Exports stream all records and preserve the previous file if writing fails.
+- [RAG export](docs/CLI_REFERENCE.md#command-slower-whisper-rag) derives its default filename correctly, rejects invalid time windows and skips silent intervals without stepping through each one.
+- `cache --show` counts the enrichment database and its side files. Empty interactive clears leave the directory alone. Scripted clears still require `--force`.
+- [Batch diarization](docs/SPEAKER_DIARIZATION.md#reading-audio) preserves the WAV read error when TorchCodec is unavailable. Installed tests use the real pyannote reader.
+- A failed audio extraction preserves the previous transcript when no segment succeeded. Existing results with only failed measurements can be retried.
+- The [service](docs/API_SERVICE.md) exposes Prometheus text with cumulative latency buckets and an attached-session count.
+- Read-only streaming snapshots leave pending turns and role assignments intact. WebSocket reconnect preserves pending audio and final delivery within the same process.
 - All [LibriSpeech setup commands](docs/LIBRISPEECH_SETUP.md) use the runner's cache location. Three corrected archive digests, full extraction checks and a split-aware dry run prevent misleading verification results.
-
 - Empty configuration files preserve environment settings for transcription and enrichment.
 - Preserve unreadable batch outputs on resume. Preserve subtitle timing, text and cue boundaries on export.
 - Use trained emotion classifiers and report incompatible checkpoints. Test the advertised optional profiles from both distributions.

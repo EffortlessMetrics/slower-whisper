@@ -1,5 +1,7 @@
 # Release Checklist for slower-whisper v2.0.0
 
+> Historical v2.0.0 document. Its version, publication instructions and examples apply to the original plan. Use the [current release playbook](RELEASE.md) and [qualification guide](RECOVERY.md) for a new build.
+
 This document provides a step-by-step checklist for releasing slower-whisper v2.0.0.
 
 ---

@@ -1,133 +1,32 @@
-# Current Status
+# Current status
 
-<!-- Manually maintained. Related: ./scripts/generate-roadmap-status.py updates ROADMAP.md Quick Status -->
+`main` is an unreleased v2 candidate. A version in project metadata identifies
+the build under test. Check the [published packages](https://pypi.org/project/slower-whisper/#history)
+and [GitHub releases](https://github.com/EffortlessMetrics/slower-whisper/releases)
+for what users can install from those channels.
 
-**Last generated:** See git commit timestamp
-**Version:** v2.0.0
+| Task | Current boundary |
+| --- | --- |
+| Transcribe a recording | Use the [CLI](CLI_REFERENCE.md), [Python API](API_QUICK_REFERENCE.md) or [complete HTTP upload](API_SERVICE.md). A decoder failure is an error. Silence may produce an empty transcript. |
+| Review or share output | Follow [one recording](ADVANTAGE_LAYER_QUICKSTART.md) through the store, outcomes and export. Keep old redacted copies and reports private. [Regenerate and inspect new files](PRIVACY.md) before sharing. |
+| Use optional packages | Check the [installed profiles](INSTALLED_PRODUCT.md) for Linux on Python 3.12 and 3.13. The [Python 3.14 check](DEV_ENV_NIX.md) covers the base installation and dependency resolution. GPU inference, gated models and paid providers require separate evidence. |
+| Manage disk use | Inspect [cache locations](MODEL_CACHE.md) before clearing them. Older releases could delete shared directories. |
+| Tag conversation text | Use local rules or choose a [model provider](LLM_SEMANTIC_ANNOTATOR.md). To omit prior text on older cloud adapters, leave `previous_chunks` empty even with `context_window=0`. |
+| Migrate a faster-whisper application | Check the [supported arguments and result fields](FASTER_WHISPER_MIGRATION.md). The wrapper supports a subset. |
+| Stream microphone audio | Use [WebSocket streaming](STREAMING_API.md) with mono 16 kHz PCM. Reconnect works within the same process. Live diarization and enrichment are deferred. Upload SSE is experimental and deprecated. |
+| Interpret speaker labels | [Batch diarization](SPEAKER_DIARIZATION.md) assigns local labels. [Cross-recording speaker matching](SPEAKER_IDENTITY.md) is experimental and requires consent. |
+| Measure quality or performance | Use [benchmarks](BENCHMARKS.md) with a named dataset, model and runtime. A synthetic smoke test checks execution and regression behavior. |
+| Evaluate a release | Follow the [qualification guide](releases/RECOVERY.md) and the [release playbook](releases/RELEASE.md). Retain the accepted files and verify the public downloads. |
 
-This is a facts-only status page. Plan and strategy live in [ROADMAP.md](../ROADMAP.md).
+## Track the work
 
-> **Note:** Issue status reflects GitHub at generation time. Issues may remain Open while a PR that closes them is pending review.
+- [Open issues](https://github.com/EffortlessMetrics/slower-whisper/issues?q=is%3Aissue+is%3Aopen)
+  show current work, including [release recovery](https://github.com/EffortlessMetrics/slower-whisper/issues/620)
+  and [speaker evaluation](https://github.com/EffortlessMetrics/slower-whisper/issues/647).
+- [Candidate review](releases/CANDIDATES.md) lists decisions on older proposals.
+- [Roadmap](../ROADMAP.md) describes upcoming work. The [changelog](../CHANGELOG.md)
+  separates the current candidate from earlier milestones.
 
----
-
-## Issue Tracker Summary
-
-| Category | Open | Closed | Total |
-|----------|------|--------|-------|
-| [All Issues](https://github.com/EffortlessMetrics/slower-whisper/issues) | — | — | [View](https://github.com/EffortlessMetrics/slower-whisper/issues?q=is%3Aissue) |
-| [v2.0 Milestone](https://github.com/EffortlessMetrics/slower-whisper/issues?q=label%3Av2.0) | — | — | [View](https://github.com/EffortlessMetrics/slower-whisper/issues?q=label%3Av2.0) |
-| [High Priority](https://github.com/EffortlessMetrics/slower-whisper/issues?q=label%3Apriority%2Fhigh) | — | — | [View](https://github.com/EffortlessMetrics/slower-whisper/issues?q=label%3Apriority%2Fhigh) |
-
-> Note: Counts are live links to GitHub. Check the tracker for current numbers.
-
----
-
-## Recent Additions
-
-### faster-whisper Compatibility Shim
-
-**Status:** New in v2.0.0
-
-The `slower_whisper` package provides a drop-in replacement for `faster-whisper`:
-
-```python
-# Just change this import:
-from slower_whisper import WhisperModel
-
-model = WhisperModel("base")
-segments, info = model.transcribe("audio.wav")
-
-# Same API, plus optional diarization and enrichment
-segments, info = model.transcribe("meeting.wav", diarize=True, enrich=True)
-```
-
-- **WhisperModel** - Same constructor and `transcribe()` parameters
-- **Segment** - Supports both attribute access and tuple unpacking
-- **Word** / **TranscriptionInfo** - Compatible types
-- **Extensions** - `diarize=True`, `enrich=True`, `model.last_transcript`
-
-See [FASTER_WHISPER_MIGRATION.md](FASTER_WHISPER_MIGRATION.md) for full migration guide.
-
----
-
-## Track Status
-
-### API Polish Bundle
-
-**Status:** Shipped in PR #158
-
-| Issue | Title | Status |
-|-------|-------|--------|
-| [#70](https://github.com/EffortlessMetrics/slower-whisper/issues/70) | `transcribe_bytes()` API | Shipped (#158) |
-| [#71](https://github.com/EffortlessMetrics/slower-whisper/issues/71) | `word_timestamps` REST parameter | Shipped (#158) |
-| [#72](https://github.com/EffortlessMetrics/slower-whisper/issues/72) | Word-level timestamps example | Shipped (#158) |
-| [#78](https://github.com/EffortlessMetrics/slower-whisper/issues/78) | `Transcript` convenience methods | Shipped (#158) |
-
-### Track 1: Benchmarks
-
-**Status:** Mostly shipped
-
-| Order | Issue | Title | Status |
-|-------|-------|-------|--------|
-| 1 | [#95](https://github.com/EffortlessMetrics/slower-whisper/issues/95) | ASR WER runner | Shipped (#186) |
-| 2 | [#137](https://github.com/EffortlessMetrics/slower-whisper/issues/137) | Baseline file format | Shipped (#201) |
-| 3 | [#97](https://github.com/EffortlessMetrics/slower-whisper/issues/97) | Streaming latency harness | Shipped (#190) |
-| 4 | [#96](https://github.com/EffortlessMetrics/slower-whisper/issues/96) | Diarization DER runner | Shipped (#189) |
-| 5 | [#99](https://github.com/EffortlessMetrics/slower-whisper/issues/99) | CI integration | Partial (Phase 2 complete) |
-
-### Track 2: Streaming
-
-**Status:** Partial
-
-| Order | Issue | Title | Status |
-|-------|-------|-------|--------|
-| 1 | [#222](https://github.com/EffortlessMetrics/slower-whisper/issues/222) | Event envelope spec | Open |
-| 2 | [#223](https://github.com/EffortlessMetrics/slower-whisper/issues/223) | Reference Python client | Open |
-| 3 | [#84](https://github.com/EffortlessMetrics/slower-whisper/issues/84) | WebSocket endpoint | Partial (skeleton in #201) |
-| 4 | [#85](https://github.com/EffortlessMetrics/slower-whisper/issues/85) | REST streaming endpoints | Open |
-| 5 | [#55](https://github.com/EffortlessMetrics/slower-whisper/issues/55) | Streaming API docs | Partial (STREAMING_ARCHITECTURE.md) |
-| 6 | [#86](https://github.com/EffortlessMetrics/slower-whisper/issues/86) | Incremental diarization | Open |
-
-### Track 3: Semantics
-
-**Status:** Mostly shipped
-
-| Order | Issue | Title | Status |
-|-------|-------|-------|--------|
-| 1 | [#88](https://github.com/EffortlessMetrics/slower-whisper/issues/88) | LLM annotation schema | Shipped (#201) |
-| 2 | [#90](https://github.com/EffortlessMetrics/slower-whisper/issues/90) | Cloud LLM interface | Partial (Anthropic #188, OpenAI pending) |
-| 3 | [#91](https://github.com/EffortlessMetrics/slower-whisper/issues/91) | Guardrails | Shipped (#201) |
-| 4 | [#92](https://github.com/EffortlessMetrics/slower-whisper/issues/92) | Golden files + tests | Shipped (#201) |
-| 5 | [#89](https://github.com/EffortlessMetrics/slower-whisper/issues/89) | Local LLM backend | Open |
-| 6 | [#98](https://github.com/EffortlessMetrics/slower-whisper/issues/98) | Semantic quality benchmark | Shipped (#159, #201) |
-
----
-
-## Infrastructure Issues
-
-| Issue | Purpose | Status |
-|-------|---------|--------|
-| [#135](https://github.com/EffortlessMetrics/slower-whisper/issues/135) | Receipt contract | Partial (spec designed, classes exist) |
-| [#136](https://github.com/EffortlessMetrics/slower-whisper/issues/136) | Stable run/event IDs | Partial (spec designed) |
-| [#137](https://github.com/EffortlessMetrics/slower-whisper/issues/137) | Baseline file format | Shipped (#201) |
-
----
-
-## Regeneration
-
-```bash
-# Regenerate ROADMAP Quick Status from GitHub
-./scripts/generate-roadmap-status.py --write
-
-# Check if ROADMAP is stale (for CI)
-./scripts/generate-roadmap-status.py --check
-```
-
----
-
-## Links
-
-- [ROADMAP.md](../ROADMAP.md) — Plan and strategy
-- [CHANGELOG.md](../CHANGELOG.md) — Release history
-- [GitHub Issues](https://github.com/EffortlessMetrics/slower-whisper/issues) — Full tracker
+The roadmap's Quick Status table uses live issue states. From a checkout with
+an authenticated GitHub CLI, run `python scripts/generate-roadmap-status.py --check`.
+Use `--write` to refresh the table and review the diff before committing it.
