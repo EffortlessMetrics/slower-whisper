@@ -136,8 +136,8 @@ Comprehensive demonstration of prosody feature extraction capabilities.
 ### 7. prosody_quickstart.py (70 lines)
 Quick introduction to prosody features.
 
-### 8. emotion_integration.py (201 lines)
-Shows how to enrich transcripts with emotion analysis.
+### 8. emotion_integration.py
+[Write a separate transcript](../docs/QUICKSTART_AUDIO_ENRICHMENT.md) and summarize measured emotion scores.
 
 ### 9. word_timestamps_example.py (v1.8.0+)
 **Purpose**: Demonstrates word-level timestamp extraction for precise timing

@@ -15,42 +15,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from transcription.audio_utils import AudioSegmentExtractor
+from transcription import EnrichmentConfig, enrich_transcript, load_transcript, save_transcript
+from transcription.emotion import EMOTION_AVAILABLE
 from transcription.models import SCHEMA_VERSION, Segment, Transcript
 from transcription.writers import load_transcript_from_json, write_json
 
 pytestmark = pytest.mark.integration
-
-# Check for optional dependencies (must be real packages, not mocks from conftest)
-EMOTION_AVAILABLE = False
-PROSODY_AVAILABLE = True
-
-try:
-    # Check for real transformers, not mock - from_pretrained must be callable
-    from transformers import AutoModelForAudioClassification
-
-    if hasattr(AutoModelForAudioClassification, "from_pretrained") and callable(
-        getattr(AutoModelForAudioClassification, "from_pretrained", None)
-    ):
-        from transcription.emotion import (
-            extract_emotion_categorical,
-            extract_emotion_dimensional,
-        )
-
-        EMOTION_AVAILABLE = True
-except (ImportError, ValueError, AttributeError):
-    pass
-
-if not EMOTION_AVAILABLE:
-    extract_emotion_dimensional = None
-    extract_emotion_categorical = None
-
-try:
-    from transcription.prosody import extract_prosody
-except (ImportError, ValueError):
-    PROSODY_AVAILABLE = False
-    extract_prosody = None
-
 
 # ============================================================================
 # Fixtures
@@ -86,7 +56,7 @@ def test_audio_file(tmp_path: Path) -> Path:
         audio[i] = 0.3 * np.sin(2 * np.pi * freq * time)
 
     # Add some noise for realism
-    audio += 0.01 * np.random.randn(len(audio)).astype(np.float32)
+    audio += 0.01 * np.random.default_rng(0).standard_normal(len(audio), dtype=np.float32)
 
     audio_path = tmp_path / "test_speech.wav"
     sf.write(audio_path, audio, sr)
@@ -118,72 +88,15 @@ def test_transcript() -> Transcript:
 
 @pytest.mark.requires_models
 def test_e2e_transcribe_enrich_verify(test_audio_file, test_transcript, tmp_path):
-    """
-    End-to-end test: transcribe → enrich → verify JSON.
-
-    Simulates the full pipeline flow:
-    1. Start with a transcript (simulated transcription)
-    2. Enrich with audio features
-    3. Write to JSON
-    4. Verify all fields are present and valid
-    """
-    # Step 1: Start with transcript (simulates ASR output)
-    transcript = test_transcript
-
-    # Step 2: Enrich with audio features
-    extractor = AudioSegmentExtractor(test_audio_file)
-
-    enriched_segments = []
-    for seg in transcript.segments:
-        try:
-            # Extract audio segment
-            audio, sr = extractor.extract_segment(seg.start, seg.end)
-
-            # Build audio_state
-            audio_state = {}
-
-            # Add prosody if available
-            if PROSODY_AVAILABLE:
-                prosody = extract_prosody(audio, sr, seg.text)
-                audio_state["prosody"] = prosody
-
-            # Add emotion if available
-            if EMOTION_AVAILABLE:
-                emotion_dim = extract_emotion_dimensional(audio, sr)
-                emotion_cat = extract_emotion_categorical(audio, sr)
-                audio_state["emotion"] = {
-                    "dimensional": emotion_dim,
-                    "categorical": emotion_cat["categorical"],
-                }
-
-            # Create enriched segment
-            enriched_seg = Segment(
-                id=seg.id,
-                start=seg.start,
-                end=seg.end,
-                text=seg.text,
-                speaker=seg.speaker,
-                tone=seg.tone,
-                audio_state=audio_state if audio_state else None,
-            )
-            enriched_segments.append(enriched_seg)
-
-        except Exception:
-            # Keep original segment on error
-            enriched_segments.append(seg)
-
-    enriched_transcript = Transcript(
-        file_name=transcript.file_name,
-        language=transcript.language,
-        segments=enriched_segments,
-        meta=transcript.meta,
+    """Inspect the public enrichment output on disk, including feature status."""
+    result = enrich_transcript(
+        test_transcript,
+        test_audio_file,
+        EnrichmentConfig(device="cpu", enable_prosody=True, enable_emotion=EMOTION_AVAILABLE),
     )
-
-    # Step 3: Write to JSON
     json_path = tmp_path / "enriched_transcript.json"
-    write_json(enriched_transcript, json_path)
+    save_transcript(result, json_path)
 
-    # Step 4: Verify JSON structure
     assert json_path.exists()
 
     with open(json_path, encoding="utf-8") as f:
@@ -211,20 +124,16 @@ def test_e2e_transcribe_enrich_verify(test_audio_file, test_transcript, tmp_path
         assert "tone" in seg_data
         assert "audio_state" in seg_data
 
-        # If enriched, verify audio_state structure
-        if seg_data["audio_state"] is not None:
-            if PROSODY_AVAILABLE:
-                assert "prosody" in seg_data["audio_state"]
-                prosody = seg_data["audio_state"]["prosody"]
-                assert "pitch" in prosody
-                assert "energy" in prosody
-                assert "rate" in prosody
-                assert "pauses" in prosody
-
-            if EMOTION_AVAILABLE:
-                assert "emotion" in seg_data["audio_state"]
-                emotion = seg_data["audio_state"]["emotion"]
-                assert "dimensional" in emotion or "categorical" in emotion
+        state = seg_data["audio_state"]
+        assert state["extraction_status"]["prosody"] == "success"
+        assert {"pitch", "energy", "rate", "pauses"} <= state["prosody"].keys()
+        if EMOTION_AVAILABLE:
+            assert state["extraction_status"]["emotion_dimensional"] == "success"
+            assert {"arousal", "dominance", "valence"} <= state["emotion"].keys()
+        else:
+            assert state["extraction_status"]["emotion_dimensional"] == "skipped"
+            assert state["emotion"] is None
+        assert state["extraction_status"]["emotion_categorical"] == "skipped"
 
 
 def test_roundtrip_consistency(test_transcript, tmp_path):
@@ -299,92 +208,43 @@ def test_roundtrip_consistency(test_transcript, tmp_path):
 
 @pytest.mark.requires_models
 def test_full_pipeline_with_all_features(test_audio_file, tmp_path):
-    """
-    Test complete pipeline with all optional features enabled.
-
-    This test only runs if all dependencies are available.
-    """
-    if not (PROSODY_AVAILABLE and EMOTION_AVAILABLE):
-        pytest.skip("All features not available (prosody and/or emotion missing)")
-
-    # Simulate ASR output
-    segments = [
-        Segment(id=0, start=0.0, end=1.0, text="Hello world"),
-        Segment(id=1, start=1.0, end=2.0, text="Testing features"),
-    ]
+    """Round-trip both real classifiers through the schema-v2 API."""
+    if not EMOTION_AVAILABLE:
+        pytest.skip("The emotion extra is unavailable")
 
     transcript = Transcript(
-        file_name=test_audio_file.name, language="en", segments=segments, meta={"model": "test"}
+        file_name=test_audio_file.name,
+        language="en",
+        segments=[
+            Segment(id=0, start=0.0, end=1.0, text="Hello world"),
+            Segment(id=1, start=1.0, end=2.0, text="Testing features"),
+        ],
+        meta={"model": "test"},
     )
-
-    # Enrich with all features
-    extractor = AudioSegmentExtractor(test_audio_file)
-
-    enriched_segments = []
-    for seg in transcript.segments:
-        audio, sr = extractor.extract_segment(seg.start, seg.end)
-
-        # Extract all features
-        prosody = extract_prosody(audio, sr, seg.text)
-        emotion_dim = extract_emotion_dimensional(audio, sr)
-        emotion_cat = extract_emotion_categorical(audio, sr)
-
-        audio_state = {
-            "prosody": prosody,
-            "emotion": {"dimensional": emotion_dim, "categorical": emotion_cat["categorical"]},
-        }
-
-        enriched_seg = Segment(
-            id=seg.id, start=seg.start, end=seg.end, text=seg.text, audio_state=audio_state
-        )
-        enriched_segments.append(enriched_seg)
-
-    enriched_transcript = Transcript(
-        file_name=transcript.file_name,
-        language=transcript.language,
-        segments=enriched_segments,
-        meta=transcript.meta,
+    config = EnrichmentConfig(
+        device="cpu", enable_prosody=True, enable_emotion=True, enable_categorical_emotion=True
     )
-
-    # Write to JSON
+    result = enrich_transcript(transcript, test_audio_file, config)
     json_path = tmp_path / "full_pipeline.json"
-    write_json(enriched_transcript, json_path)
-
-    # Load and verify
-    loaded = load_transcript_from_json(json_path)
-
+    save_transcript(result, json_path)
+    loaded = load_transcript(json_path, strict=True)
     assert len(loaded.segments) == 2
-
-    for seg in loaded.segments:
-        assert seg.audio_state is not None
-
-        # Verify prosody
-        assert "prosody" in seg.audio_state
-        assert "pitch" in seg.audio_state["prosody"]
-        assert "energy" in seg.audio_state["prosody"]
-        assert "rate" in seg.audio_state["prosody"]
-        assert "pauses" in seg.audio_state["prosody"]
-
-        # Verify emotion
-        assert "emotion" in seg.audio_state
-        assert "dimensional" in seg.audio_state["emotion"]
-        assert "categorical" in seg.audio_state["emotion"]
-
-        # Verify dimensional emotion structure
-        dim = seg.audio_state["emotion"]["dimensional"]
-        assert "valence" in dim
-        assert "arousal" in dim
-        assert "dominance" in dim
-        # Note: dimensional models output regression values, not necessarily bounded [0,1]
-        assert isinstance(dim["valence"]["score"], float)
-        assert isinstance(dim["arousal"]["score"], float)
-        assert isinstance(dim["dominance"]["score"], float)
-
-        # Verify categorical emotion structure
-        cat = seg.audio_state["emotion"]["categorical"]
-        assert "primary" in cat
-        assert "confidence" in cat
-        assert 0.0 <= cat["confidence"] <= 1.0
+    assert loaded.meta["audio_enrichment"]["success_count"] == 2
+    for segment in loaded.segments:
+        state = segment.audio_state
+        assert state is not None
+        status = state["extraction_status"]
+        assert status["errors"] == []
+        assert status["prosody"] == status["emotion_dimensional"] == "success"
+        assert status["emotion_categorical"] == "success"
+        assert {"pitch", "energy", "rate", "pauses"} <= state["prosody"].keys()
+        for key in ("arousal", "dominance", "valence"):
+            score = state["emotion"][key]["score"]
+            assert isinstance(score, float) and 0.0 <= score <= 1.0
+        category = state["emotion"]["categorical"]
+        assert category["primary"]
+        assert category["confidence"] == category["all_scores"][category["primary"]]
+        assert 0.0 <= category["confidence"] <= 1.0
 
 
 def test_empty_transcript(tmp_path):

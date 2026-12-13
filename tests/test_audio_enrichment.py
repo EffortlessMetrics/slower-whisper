@@ -14,39 +14,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from transcription import EnrichmentConfig, enrich_transcript
+from transcription.audio_enrichment import enrich_segment_audio, enrich_transcript_audio
 from transcription.audio_utils import AudioSegmentExtractor
-from transcription.models import Segment, Transcript
-
-# Check for optional dependencies (must be real packages, not mocks from conftest)
-EMOTION_AVAILABLE = False
-PROSODY_AVAILABLE = True
-
-try:
-    # Check for real transformers, not mock - from_pretrained must be callable
-    from transformers import AutoModelForAudioClassification
-
-    if hasattr(AutoModelForAudioClassification, "from_pretrained") and callable(
-        getattr(AutoModelForAudioClassification, "from_pretrained", None)
-    ):
-        from transcription.emotion import (
-            extract_emotion_categorical,
-            extract_emotion_dimensional,
-        )
-
-        EMOTION_AVAILABLE = True
-except (ImportError, ValueError, AttributeError):
-    pass
-
-if not EMOTION_AVAILABLE:
-    extract_emotion_dimensional = None
-    extract_emotion_categorical = None
-
-try:
-    from transcription.prosody import extract_prosody
-except (ImportError, ValueError):
-    PROSODY_AVAILABLE = False
-    extract_prosody = None
-
+from transcription.emotion import (
+    EMOTION_AVAILABLE,
+    extract_emotion_categorical,
+    extract_emotion_dimensional,
+)
+from transcription.models import AUDIO_STATE_VERSION, Segment, Transcript
+from transcription.prosody import extract_prosody
 
 # ============================================================================
 # Fixtures
@@ -91,7 +68,6 @@ def sample_transcript() -> Transcript:
 # ============================================================================
 
 
-@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="prosody module unavailable")
 def test_extract_prosody_basic(synthetic_audio):
     """Test basic prosody extraction from synthetic audio."""
     audio, sr = synthetic_audio
@@ -119,7 +95,6 @@ def test_extract_prosody_basic(synthetic_audio):
     assert "syllables_per_sec" in result["rate"]
 
 
-@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="prosody module unavailable")
 def test_extract_prosody_with_baseline(synthetic_audio):
     """Test prosody extraction with speaker baseline normalization."""
     audio, sr = synthetic_audio
@@ -148,7 +123,6 @@ def test_extract_prosody_with_baseline(synthetic_audio):
     ]
 
 
-@pytest.mark.skipif(not PROSODY_AVAILABLE, reason="prosody module unavailable")
 def test_extract_prosody_empty_audio():
     """Test prosody extraction with empty or very short audio."""
     audio = np.array([], dtype=np.float32)
@@ -168,6 +142,7 @@ def test_extract_prosody_empty_audio():
 
 
 @pytest.mark.heavy
+@pytest.mark.requires_models
 @pytest.mark.skipif(not EMOTION_AVAILABLE, reason="transformers not installed")
 def test_extract_emotion_dimensional(synthetic_audio):
     """Test dimensional emotion extraction (valence, arousal, dominance)."""
@@ -175,29 +150,14 @@ def test_extract_emotion_dimensional(synthetic_audio):
 
     result = extract_emotion_dimensional(audio, sr)
 
-    # Check structure
-    assert "valence" in result
-    assert "arousal" in result
-    assert "dominance" in result
-
-    # Check valence
-    assert "level" in result["valence"]
-    assert "score" in result["valence"]
-    assert isinstance(result["valence"]["score"], float)
-    # Note: dimensional emotion models output regression values, not necessarily [0, 1]
-
-    # Check arousal
-    assert "level" in result["arousal"]
-    assert "score" in result["arousal"]
-    assert isinstance(result["arousal"]["score"], float)
-
-    # Check dominance
-    assert "level" in result["dominance"]
-    assert "score" in result["dominance"]
-    assert isinstance(result["dominance"]["score"], float)
+    for name in ("valence", "arousal", "dominance"):
+        score = result[name]["score"]
+        assert isinstance(score, float) and 0.0 <= score <= 1.0
+        assert result[name]["level"]
 
 
 @pytest.mark.heavy
+@pytest.mark.requires_models
 @pytest.mark.skipif(not EMOTION_AVAILABLE, reason="transformers not installed")
 def test_extract_emotion_categorical(synthetic_audio):
     """Test categorical emotion extraction."""
@@ -224,13 +184,14 @@ def test_extract_emotion_categorical(synthetic_audio):
 
 
 @pytest.mark.heavy
+@pytest.mark.requires_models
 @pytest.mark.skipif(not EMOTION_AVAILABLE, reason="transformers not installed")
 def test_emotion_short_audio():
     """Test emotion extraction with very short audio (edge case)."""
     # 0.3 seconds of audio (below recommended minimum)
     sr = 16000
     duration = 0.3
-    audio = np.random.randn(int(sr * duration)).astype(np.float32) * 0.1
+    audio = np.random.default_rng(0).normal(0, 0.1, int(sr * duration)).astype(np.float32)
 
     # Should not crash, might have warning about short segment
     result = extract_emotion_categorical(audio, sr)
@@ -300,113 +261,49 @@ def test_audio_segment_extractor_missing_file():
 # ============================================================================
 
 
-@pytest.mark.heavy
-def test_enrich_segment_with_audio_state(synthetic_audio):
-    """Test enriching a segment with audio_state (if dependencies available)."""
-    audio, sr = synthetic_audio
-
-    segment = Segment(id=0, start=0.0, end=1.0, text="Hello world")
-
-    # Create audio_state manually (simulating enrichment)
-    audio_state = {}
-
-    if PROSODY_AVAILABLE:
-        prosody = extract_prosody(audio, sr, segment.text)
-        audio_state["prosody"] = prosody
-
-    if EMOTION_AVAILABLE:
-        emotion_dim = extract_emotion_dimensional(audio, sr)
-        emotion_cat = extract_emotion_categorical(audio, sr)
-        audio_state["emotion"] = {
-            "dimensional": emotion_dim,
-            "categorical": emotion_cat["categorical"],
-        }
-
-    # Attach to segment
-    segment.audio_state = audio_state if audio_state else None
-
-    # Verify structure
-    if audio_state:
-        assert segment.audio_state is not None
-        if PROSODY_AVAILABLE:
-            assert "prosody" in segment.audio_state
-        if EMOTION_AVAILABLE:
-            assert "emotion" in segment.audio_state
-
-
-@pytest.mark.heavy
-def test_enrich_transcript_full(synthetic_audio_file, sample_transcript, tmp_path):
-    """Test enriching an entire transcript with audio features."""
-    # This simulates the enrichment process similar to emotion_integration.py
-
-    # First, create a longer audio file with multiple segments
+@pytest.fixture
+def three_seconds(synthetic_audio_file, synthetic_audio):
     import soundfile as sf
 
-    sr = 16000
-    duration = 3.0
-    t = np.linspace(0, duration, int(sr * duration))
-    audio_full = 0.3 * np.sin(2 * np.pi * 440 * t).astype(np.float32)
+    audio, sr = synthetic_audio
+    sf.write(synthetic_audio_file, np.tile(audio, 3), sr)
+    return synthetic_audio_file
 
-    audio_file = tmp_path / "full_test.wav"
-    sf.write(audio_file, audio_full, sr)
 
-    # Load transcript and enrich
-    extractor = AudioSegmentExtractor(audio_file)
+@pytest.mark.heavy
+@pytest.mark.requires_models
+@pytest.mark.skipif(not EMOTION_AVAILABLE, reason="requires the emotion extra")
+def test_enrich_segment_with_audio_state(synthetic_audio_file):
+    segment = Segment(id=0, start=0.0, end=1.0, text="Hello world")
+    state = enrich_segment_audio(synthetic_audio_file, segment, enable_categorical_emotion=True)
+    assert state["extraction_status"] == {
+        "prosody": "success",
+        "emotion_dimensional": "success",
+        "emotion_categorical": "success",
+        "errors": [],
+    }
+    assert state["prosody"]["rate"]["syllables_per_sec"] > 0
+    assert state["emotion"]["categorical"]["primary"]
+    assert {"valence", "arousal", "dominance"} <= state["emotion"].keys()
 
-    enriched_segments = []
-    for seg in sample_transcript.segments:
-        # Extract segment audio
-        try:
-            audio_seg, sr = extractor.extract_segment(seg.start, seg.end)
 
-            # Build audio_state
-            audio_state = {}
-
-            if PROSODY_AVAILABLE:
-                prosody = extract_prosody(audio_seg, sr, seg.text)
-                audio_state["prosody"] = prosody
-
-            if EMOTION_AVAILABLE:
-                emotion_dim = extract_emotion_dimensional(audio_seg, sr)
-                emotion_cat = extract_emotion_categorical(audio_seg, sr)
-                audio_state["emotion"] = {
-                    "dimensional": emotion_dim,
-                    "categorical": emotion_cat["categorical"],
-                }
-
-            # Create new segment with audio_state
-            enriched_seg = Segment(
-                id=seg.id,
-                start=seg.start,
-                end=seg.end,
-                text=seg.text,
-                speaker=seg.speaker,
-                tone=seg.tone,
-                audio_state=audio_state if audio_state else None,
-            )
-            enriched_segments.append(enriched_seg)
-
-        except Exception:
-            # If extraction fails, keep original segment
-            enriched_segments.append(seg)
-
-    # Create enriched transcript
-    enriched_transcript = Transcript(
-        file_name=sample_transcript.file_name,
-        language=sample_transcript.language,
-        segments=enriched_segments,
-        meta=sample_transcript.meta,
+@pytest.mark.heavy
+@pytest.mark.requires_models
+@pytest.mark.skipif(not EMOTION_AVAILABLE, reason="requires the emotion extra")
+def test_enrich_transcript_full(three_seconds, sample_transcript):
+    result = enrich_transcript_audio(
+        sample_transcript, three_seconds, enable_categorical_emotion=True, max_workers=2
     )
-
-    # Verify at least structure is correct
-    assert len(enriched_transcript.segments) == len(sample_transcript.segments)
-
-    # Check if any segments were enriched
-    has_enrichment = any(seg.audio_state is not None for seg in enriched_transcript.segments)
-
-    if PROSODY_AVAILABLE or EMOTION_AVAILABLE:
-        # At least some enrichment should have happened
-        assert has_enrichment
+    meta = result.meta["audio_enrichment"]
+    assert meta["success_count"] == 3
+    assert meta["effective_workers"] == 2
+    assert [s.id for s in result.segments] == [0, 1, 2]
+    for segment in result.segments:
+        state = segment.audio_state
+        assert state["extraction_status"]["errors"] == []
+        assert state["prosody"]["energy"]["db_rms"] is not None
+        assert 0 <= state["emotion"]["valence"]["score"] <= 1
+        assert state["emotion"]["categorical"]["primary"]
 
 
 # ============================================================================
@@ -439,112 +336,64 @@ def test_segment_extraction_zero_duration(synthetic_audio_file):
 # ============================================================================
 
 
-def test_partial_enrichment_prosody_only(synthetic_audio):
-    """Test enrichment with only prosody (no emotion)."""
-    if not PROSODY_AVAILABLE:
-        pytest.skip("Prosody not available")
-
-    audio, sr = synthetic_audio
+def test_partial_enrichment_prosody_only(synthetic_audio_file):
     segment = Segment(id=0, start=0.0, end=1.0, text="Test")
-
-    # Enrich with only prosody
-    audio_state = {"prosody": extract_prosody(audio, sr, segment.text)}
-    segment.audio_state = audio_state
-
-    assert segment.audio_state is not None
-    assert "prosody" in segment.audio_state
-    assert "emotion" not in segment.audio_state
+    state = enrich_segment_audio(synthetic_audio_file, segment, enable_emotion=False)
+    assert state["extraction_status"]["prosody"] == "success"
+    assert state["extraction_status"]["emotion_dimensional"] == "skipped"
+    assert state["extraction_status"]["emotion_categorical"] == "skipped"
+    assert state["prosody"]["energy"]["db_rms"] is not None
+    assert state["emotion"] is None
 
 
 @pytest.mark.heavy
-def test_partial_enrichment_emotion_only(synthetic_audio):
-    """Test enrichment with only emotion (no prosody)."""
-    if not EMOTION_AVAILABLE:
-        pytest.skip("Emotion not available")
-
-    audio, sr = synthetic_audio
+@pytest.mark.requires_models
+@pytest.mark.skipif(not EMOTION_AVAILABLE, reason="requires the emotion extra")
+def test_partial_enrichment_emotion_only(synthetic_audio_file):
     segment = Segment(id=0, start=0.0, end=1.0, text="Test")
-
-    # Enrich with only emotion
-    emotion_cat = extract_emotion_categorical(audio, sr)
-    audio_state = {"emotion": {"categorical": emotion_cat["categorical"]}}
-    segment.audio_state = audio_state
-
-    assert segment.audio_state is not None
-    assert "emotion" in segment.audio_state
-    assert "prosody" not in segment.audio_state
-
-
-# ============================================================================
-# Schema Version Tests
-# ============================================================================
-
-
-def test_audio_state_schema_version(synthetic_audio_file, sample_transcript):
-    """Test that audio_state includes _schema_version for downstream consumers."""
-    # Create a longer audio file with multiple segments
-    import soundfile as sf
-
-    from transcription.audio_enrichment import enrich_transcript_audio
-    from transcription.models import AUDIO_STATE_VERSION
-
-    sr = 16000
-    duration = 3.0
-    t = np.linspace(0, duration, int(sr * duration))
-    audio_full = 0.3 * np.sin(2 * np.pi * 440 * t).astype(np.float32)
-
-    audio_file = synthetic_audio_file.parent / "schema_test.wav"
-    sf.write(audio_file, audio_full, sr)
-
-    # Enrich the transcript
-    enriched = enrich_transcript_audio(
-        sample_transcript,
-        audio_file,
-        enable_prosody=True,
-        enable_emotion=False,  # Skip for speed
-        compute_baseline=False,
+    state = enrich_segment_audio(
+        synthetic_audio_file,
+        segment,
+        enable_prosody=False,
+        enable_emotion=False,
+        enable_categorical_emotion=True,
     )
+    assert state["extraction_status"]["prosody"] == "skipped"
+    assert state["extraction_status"]["emotion_dimensional"] == "skipped"
+    assert state["extraction_status"]["emotion_categorical"] == "success"
+    assert set(state["emotion"]) == {"categorical"}
+    assert state["emotion"]["categorical"]["primary"]
+    assert state["prosody"] is None
 
-    # Verify all segments have _schema_version in audio_state
+
+def test_audio_state_schema_version(three_seconds, sample_transcript):
+    enriched = enrich_transcript_audio(
+        sample_transcript, three_seconds, enable_emotion=False, compute_baseline=False
+    )
+    assert enriched.meta["audio_enrichment"]["speaker_baseline_computed"] is False
+    assert len(enriched.segments) == 3
     for segment in enriched.segments:
-        assert segment.audio_state is not None
-        assert "_schema_version" in segment.audio_state
         assert segment.audio_state["_schema_version"] == AUDIO_STATE_VERSION
 
 
-# ============================================================================
-# Skip-existing Logic Tests
-# ============================================================================
-
-
-def test_skip_existing_audio_state(synthetic_audio):
-    """Test that existing audio_state is not overwritten when skip_existing=True."""
-    audio, sr = synthetic_audio
-
-    # Create segment with existing audio_state
-    existing_state = {"prosody": {"pitch": {"level": "existing"}}}
-    segment = Segment(id=0, start=0.0, end=1.0, text="Test", audio_state=existing_state)
-
-    # Simulate skip-existing logic
-    if segment.audio_state is None:
-        # Would enrich here
-        segment.audio_state = {"new": "data"}
-
-    # Should keep existing state
-    assert segment.audio_state["prosody"]["pitch"]["level"] == "existing"
-
-
-def test_overwrite_audio_state(synthetic_audio):
-    """Test that audio_state is overwritten when skip_existing=False."""
-    audio, sr = synthetic_audio
-
-    # Create segment with existing audio_state
-    existing_state = {"prosody": {"pitch": {"level": "existing"}}}
-    segment = Segment(id=0, start=0.0, end=1.0, text="Test", audio_state=existing_state)
-
-    # Simulate overwrite logic (skip_existing=False)
-    segment.audio_state = {"new": "data"}
-
-    # Should have new state
-    assert segment.audio_state == {"new": "data"}
-    assert "prosody" not in segment.audio_state
+@pytest.mark.parametrize("skip", [True, False])
+def test_skip_existing_audio_state(skip, synthetic_audio_file):
+    existing = {"prosody": {"pitch": {"level": "existing"}}}
+    segment = Segment(id=0, start=0.0, end=1.0, text="Test", audio_state=existing)
+    transcript = Transcript(synthetic_audio_file.name, "en", [segment])
+    config = EnrichmentConfig(
+        skip_existing=skip,
+        enable_emotion=False,
+        enable_speaker_stats=False,
+        enable_turn_metadata=False,
+    )
+    # A skipped segment must not depend on a recording still being available.
+    path = synthetic_audio_file.with_name("missing.wav") if skip else synthetic_audio_file
+    result = enrich_transcript(transcript, path, config)
+    (saved,) = result.segments
+    if skip:
+        assert saved.audio_state == {"prosody": {"pitch": {"level": "existing"}}}
+    else:
+        assert saved.audio_state["extraction_status"]["prosody"] == "success"
+        assert saved.audio_state["prosody"]["pitch"]["level"] != "existing"
+        assert saved.audio_state["_schema_version"] == AUDIO_STATE_VERSION
