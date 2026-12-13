@@ -13,6 +13,7 @@ Feature: Enriching transcripts with audio features
     And each audio_state contains prosody data
     And each audio_state has extraction_status
 
+  @requires_models
   Scenario: Enrich transcript with emotion features
     Given a transcribed file "emotional.wav" exists
     When I enrich the transcript with emotion enabled
@@ -20,6 +21,7 @@ Feature: Enriching transcripts with audio features
     And each audio_state contains emotion data
     And the emotion data includes dimensional values
 
+  @requires_models
   Scenario: Enrich transcript with full features
     Given a transcribed file "complete.wav" exists
     When I enrich the transcript with prosody and emotion enabled
@@ -71,11 +73,13 @@ Feature: Enriching transcripts with audio features
     Then the prosody features use speaker-relative baselines
     And the baseline is computed from sampled segments
 
+  @requires_models
   Scenario: Enriched transcript validates against JSON schema
     Given a transcribed file "validate.wav" exists
     When I enrich the transcript with prosody and emotion enabled
     Then the transcript JSON validates against schema v2
 
+  @requires_models
   Scenario: Audio state has correct structure and types
     Given a transcribed file "typed.wav" exists
     When I enrich the transcript with prosody and emotion enabled

@@ -7,6 +7,7 @@
 # Usage:
 #   ./scripts/ci-local.sh        # Full suite
 #   ./scripts/ci-local.sh fast   # Quick checks only
+#   ./scripts/ci-local.sh unit   # Local feedback without downloaded model weights
 #
 # Prerequisites:
 #   - Run from inside a nix develop shell, OR
@@ -14,7 +15,11 @@
 #
 set -euo pipefail
 
-MODE="${1:-full}"
+MODE="${1-full}"
+if [[ $# -gt 1 || ! "$MODE" =~ ^(unit|fast|full)$ ]]; then
+    echo "Usage: $0 [unit|fast|full]" >&2
+    exit 2
+fi
 
 # Color output helpers
 RED='\033[0;31m'
@@ -235,11 +240,24 @@ run_check "Type-check (mypy)" \
         tests/test_turn_helpers.py \
         tests/test_audio_state_schema.py
 
-# Check 4: Unit/fast phase, matching the declared test tiers. Real-model smoke
-# runs separately below; BDD verification still requires its real ASR assets.
-run_check "Fast tests (excluding slow, heavy, smoke and e2e)" \
-    uv run pytest -q -m "not slow and not heavy and not smoke and not e2e" \
+# Check 4: Keep the normal fast selection intact, including real model tests.
+selection="not slow and not heavy and not smoke and not e2e"
+if [[ "$MODE" == "unit" ]]; then
+    export HF_HUB_OFFLINE=1
+    export SLOWER_WHISPER_API_MODE=stub
+    selection="$selection and not requires_models and not external"
+    phase="Tests without downloaded models or external providers"
+else
+    phase="Fast tests (excluding slow, heavy, smoke and e2e)"
+fi
+run_check "$phase" \
+    uv run pytest -q -m "$selection" \
         --cov=transcription --cov-report=term-missing
+
+if [[ "$MODE" == "unit" ]]; then
+    echo "Unit checks passed. Run ./scripts/ci-local.sh fast with the model weights before pushing."
+    exit 0
+fi
 
 # Check 4b: Smoke tests (real tiny model) - only in full mode
 if [ "$MODE" != "fast" ]; then

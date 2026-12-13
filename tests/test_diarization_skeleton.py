@@ -597,6 +597,7 @@ def _assert_selected_real_asr(transcript: Transcript) -> None:
 
 
 @pytest.mark.skipif(not ffmpeg_available(), reason="ffmpeg not available")
+@pytest.mark.requires_models
 def test_transcribe_file_with_diarization_enabled(tmp_path, sample_audio_path):
     """
     Test that enable_diarization=True completes without crashing.
@@ -651,6 +652,7 @@ def test_transcribe_file_with_diarization_enabled(tmp_path, sample_audio_path):
 
 
 @pytest.mark.skipif(not ffmpeg_available(), reason="ffmpeg not available")
+@pytest.mark.requires_models
 def test_transcribe_file_without_diarization(tmp_path, sample_audio_path):
     """
     Test that enable_diarization=False records disabled diarization metadata.

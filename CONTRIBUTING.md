@@ -111,6 +111,9 @@ nix-clean flake check        # Nix checks (use nix-clean wrapper inside devshell
 ```
 
 Paste the gate output in your PR body or link to a receipt file.
+For an earlier check while model files are unavailable, use
+[`./scripts/ci-local.sh unit`](docs/CI_CHECKS.md#local-checks-without-downloaded-models).
+Run the fast gate with its real checkpoints before pushing.
 
 ### DevLT and Cost Tracking
 
@@ -333,10 +336,8 @@ uv pip install pytest pytest-cov ruff mypy pre-commit
 **Verify your installation:**
 
 ```bash
-# Run tests to ensure everything is working
-uv run pytest
-
-# Should show all tests passing
+# Check the core models without downloading ASR or emotion weights
+uv run pytest tests/test_models_core.py
 ```
 
 ### Alternative: Using pip or poetry
@@ -404,8 +405,10 @@ slower-whisper/
 
 ## Running Tests
 
-All test commands should be run with `uv run` to ensure you're using the virtual
-environment:
+Use `uv run` inside the development environment. Running all tests can load
+large checkpoints. Live provider tests can also use configured API keys and
+incur charges. For local work without downloaded weights or live requests,
+run `./scripts/ci-local.sh unit`.
 
 ### Basic Test Commands
 
@@ -424,7 +427,7 @@ uv run pytest --cov=transcription --cov-report=html
 uv run pytest tests/test_prosody.py -v
 
 # Run specific test function
-uv run pytest tests/test_prosody.py::test_syllable_counting -v
+uv run pytest tests/test_prosody.py::TestProsodyExtraction::test_count_syllables -v
 
 # Run tests matching a keyword
 uv run pytest -k "prosody" -v
@@ -435,8 +438,8 @@ uv run pytest -k "prosody" -v
 The project uses pytest markers to categorize tests:
 
 ```bash
-# Run only fast unit tests (default in CI)
-uv run pytest -m "not slow and not heavy"
+# Run the fast selection, including real ASR and emotion tests
+uv run pytest -m "not slow and not heavy and not smoke and not e2e"
 
 # Run integration tests only
 uv run pytest -m "integration"
@@ -510,13 +513,11 @@ uv run ruff format --check .
 # Auto-format code
 uv run ruff format .
 
-# Run type checker (optional, currently non-strict)
-uv run mypy transcription tests
+# Check the two public packages
+uv run mypy transcription/ slower_whisper/
 
-# Run all checks at once (what CI runs)
-uv run ruff check . \
-  && uv run ruff format --check . \
-  && uv run mypy transcription tests
+# Reproduce the hosted quick verification
+./scripts/ci-local.sh fast
 ```
 
 ### Editor-Based Formatting (Recommended)
@@ -1227,7 +1228,7 @@ uv pip install ipdb
 
 ```bash
 # Run single test with verbose output
-uv run pytest tests/test_prosody.py::test_syllable_counting -vv
+uv run pytest tests/test_prosody.py::TestProsodyExtraction::test_count_syllables -vv
 
 # Print debug output in tests
 uv run pytest tests/test_prosody.py -s
@@ -1480,7 +1481,7 @@ A: Use pytest's file/function selection:
 uv run pytest tests/test_prosody.py
 
 # Run specific test function
-uv run pytest tests/test_prosody.py::test_syllable_counting
+uv run pytest tests/test_prosody.py::TestProsodyExtraction::test_count_syllables
 
 # Run tests matching a keyword
 uv run pytest -k "pitch"
