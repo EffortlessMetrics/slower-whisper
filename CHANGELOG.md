@@ -51,6 +51,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 - Emotion classifiers reject nonfinite inputs and outputs and rank categories before rounding displayed probabilities. Refresh existing measurements to apply these corrections.
 - **Older OpenAI and Anthropic adapters could include all earlier chunks when `context_window=0`.** Leave `previous_chunks` empty on older releases to omit history. The default still includes up to three earlier chunks.
 - Anthropic requests for semantic annotations, outcomes and optional transcript review now default to `claude-sonnet-4-6` after [Sonnet 4 and 4.5 retired](https://platform.claude.com/docs/en/about-claude/model-deprecations). Explicit model choices still take precedence. The cost estimate uses Sonnet rates even when the caller omits the model.
+- OpenAI and Anthropic completion and health checks close their clients before returning. Interrupted streams release their connections on cancellation.
 - Semantic action items carry the source chunk's IDs. Malformed model replies return an error and zero confidence. An empty list can still be a valid result.
 - **Avoid clearing shared caches with older releases.** [Cache cleanup](docs/MODEL_CACHE.md) now skips shared locations and preserves settings outside Hub downloads. Size estimates count a linked weight once per cache.
 - `doctor` checks the declared Python and NumPy requirements and distinguishes complete model snapshots from partial downloads.

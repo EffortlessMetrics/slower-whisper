@@ -283,11 +283,16 @@ def test_installed_api_starts_without_test_transports(tmp_path, monkeypatch):
         assert app < install < probe
 
 
-@pytest.mark.parametrize("profile", ["api", "integrations"])
+@pytest.mark.parametrize("profile", ["base", "api", "integrations"])
 def test_isolated_async_fixtures_have_a_function_loop(tmp_path, monkeypatch, profile):
     commands = _installed_commands(tmp_path, monkeypatch, profile)
     (args,) = [args for args in commands if "pytest_asyncio.plugin" in args]
     assert args[args.index("-o") + 1] == "asyncio_default_fixture_loop_scope=function"
+    probe = next(i for i, cmd in enumerate(commands) if installed.PROBE.name in " ".join(cmd))
+    (plugin,) = [i for i, cmd in enumerate(commands) if "pytest-asyncio" in cmd]
+    assert probe < plugin < commands.index(args)
+    if profile == "base":
+        assert args[args.index("-W") + 1] == "error"
 
 
 def test_runtime_profiles_have_one_isolated_probe_each():

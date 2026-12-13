@@ -231,9 +231,9 @@ def exercise(
         elif profile == "integrations":
             install("pytest-asyncio", "httpx")
 
-        if profile in {"api", "integrations"}:
+        if profile in {"base", "api", "integrations"}:
             # These isolated runs do not inherit the checkout's pytest.ini.
-            options = [
+            options += [
                 "-p",
                 "pytest_asyncio.plugin",
                 "-o",
@@ -247,7 +247,7 @@ def exercise(
             # The unaided probe has passed. Timing tests need the scorer even
             # with controlled engines, before any optional tiny-model benchmarks.
             if profile == "base":
-                install("pytest", "jiwer")
+                install("pytest", "pytest-asyncio", "jiwer")
             else:
                 install("pytest")
             checks = work / "tests"

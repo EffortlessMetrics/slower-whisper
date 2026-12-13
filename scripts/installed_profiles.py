@@ -15,6 +15,7 @@ PROFILES = {
 TOOLING = {"dev", "docs", "security", "profiling"}
 
 _BASE = (
+    "test_public_llm_provider_contract.py",
     "test_semantic_async_bridge.py",
     "test_semantic_context.py",
     "test_semantic_responses.py",
