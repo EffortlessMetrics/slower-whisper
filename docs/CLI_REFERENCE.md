@@ -443,6 +443,9 @@ Python action object uses `None`. The raw row keeps the recorded value.
 Filter with `--status open`, `completed`, `cancelled` or `unknown`.
 The last option finds older rows with a missing or invalid status.
 Inspect `metadata.stored_status` before deciding how to handle each row.
+For a binary status, JSON and `ActionItem.to_dict()` show an object such
+as `{"type": "blob", "hex": "00ff"}`. The Python action's metadata keeps
+the original bytes. Text stays a string and a missing value is `null` in JSON.
 The Python method `get_action_items(status="unknown")` returns the original
 values. Use `update_action_item_status(action_id, status)` with an integer ID
 and one of `open`, `completed` or `cancelled` to correct a record.

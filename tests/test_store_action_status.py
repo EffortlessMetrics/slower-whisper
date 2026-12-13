@@ -40,7 +40,7 @@ def test_typed_status_update_accepts_only_database_ids(database, value):
         assert len(store.get_action_items(status="open")) == 10
 
 
-@pytest.mark.parametrize("status", ["compeleted", "", "unknown", None])
+@pytest.mark.parametrize("status", ["compeleted", "", "unknown", None, b"completed"])
 def test_invalid_status_cannot_break_future_lists(database, status):
     with ConversationStore(database) as store:
         with pytest.raises(ValueError, match="status"):
@@ -109,6 +109,32 @@ def test_old_invalid_values_remain_visible_and_repairable(database, capsys):
         assert store.complete_action("1")
         assert not store.list_actions(ActionStatus.UNKNOWN)
         assert len(store.list_actions(ActionStatus.COMPLETED)) == 2
+
+
+@pytest.mark.parametrize("raw", [b"", b"completed", b"\x00\xff"])
+def test_binary_status_keeps_the_whole_page_readable(database, capsys, raw):
+    with ConversationStore(database) as store:
+        store._get_conn().execute("UPDATE action_items SET status=? WHERE id=1", (raw,))
+        (row,) = store.get_action_items(status="unknown")
+        (item,) = store.list_actions(ActionStatus.UNKNOWN)
+        assert row["status"] == item.metadata["stored_status"] == raw
+
+    args = ["store", "actions", "list", "--store", str(database), "--format", "json"]
+    assert cli.main(args) == 0
+    page = json.loads(capsys.readouterr().out)
+    assert len(page) == 10
+    assert cli.main([*args, "--status", "unknown"]) == 0
+    (unknown,) = json.loads(capsys.readouterr().out)
+    assert unknown == next(action for action in page if action["id"] == "1")
+    assert unknown["status"] == "unknown"
+    assert unknown["metadata"]["stored_status"] == {"type": "blob", "hex": raw.hex()}
+    assert item.to_dict() == unknown
+    assert item.metadata["stored_status"] == raw
+    with ConversationStore(database) as store:
+        (saved,) = store.get_action_items(status="unknown")
+        assert saved["status"] == raw
+        assert store.complete_action("1")
+        assert not store.list_actions(ActionStatus.UNKNOWN)
 
 
 @pytest.mark.parametrize("timestamp", [None, "", "missing"])

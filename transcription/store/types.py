@@ -440,7 +440,7 @@ class ActionItemRow(TypedDict, total=False):
         confidence: Detection confidence.
         segment_ids: List of segment indices.
         pattern: Regex pattern that matched.
-        status: Raw status. Older records can have an unrecognized or missing value.
+        status: Raw status. Older records can have unrecognized text, bytes or a missing value.
         created_at: When action was created.
         updated_at: When status was last updated.
         file_name: Source file name.
@@ -455,7 +455,7 @@ class ActionItemRow(TypedDict, total=False):
     confidence: float | None
     segment_ids: list[int]
     pattern: str | None
-    status: str | None
+    status: str | bytes | None
     created_at: str | None
     updated_at: str | None
     file_name: str
@@ -575,6 +575,12 @@ class ActionItem:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dictionary."""
+        metadata = self.metadata
+        stored = metadata.get("stored_status")
+        if isinstance(stored, bytes):
+            # SQLite can return a BLOB even for a TEXT column. Preserve the
+            # bytes on the Python object and distinguish them from text in JSON.
+            metadata = metadata | {"stored_status": {"type": "blob", "hex": stored.hex()}}
         return {
             "id": self.id,
             "text": self.text,
@@ -585,7 +591,7 @@ class ActionItem:
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "assignee": self.assignee,
             "due_date": self.due_date.isoformat() if self.due_date else None,
-            "metadata": self.metadata,
+            "metadata": metadata,
         }
 
 
