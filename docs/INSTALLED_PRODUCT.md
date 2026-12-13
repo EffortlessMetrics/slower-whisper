@@ -31,6 +31,11 @@ the original transcript, stored rows, outcomes, redacted copy and retrieval
 bundle with the model hub offline. The separate integration tests use an
 in-memory HTTP transport for queue persistence and replay.
 
+After the API checks, the runner adds `enrich-prosody` and sends the response
+from `/transcribe` to `/enrich`. It checks word timestamps, confidence,
+speaker labels and the original receipt. With `--real` it also runs the
+recorded speech fixture through both endpoints using the tiny CPU model.
+
 The base tests also cover transactional store imports, combined queries, CSV
 and JSON Lines with over 10,000 rows and interrupted exports. After completing
 the base checks, the runner adds PyArrow to exercise the optional Parquet

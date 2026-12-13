@@ -20,7 +20,7 @@ INVALID_TRANSCRIPTS = [
     pytest.param(b'{"file":"a","segments":[{}]}', "segment at index", id="missing-fields"),
     pytest.param(
         b'{"file":"a","segments":[{"id":1,"start":0,"end":NaN,"text":"x"}]}',
-        "segment at index",
+        "Invalid transcript JSON",
         id="nonfinite",
     ),
     pytest.param(

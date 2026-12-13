@@ -1,4 +1,4 @@
-"""JSON inputs used for provider responses and persisted integration events."""
+"""Finite JSON numbers for uploaded transcripts, model replies and persisted events."""
 
 from __future__ import annotations
 

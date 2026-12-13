@@ -105,6 +105,20 @@ slower-whisper validate enriched.json
 
 `enable_prosody` and `enable_emotion` default to true. `enable_categorical_emotion` defaults to false. The default emotion device is `cpu`. Install the `emotion` extra and cache the selected checkpoints to use those estimates. Inspect individual segment results for missing features. Emotion and pitch estimates alone cannot establish a speaker's intentions or state of mind.
 
+Enrichment preserves supplied word timestamps, probabilities and speaker labels.
+Each word needs text, a nonnegative start and an end at or after the start.
+Supply the original probability if available. For older files that omit it,
+the [word reader](SCHEMA.md) defaults to 1.0. That default is not a measured
+confidence. Invalid intervals or probabilities outside the range from zero
+to one return HTTP 400. Enrichment cannot generate new alignments. Keep the
+original transcript, since older responses could omit the word list.
+
+HTTP 200 can include a partial result. Check each segment's
+`audio_state.extraction_status` and use only features marked `success`.
+If every requested measurement fails, the server returns HTTP 500. Check the
+audio, enabled extras and model cache before retrying. A silent transcription
+with no segments has no intervals to enrich. Skip that request.
+
 ## Streaming session management
 
 Start one worker per instance. The session registry, replay history and model belong to that process. With multiple instances, pin REST requests and WebSocket reconnects to the original one.

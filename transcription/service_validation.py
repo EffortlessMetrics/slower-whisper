@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, UploadFile, status
 
+from ._json_io import loads_finite
 from .models import Transcript
 from .service_settings import HTTP_413_TOO_LARGE, STREAMING_CHUNK_SIZE
 from .source_identity import safe_source_name
@@ -280,8 +281,27 @@ def _validate_audio_format_python(audio_path: Path) -> None:
         ) from e
 
 
-def _finite_time(value: object) -> bool:
+def _finite_nonnegative(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < math.inf
+
+
+def _valid_word(word: object) -> bool:
+    """Require real intervals before the legacy file reader can supply defaults."""
+    if (
+        not isinstance(word, dict)
+        or not isinstance(word.get("word"), str)
+        or not _finite_nonnegative(word.get("start"))
+        or not _finite_nonnegative(word.get("end"))
+        or word["end"] < word["start"]
+    ):
+        return False
+    confidence = word.get("probability", 1.0)
+    speaker = word.get("speaker")
+    return (
+        _finite_nonnegative(confidence)
+        and confidence <= 1
+        and (speaker is None or isinstance(speaker, str))
+    )
 
 
 def validate_transcript_json(transcript_content: bytes) -> Transcript:
@@ -295,7 +315,7 @@ def validate_transcript_json(transcript_content: bytes) -> Transcript:
         HTTPException: 400 if transcript is not valid JSON or missing required fields
     """
     try:
-        data = json.loads(transcript_content.decode("utf-8-sig"))
+        data = loads_finite(transcript_content.decode("utf-8-sig"))
     except UnicodeDecodeError as e:
         logger.warning("Invalid transcript JSON: unable to decode uploaded bytes")
         raise HTTPException(
@@ -361,12 +381,20 @@ def validate_transcript_json(transcript_content: bytes) -> Transcript:
             not isinstance(segment, dict)
             or type(segment.get("id")) is not int
             or not isinstance(segment.get("text"), str)
-            or not _finite_time(segment.get("start"))
-            or not _finite_time(segment.get("end"))
+            or not _finite_nonnegative(segment.get("start"))
+            or not _finite_nonnegative(segment.get("end"))
             or segment["end"] < segment["start"]
         ):
             raise HTTPException(
                 status_code=400, detail=f"Invalid transcript segment at index {index}."
+            )
+        words = segment.get("words")
+        if words is not None and (
+            not isinstance(words, list) or not all(_valid_word(word) for word in words)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid transcript structure: words at segment index {index}.",
             )
     if data.get("meta") is not None and not isinstance(data["meta"], dict):
         raise HTTPException(status_code=400, detail="Invalid transcript metadata.")

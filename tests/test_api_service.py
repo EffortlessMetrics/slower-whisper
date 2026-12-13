@@ -7,7 +7,6 @@ requiring a running server.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -358,45 +357,3 @@ class TestOpenAPIDocumentation:
         response = client.get("/redoc")
         assert response.status_code == 200
         assert "redoc" in response.text.lower()
-
-
-@pytest.mark.integration
-class TestEndToEndWorkflow:
-    """Integration tests for complete workflows."""
-
-    @pytest.mark.requires_enrich
-    @pytest.mark.slow
-    def test_transcribe_then_enrich(self, client, sample_audio_wav, tmp_path):
-        """Test complete workflow: transcribe then enrich."""
-        # Step 1: Transcribe
-        with open(sample_audio_wav, "rb") as f:
-            transcribe_response = client.post(
-                "/transcribe",
-                files={"audio": ("test.wav", f, "audio/wav")},
-                params={"model": "tiny", "device": "cpu"},
-            )
-
-        assert transcribe_response.status_code == 200
-        transcript_data = transcribe_response.json()
-
-        # Save transcript to file
-        transcript_path = tmp_path / "transcript.json"
-        transcript_path.write_text(json.dumps(transcript_data))
-
-        # Step 2: Enrich (skip because it requires enrichment dependencies)
-        # This is a placeholder for the full workflow test
-        # In practice, you would need prosody/emotion dependencies installed
-        #
-        # with open(transcript_path, "rb") as t, open(sample_audio_wav, "rb") as a:
-        #     enrich_response = client.post(
-        #         "/enrich",
-        #         files={
-        #             "transcript": ("transcript.json", t, "application/json"),
-        #             "audio": ("test.wav", a, "audio/wav"),
-        #         },
-        #         params={"enable_prosody": True, "enable_emotion": False},
-        #     )
-        #
-        # assert enrich_response.status_code == 200
-        # enriched_data = enrich_response.json()
-        # assert enriched_data["segments"][0].get("audio_state") is not None
