@@ -153,7 +153,10 @@ def test_two_requests_reuse_one_runtime_engine() -> None:
 async def test_concurrent_requests_obey_the_runtime_inference_bound() -> None:
     app, runtime, created = make_app(max_concurrency=1)
     lock = threading.Lock()
-    first_started = threading.Event()
+    loop = asyncio.get_running_loop()
+    first_started = asyncio.Event()
+    second_requested = asyncio.Event()
+    run_inference = runtime.run_inference
     release = threading.Event()
     active = 0
     max_active = 0
@@ -171,11 +174,20 @@ async def test_concurrent_requests_obey_the_runtime_inference_bound() -> None:
             active += 1
             max_active = max(max_active, active)
             injected_engines.append(_engine)
-        first_started.set()
-        assert release.wait(timeout=2)
-        with lock:
-            active -= 1
+        loop.call_soon_threadsafe(first_started.set)
+        try:
+            assert release.wait(timeout=20)
+        finally:
+            with lock:
+                active -= 1
         return empty_result(audio_path, root, config, _engine=_engine)
+
+    async def observe_inference(*args: Any, **kwargs: Any) -> Transcript:
+        # Signal after upload and validation. The real runtime must still
+        # acquire its slot before it can dispatch the second operation.
+        if first_started.is_set():
+            second_requested.set()
+        return await run_inference(*args, **kwargs)
 
     async def request(client: httpx.AsyncClient) -> httpx.Response:
         return await client.post(
@@ -184,6 +196,7 @@ async def test_concurrent_requests_obey_the_runtime_inference_bound() -> None:
         )
 
     with (
+        patch.object(runtime, "run_inference", observe_inference),
         patch("transcription.service_transcribe.validate_audio_format"),
         patch(
             "transcription.service_transcribe.transcribe_file",
@@ -196,15 +209,18 @@ async def test_concurrent_requests_obey_the_runtime_inference_bound() -> None:
                 transport=transport,
                 base_url="http://testserver",
             ) as client:
-                first_task = asyncio.create_task(request(client))
-                assert await asyncio.to_thread(first_started.wait, 1)
-                second_task = asyncio.create_task(request(client))
-                await asyncio.sleep(0.05)
-                with lock:
-                    assert active == 1
-                assert not second_task.done()
-                release.set()
-                first, second = await asyncio.gather(first_task, second_task)
+                async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+                    try:
+                        first_task = tasks.create_task(request(client))
+                        await first_started.wait()
+                        second_task = tasks.create_task(request(client))
+                        await second_requested.wait()
+                        with lock:
+                            assert active == 1
+                        assert not second_task.done()
+                    finally:
+                        release.set()
+                first, second = first_task.result(), second_task.result()
 
     assert first.status_code == 200
     assert second.status_code == 200
@@ -368,8 +384,13 @@ def test_genuine_silence_is_successful_empty_transcript() -> None:
 
 
 def test_service_mounts_one_batch_route_and_preserves_sse_route() -> None:
+    from fastapi import routing
+
     app, _runtime, _created = make_app()
-    paths = [getattr(route, "path", None) for route in app.routes]
+    # Recent FastAPI keeps included routers nested. Count effective paths so
+    # duplicate registrations stay visible even when OpenAPI merges them.
+    routes = getattr(routing, "iter_route_contexts", iter)(app.routes)
+    paths = [getattr(route, "path", None) for route in routes]
 
     assert paths.count("/transcribe") == 1
     assert paths.count("/transcribe/stream") == 1
