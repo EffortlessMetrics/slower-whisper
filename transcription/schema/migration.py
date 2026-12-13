@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ._legacy_segments import migrate_segments
 from .exceptions import SchemaMigrationError, SchemaVersionError
 
 
@@ -135,6 +136,8 @@ class MigrationRegistry:
 
         try:
             return path.migrate_func(data)
+        except SchemaMigrationError:
+            raise
         except Exception as e:
             raise SchemaMigrationError(
                 from_version,
@@ -172,20 +175,15 @@ def detect_schema_version(data: dict[str, Any]) -> str:
         >>> version = detect_schema_version(data)
         >>> print(version)  # "v2"
     """
-    # Check for explicit schema_version field (v2+)
     if "schema_version" in data:
         version = data["schema_version"]
-        if isinstance(version, int):
+        if type(version) is int:
             return f"v{version}"
-        elif isinstance(version, str):
-            if version.startswith("v"):
-                return version
-            return f"v{version}"
+        if isinstance(version, str) and version.strip():
+            return version if version.startswith("v") else f"v{version}"
+        raise SchemaVersionError("invalid", ["v1", "v2"])
 
-    # Check for v1 indicators
-    # v1 had "file" field but no "schema_version"
-    if "file" in data and "segments" in data:
-        # v1 format
+    if "segments" in data and ("file" in data or "file_name" in data):
         return "v1"
 
     # Cannot determine version
@@ -200,8 +198,8 @@ def migrate_v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
 
     This function converts v1 transcript data to v2 format by:
     1. Adding schema_version field set to 2
-    2. Renaming "file" to "file_name" (keeping "file" for backward compat)
-    3. Ensuring all required v2 fields are present
+    2. Providing the canonical "file" field and the "file_name" alias
+    3. Filling missing IDs without changing existing segment references
     4. Converting optional fields to v2 structure
 
     Args:
@@ -210,53 +208,28 @@ def migrate_v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
     Returns:
         The migrated v2 transcript data.
 
+    Raises:
+        SchemaMigrationError: If source or segment identities are ambiguous.
+
     Example:
         >>> v1_data = {"file": "test.wav", "language": "en", "segments": []}
         >>> v2_data = migrate_v1_to_v2(v1_data)
         >>> print(v2_data["schema_version"])  # 2
     """
-    # Create a deep copy to avoid modifying the original
-    migrated = copy.deepcopy(data)
-
-    # Set schema version
+    filename = data.get("file", data.get("file_name"))
+    if (
+        not isinstance(filename, str)
+        or not filename.strip()
+        or data.get("file_name", filename) != filename
+    ):
+        raise SchemaMigrationError("v1", "v2", "Missing or conflicting source filename")
+    migrated = copy.deepcopy({key: value for key, value in data.items() if key != "segments"})
     migrated["schema_version"] = 2
-
-    # Handle file field: v1 used "file", v2 uses "file_name"
-    # Keep both for backward compatibility
-    if "file" in migrated and "file_name" not in migrated:
-        migrated["file_name"] = migrated["file"]
-
-    # Ensure required fields exist
-    if "segments" not in migrated:
-        migrated["segments"] = []
-
-    if "language" not in migrated:
-        migrated["language"] = "en"
-
-    # Ensure optional fields are properly typed
-    optional_fields = ["meta", "annotations", "speakers", "turns", "speaker_stats", "chunks"]
-    for field in optional_fields:
-        if field not in migrated:
-            migrated[field] = None
-
-    # Migrate segments if needed
-    if "segments" in migrated:
-        for segment in migrated["segments"]:
-            # Ensure segment has required fields
-            if "id" not in segment:
-                segment["id"] = 0
-            if "start" not in segment:
-                segment["start"] = 0.0
-            if "end" not in segment:
-                segment["end"] = 0.0
-            if "text" not in segment:
-                segment["text"] = ""
-
-            # Ensure optional segment fields exist
-            optional_segment_fields = ["speaker", "tone", "audio_state", "words"]
-            for field in optional_segment_fields:
-                if field not in segment:
-                    segment[field] = None
+    migrated["file"] = migrated["file_name"] = filename
+    migrated["segments"] = migrate_segments(data)
+    migrated.setdefault("language", "en")
+    for field in ("meta", "annotations", "speakers", "turns", "speaker_stats", "chunks"):
+        migrated.setdefault(field, None)
 
     # Migrate meta.diarization if present
     if "meta" in migrated and isinstance(migrated["meta"], dict):
