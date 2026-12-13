@@ -218,6 +218,8 @@ exclude-newer = "14 days"
 # The 2.8 family has no Python 3.14 wheels. Keep the three CPU/CUDA
 # libraries on the matching 2.9 ABI on that interpreter only.
 constraint-dependencies = [
+    # 1.24 dropped Intel macOS and raised the Apple silicon floor to 14.
+    "onnxruntime==1.23.2; sys_platform == 'darwin' and python_version < '3.14'",
     "pyannote.audio==4.0.4; python_version >= '3.14'",
     "torch==2.9.1; python_version >= '3.14'",
     "torchaudio==2.9.1; python_version >= '3.14'",

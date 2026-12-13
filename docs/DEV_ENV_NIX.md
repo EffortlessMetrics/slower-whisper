@@ -48,6 +48,18 @@ and TorchCodec 0.9.1 set. Pyannote.audio 4.0.4 permits that combination.
 On 3.12 and 3.13 the existing pyannote.audio 4.0.3 pins the 2.8 stack.
 Check all three interpreters when updating these packages.
 
+ONNX Runtime 1.23.2 supplies the macOS 13 wheels for Intel and Apple
+silicon on Python 3.12 and 3.13. Other targets select 1.24.4. Its Python
+3.14 macOS wheel requires Apple silicon and macOS 14 or later. Python 3.14
+on Intel Macs or macOS 13 is unsupported. Wheel availability for this
+dependency does not qualify a macOS installation. For example, PyAV can
+require a source build on macOS 13.
+
+For the optional SpeechBrain 1.0.3 speaker workflow, use the Python 3.12
+or 3.13 stack. That version calls a torchaudio function removed in 2.9.
+Automatic backend selection can still use Resemblyzer if it imports.
+Explicit backend requests never switch models.
+
 The project sets `exclude-newer = "14 days"` in [pyproject.toml](../pyproject.toml). Each new resolution excludes files uploaded during the preceding 14 days. Ordinary installation uses the committed graph. [Dependabot](../.github/dependabot.yml) also delays routine uv and GitHub Actions version updates by 14 days. Its Python updater reads the project and lock together. The four pip snapshots are generated outputs.
 
 For a targeted update, replace `PACKAGE` with one dependency. Use a deliberate, reviewed update for each package that needs to move.

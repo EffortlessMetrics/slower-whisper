@@ -9,6 +9,7 @@ Tests cover:
 
 from __future__ import annotations
 
+import builtins
 import os
 import sqlite3
 import tempfile
@@ -133,6 +134,26 @@ def mock_transcript():
 
 class TestBackendDetection:
     """Tests for embedding backend detection."""
+
+    @pytest.mark.parametrize("fallback", [True, False])
+    def test_older_speechbrain_with_newer_torchaudio(self, monkeypatch, fallback):
+        original = builtins.__import__
+
+        def load(name, *args, **kwargs):
+            if name == "speechbrain.inference.classifiers":
+                raise AttributeError("module 'torchaudio' has no attribute 'list_audio_backends'")
+            return original(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", load)
+        monkeypatch.setattr(
+            "transcription.speaker_identity._check_resemblyzer_available", lambda: fallback
+        )
+        if fallback:
+            assert SpeakerEmbedder().backend == "resemblyzer"
+        else:
+            assert get_available_backend() is None
+            with pytest.raises(ImportError, match="No speaker embedding backend"):
+                SpeakerEmbedder()
 
     def test_get_available_backend_returns_string_or_none(self):
         """Backend detection should return a string or None."""
