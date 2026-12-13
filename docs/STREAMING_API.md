@@ -124,7 +124,7 @@ The [packaged JSON schema](../transcription/schemas/stream_event.schema.json) al
 
 Supply `Authorization: Bearer <current attach_token>` for list, status and delete. Missing, stale, wrong and expired credentials receive the same 404 on an individual resource. A malformed reservation returns 422. A full reservation pool returns 503. A reservation uses no ASR worker until attached.
 
-The URL contains only `session_id`. Send the private token in the first WebSocket message. After successful attachment only the new token works for REST. The narrowly scoped retry below covers a lost WebSocket acknowledgement. Never put tokens in URLs, logs, transcript exports or telemetry. For remote use, put the service behind TLS, access control and rate limits. The session token controls an existing session. Creation still needs deployment-level access control.
+The URL contains only `session_id`. Send the private token in the first WebSocket message. As soon as you receive `SESSION_STARTED`, you can request status with the new token. You do not need to send audio or wait for a `PONG`. Only the new token works for REST. The narrowly scoped retry below covers a lost WebSocket acknowledgement. Never put tokens in URLs, logs, transcript exports or telemetry. For remote use, put the service behind TLS, access control and rate limits. The session token controls an existing session. Creation still needs deployment-level access control.
 
 ## Resume protocol
 
