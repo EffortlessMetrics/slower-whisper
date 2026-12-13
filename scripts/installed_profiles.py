@@ -125,7 +125,11 @@ TEST_MODULES = {
     "semantic-local": (),
     "semantic-openai": (),
     "semantic-anthropic": (),
-    "integrations": ("test_webhook_delivery.py", "test_webhook_replay.py"),
+    "integrations": (
+        "test_document_readers.py",
+        "test_webhook_delivery.py",
+        "test_webhook_replay.py",
+    ),
     "enrich-basic": _BASIC,
     "enrich-prosody": _PROSODY,
     "emotion": _EMOTION,

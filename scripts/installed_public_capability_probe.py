@@ -197,7 +197,7 @@ def _probe_integrations() -> None:
 
     from transcription.integrations.langchain_loader import SlowerWhisperLoader
     from transcription.integrations.llamaindex_reader import SlowerWhisperReader
-    from transcription.models import Segment, Transcript, Turn
+    from transcription.models import Chunk, Segment, Transcript, Turn
     from transcription.writers import write_json
 
     with TemporaryDirectory() as tmp:
@@ -229,6 +229,16 @@ def _probe_integrations() -> None:
         assert isinstance(llama_docs[0], LlamaIndexDocument)
         assert langchain_docs[0].page_content == "hello"
         assert "hello" in str(llama_docs[0].text)
+
+        transcript.segments.append(Segment(12, 1.0, 2.0, "again"))
+        transcript.chunks = [Chunk("saved", 0.0, 2.0, segment_ids=[0, 12])]
+        write_json(transcript, path)
+        (document,) = SlowerWhisperLoader(path).load()
+        (node,) = SlowerWhisperReader(path).load_data()
+        assert document.page_content == node.text == "hello again"
+        for item in (document, node):
+            assert item.metadata["segment_ids"] == [0, 12]
+            assert item.metadata["chunk_id"] == "saved"
 
 
 def _probe_local() -> None:
