@@ -25,6 +25,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Changed
 
+- The [CLI](docs/INSTALLED_PRODUCT.md) can show help without loading NumPy, speaker identification or the streaming ASR adapter. Python still exports the same classes and functions.
 - The [Python 3.14 base check](docs/DEV_ENV_NIX.md) installs the locked runtime and exercises the bundled voice detector. The complete hosted installation matrix still runs on Python 3.12 and 3.13.
 - The service and development locks include updated FastAPI, test, type checking and documentation tools. Pytest uses one configuration. Model checks verify pinned files before offline inference.
 - The [contributor gate](docs/CI_CHECKS.md) runs on pull requests and pushes to `main`. It checks the generated requirements and hooks and runs the fast tests once before the BDD scenarios. The benchmark manifest records the public model revision with its checksums.

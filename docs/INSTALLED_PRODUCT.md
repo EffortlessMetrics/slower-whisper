@@ -41,6 +41,13 @@ from `/transcribe` to `/enrich`. It checks word timestamps, confidence,
 speaker labels and the original receipt. With `--real` it also runs the
 recorded speech fixture through both endpoints using the tiny CPU model.
 
+The base checks start fresh interpreters to test package imports and CLI
+help, including `slower-whisper speakers register --help`. These paths
+leave NumPy, the speaker registry and the streaming ASR adapter unloaded.
+Normal imports such as `from transcription import SpeakerRegistry` load
+the implementation on first use. Importing every public name with
+`from transcription import *` loads all these features.
+
 The base tests also cover transactional store imports, combined queries, CSV
 and JSON Lines with over 10,000 rows and interrupted exports. After completing
 the base checks, the runner adds PyArrow to exercise the optional Parquet
