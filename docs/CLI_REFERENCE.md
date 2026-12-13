@@ -322,10 +322,17 @@ slower-whisper rag whisper_json/call.json --max-chunk-tokens 192 -o exports/shor
   exactly on the boundary goes in the next window. The width must be finite
   and positive. Empty intervals produce no chunks. Time chunks follow start
   order, preserving the original order for equal starts.
-- `by_topic` includes segments fully contained in each supplied topic range.
-  A segment may occur under multiple topics or outside all ranges. With no
-  topic annotations the bundle reports `by_speaker_turn` and records the
-  original request as `requested_chunking_strategy`.
+- `by_topic` includes segments fully contained in each supplied topic range,
+  in transcript order. A segment may occur under multiple topics or outside
+  all ranges. Supply a list of objects in `annotations.topics`. The bounds
+  `start` and `end` are inclusive seconds and default to the start and end
+  of the recording. Each chunk carries the original `topic_id` when present
+  and displays the first available `name`, `label` or `id` as `topic`.
+  If the list is missing or empty, the bundle reports `by_speaker_turn`
+  and records the original request as `requested_chunking_strategy`.
+  A supplied `topics` value must be a list. Invalid values (including
+  `null`) and invalid ranges stop the export and leave an existing
+  bundle unchanged.
 
 The soft limit is 512 estimated tokens per chunk. Change it with
 `--max-chunk-tokens` or `RAGExporterConfig(max_chunk_tokens=192)`. The exporter
