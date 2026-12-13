@@ -132,6 +132,13 @@ def build_integrations_parser(
         help="Request timeout in seconds (default: 30).",
     )
 
+    for command in (p_test, p_send):
+        command.add_argument(
+            "--dead-letter-path",
+            type=Path,
+            help="Keep failed events for this URL in a private queue file.",
+        )
+
     # webhook retry
     p_retry = webhook_sub.add_parser(
         "retry",
@@ -215,6 +222,7 @@ async def _webhook_test(args: argparse.Namespace) -> int:
         auth=auth,
         timeout=args.timeout,
         hmac_secret=args.hmac_secret,
+        dead_letter_path=args.dead_letter_path,
     )
 
     # Create test event
@@ -245,6 +253,7 @@ async def _webhook_test(args: argparse.Namespace) -> int:
 
 async def _webhook_send(args: argparse.Namespace) -> int:
     """Send transcript to webhook."""
+    from .._file_io import require_distinct_output
     from ..writers import load_transcript_from_json
     from .events import create_transcript_event
     from .webhooks import AuthConfig, WebhookConfig, WebhookSink
@@ -255,6 +264,8 @@ async def _webhook_send(args: argparse.Namespace) -> int:
         print(f"Error: Transcript file not found: {transcript_path}", file=sys.stderr)
         return 1
 
+    if args.dead_letter_path:
+        require_distinct_output(transcript_path, args.dead_letter_path)
     transcript = load_transcript_from_json(transcript_path)
 
     # Build config
@@ -267,6 +278,7 @@ async def _webhook_send(args: argparse.Namespace) -> int:
         auth=auth,
         timeout=args.timeout,
         hmac_secret=args.hmac_secret,
+        dead_letter_path=args.dead_letter_path,
     )
 
     # Create event
