@@ -58,6 +58,12 @@ The `match` command lists candidates. Only a unique leader reaching `--threshold
 
 The mapping is in `annotations.speaker_identity` keyed by recording-local ID. Each matched entry contains `registry_id`, `name` and `evidence` with the source segment ID, cosine score, threshold and embedding space. Summary rows also get `registry_id` and `registry_name`. IDs and confidence on the segments remain the diarization result. Word, turn and chunk references keep working. A missing entry means no assignment.
 
+Each match must cite one passage by the corresponding local speaker.
+Segment IDs can have gaps and appear out of order. A repeated ID makes the
+citation ambiguous, so matching stops before extracting voices. If you
+have an older conversion with repeated zeros, [migrate the original
+transcript](SCHEMA.md) again and repeat the match on the corrected copy.
+
 A correction to the registry never rewrites saved transcripts. Reapply to an anonymous copy and review the result. In Python, `clear_identity_mapping(transcript)` removes registry fields in place while retaining the original labels. Update any other copies, conversation stores and search indexes separately.
 
 ## Evaluate a threshold locally

@@ -9,6 +9,7 @@ from typing import Any
 
 from .._file_io import atomic_text
 from .._json_io import loads_finite
+from .._segment_ids import SegmentIdError
 from .._speaker_db import PurgePendingError, RegistryFormatError
 from .._speaker_samples import SampleError
 from ..speaker_identity import (
@@ -175,7 +176,7 @@ def handle_speakers_command(args: Any) -> int:
             if action in ("register", "apply", "match"):
                 return _handle_audio(registry, args, metadata)
             print("Unknown speakers action.", file=sys.stderr)
-    except (PurgePendingError, RegistryFormatError, SampleError) as exc:
+    except (PurgePendingError, RegistryFormatError, SampleError, SegmentIdError) as exc:
         print(str(exc), file=sys.stderr)
     except ImportError:
         print(

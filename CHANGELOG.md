@@ -46,6 +46,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 
 ### Fixed
 
+- [Speaker matches](docs/SPEAKER_IDENTITY.md#interpret-the-result) reject repeated segment IDs and check that each citation belongs to the indicated speaker before updating the transcript.
 - [HTTP enrichment](docs/API_SERVICE.md) preserves word timestamps, confidences and speaker labels. Reprocess the original transcript if an older response omitted words. A complete measurement failure now returns HTTP 500. Partial results retain the status of each measurement.
 - Emotion classifiers reject nonfinite inputs and outputs and rank categories before rounding displayed probabilities. Refresh existing measurements to apply these corrections.
 - **Older OpenAI and Anthropic adapters could include all earlier chunks when `context_window=0`.** Leave `previous_chunks` empty on older releases to omit history. The default still includes up to three earlier chunks.

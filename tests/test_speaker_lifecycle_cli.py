@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -280,6 +281,77 @@ def test_enrollment_signal_and_multiple_label_screens(monkeypatch):
     encode.assert_called_once()
 
 
+@pytest.mark.parametrize("invalid", [91, -1, True, 100.0, "100"])
+def test_ambiguous_passages_stop_before_extracting_voice(invalid):
+    clip = transcript_from_dict(document())
+    clip.segments[1].id = invalid
+    embedder = Mock()
+    embedder.extract_embedding.return_value = VECTOR
+    with SpeakerRegistry(":memory:") as registry:
+        registry.register_speaker("Reader", VECTOR)
+        with pytest.raises(ValueError, match="Invalid segment at index 1"):
+            map_diarization_to_identity(clip, registry, embedder, "synthetic.wav")
+    embedder.extract_embedding.assert_not_called()
+    assert clip.annotations == document()["annotations"]
+
+
+@pytest.mark.parametrize("in_place", [True, False])
+def test_apply_rejects_duplicate_ids_without_changing_files(
+    tmp_path, monkeypatch, capsys, in_place
+):
+    data = document()
+    data["segments"][1]["id"] = data["segments"][0]["id"]
+    source = tmp_path / "original.json"
+    output = tmp_path / "review.json"
+    audio = tmp_path / "synthetic.wav"
+    audio.touch()
+    source.write_text(json.dumps(data))
+    output.write_text("previous review")
+    original = source.read_bytes()
+    path = tmp_path / "voice.db"
+    with SpeakerRegistry(path) as registry:
+        registry.register_speaker("Reader", VECTOR)
+    extract = Mock(return_value=VECTOR)
+    monkeypatch.setattr(SpeakerEmbedder, "extract_embedding", extract)
+    opts = [] if in_place else ["--output", str(output)]
+    assert (
+        run(
+            path,
+            "apply",
+            str(source),
+            "--audio",
+            str(audio),
+            "--backend",
+            "resemblyzer",
+            "--device",
+            "cpu",
+            *opts,
+        )
+        == 1
+    )
+    extract.assert_not_called()
+    result = capsys.readouterr()
+    assert "duplicate segment ID" in result.err
+    assert "Reader" not in result.err and not result.out
+    assert source.read_bytes() == original
+    assert output.read_text() == "previous review"
+
+
+@pytest.mark.parametrize("wrong_id", [100, 999, 91.0])
+def test_apply_rejects_a_citation_outside_its_speaker_before_editing(wrong_id):
+    clip = transcript_from_dict(document())
+    embedder = Mock()
+    embedder.extract_embedding.return_value = VECTOR
+    with SpeakerRegistry(":memory:") as registry:
+        registry.register_speaker("Reader", VECTOR)
+        mapping = map_diarization_to_identity(clip, registry, embedder, "synthetic.wav")
+    mapping.evidence["spk_0"] = replace(mapping.evidence["spk_0"], segment_id=wrong_id)
+    with pytest.raises(ValueError, match="evidence"):
+        apply_identity_mapping(clip, mapping)
+    assert clip.annotations == document()["annotations"]
+    assert clip.speakers == document()["speakers"]
+
+
 def test_mapping_avoids_overlaps_and_rejects_stale_indices():
     clip = Transcript(
         "meeting.wav",
@@ -302,6 +374,9 @@ def test_mapping_avoids_overlaps_and_rejects_stale_indices():
             Path("meeting.wav"), start_time=10, end_time=14
         )
         assert len(registry.list_speakers()) == 1
+        apply_identity_mapping(clip, mapped)
+        assert clip.annotations["speaker_identity"]["spk_0"]["evidence"]["segment_id"] == 64
+        clear_identity_mapping(clip)
         clip.segments.reverse()
         with pytest.raises(ValueError, match="correspond"):
             apply_identity_mapping(clip, mapped)

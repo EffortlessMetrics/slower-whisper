@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ._segment_ids import validate_segment_ids
 from ._speaker_db import SPEAKER_REGISTRY_SCHEMA as SPEAKER_REGISTRY_SCHEMA
 from ._speaker_samples import check_enrollment, clean_indices
 from ._speaker_vectors import EmbeddingSpace, SpeakerVector, model_space, unit_vector
@@ -540,6 +541,8 @@ def map_diarization_to_identity(
     evidence: dict[str, MatchEvidence] = {}
 
     if embedder is not None and audio_path is not None:
+        # Match evidence cites the persisted segment ID, not its list index.
+        validate_segment_ids(seg.id for seg in transcript.segments)
         audio_path = Path(audio_path)
         eligible = clean_indices(transcript)
 
@@ -652,6 +655,9 @@ def apply_identity_mapping(
     from .speaker_id import get_speaker_id
 
     mapping.validate_for(transcript)
+    if mapping.evidence:
+        validate_segment_ids(seg.id for seg in transcript.segments)
+    verified: set[str] = set()
     matches: dict[str, dict[str, Any]] = {}
     for m in mapping.mappings:
         if not m.mapped_speaker_id or not m.original_speaker_id:
@@ -662,15 +668,25 @@ def apply_identity_mapping(
             or mapping.speaker_id_map.get(m.original_speaker_id) != m.mapped_speaker_id
         ):
             raise ValueError("Identity mapping does not correspond to this transcript")
+        # The longest passage may occur after the first turn by this speaker.
+        evidence = mapping.evidence.get(m.original_speaker_id)
+        if (
+            evidence is not None
+            and type(evidence.segment_id) is int
+            and evidence.segment_id == transcript.segments[m.segment_index].id
+        ):
+            verified.add(m.original_speaker_id)
         if m.original_speaker_id in matches:
             continue
         entry: dict[str, Any] = {
             "registry_id": m.mapped_speaker_id,
             "name": m.mapped_speaker_name,
         }
-        if m.original_speaker_id in mapping.evidence:
-            entry["evidence"] = asdict(mapping.evidence[m.original_speaker_id])
+        if evidence is not None:
+            entry["evidence"] = asdict(evidence)
         matches[m.original_speaker_id] = entry
+    if verified != mapping.evidence.keys():
+        raise ValueError("Match evidence does not cite a segment by the corresponding speaker")
     if matches.keys() != mapping.speaker_id_map.keys():
         raise ValueError("Identity mapping does not correspond to this transcript")
     if update_segments and matches:
