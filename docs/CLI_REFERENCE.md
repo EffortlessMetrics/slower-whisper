@@ -257,6 +257,44 @@ export. An empty transcript produces no tiers.
 
 ---
 
+## Command: `slower-whisper outcomes`
+
+Find decisions, action items, risks, commitments and questions. The default
+uses local rules. `list` always stays local and only accepts the baseline
+backend. Use `extract` for JSON, a file or a model request.
+
+```bash
+slower-whisper outcomes list whisper_json/call.json --type decision
+slower-whisper outcomes extract whisper_json/call.json --json
+slower-whisper outcomes extract whisper_json/call.json -o reports/outcomes.json
+```
+
+Use `--no-dedupe` to retain similar items. `--output` and `-o` write JSON,
+create missing parents and replace an existing report only after a successful
+extraction. Keep reports outside `whisper_json`. Never use the input as the
+output.
+
+### Optional outcome models
+
+- To run locally, install `slower-whisper[semantic-local]` and select
+  `--backend llm --provider local-llm`. The model may require a download.
+- **Cloud requests send transcript text to the provider and can incur charges.**
+  `--backend llm` defaults to OpenAI. Select `--provider openai` with
+  `slower-whisper[semantic-openai]` or `--provider anthropic` with
+  `slower-whisper[semantic-anthropic]` and configure the selected provider.
+  Use `--model` to override its default. A provider or model flag requires
+  explicit `--backend llm`.
+
+The model must return an outcomes array. A valid empty array means it found
+no outcomes. Each result needs an exact quote from a segment in the current
+request. The segment supplies the citation time and speaker. Review summaries
+against those quotes before relying on them.
+
+An unavailable provider, malformed response or unsupported citation fails the
+command with exit code 1 and leaves any existing report in place. Python
+callers can catch `transcription.outcomes.OutcomeExtractionError`. The command
+does not retry a failed model run with the local rules.
+
 ## Command: `slower-whisper rag`
 
 Write a JSON retrieval bundle with text, chunk IDs and source segment metadata.

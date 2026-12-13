@@ -21,8 +21,8 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | `emotion` | Preprocess 8 and 16 kHz PCM and floats. Load two small local checkpoints through Transformers and verify scores against known projections. |
 | `diarization` | Read a preloaded WAV with pyannote, compare 16,000 PCM samples and apply fixture turns to transcript segments. Real pyannote inference needs model access and a Hugging Face token. |
 | `full` and its alias `enrich` | Audio enrichment, including prosody, emotion and diarization together. Install API, semantic providers and integrations separately. |
-| `semantic-local` | Load dependencies and construct the local adapter. Model downloads and generation are separate. |
-| `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, invoke its SDK boundary with a mocked response and normalize the result. Actual cloud calls send text to the provider and require credentials. |
+| `semantic-local` | Load dependencies, construct the local adapter and extract outcomes with a controlled completion. Model downloads and generation are separate. |
+| `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, check tag normalization and extract outcomes through its SDK with controlled responses. Actual cloud calls send text to the provider and require credentials. |
 | `integrations` | Convert a saved transcript into LangChain and LlamaIndex documents. |
 
 The `public-claim-audit` job checks CLI syntax, public Python signatures and removed commands in the current guides against the verified base wheel. These are installation, device selection and behavior checks. Model accuracy, GPU execution, cloud availability and cross-platform performance need separate evidence. The `docs`, `profiling`, `security` and `dev` profiles support repository tooling.

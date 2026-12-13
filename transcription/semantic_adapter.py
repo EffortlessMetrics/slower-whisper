@@ -1019,6 +1019,11 @@ class CloudLLMSemanticAdapter:
         """
         raise NotImplementedError
 
+    def complete_prompt(self, system: str, user: str) -> str:
+        """Run a task-specific prompt with the same guardrails, timeouts and retries."""
+        text, _, _ = _run_async_safely(self._make_request_with_retry(system, user))
+        return text
+
     async def _make_request_with_retry(
         self, system: str, user: str
     ) -> tuple[str, int, list[dict[str, Any]]]:
@@ -1661,7 +1666,7 @@ class LocalLLMSemanticAdapter:
             if not is_available():
                 logger.warning(
                     "LocalLLMSemanticAdapter: torch/transformers not installed. "
-                    "Install with: pip install 'slower-whisper[emotion]'"
+                    "Install with: pip install 'slower-whisper[semantic-local]'"
                 )
                 self._provider_available = False
                 return False
@@ -1682,6 +1687,14 @@ class LocalLLMSemanticAdapter:
             logger.warning(f"LocalLLMSemanticAdapter: Failed to initialize provider: {e}")
             self._provider_available = False
             return False
+
+    def complete_prompt(self, system: str, user: str) -> str:
+        """Return the full local response before any semantic parsing or truncation."""
+        if not self._lazy_load_provider():
+            raise ImportError("Local model unavailable. Install slower-whisper[semantic-local].")
+        response = self._provider.generate(user, system_prompt=system)
+        text: str = response.text
+        return text
 
     def _build_prompt(self, text: str, context: ChunkContext) -> str:
         """Build the appropriate prompt based on extraction mode.
