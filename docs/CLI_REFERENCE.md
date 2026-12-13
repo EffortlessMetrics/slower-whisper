@@ -347,6 +347,30 @@ the same generic recording name. In Python, `ingest` and `ingest_transcript`
 generate separate IDs by default. Pass
 `IngestOptions(generate_transcript_id=False)` to match the CLI identity rule.
 
+### Search stored recordings
+
+```bash
+slower-whisper store query "next steps" --store project.db --tag planning --tag review
+slower-whisper store query --store project.db --during 2025-01-01-2025-01-31 --format json
+slower-whisper store query --store project.db --topic delivery --limit 20
+slower-whisper store list --store project.db --format json
+```
+
+`--during` is an inclusive range of UTC **ingestion dates**. Use `2025-01-01-`
+for a lower bound or `--during=-2025-01-31` for an upper bound. These dates
+are independent of the start and end times in the recording. `store list`
+puts the newest imports first. JSON entries include the stored timestamp,
+tags and applicable topics. The table shows how many matches fit on the page.
+
+Use repeated `--tag` flags to require every selected tag. Topic labels can
+cover a whole recording or a timed interval containing the segment. In Python,
+`SemanticQuery` also matches recording-level `semantic.risk_tags`,
+`semantic.intents` and `semantic.sentiments`. Its `has_action_items` option
+uses the segment IDs cited by stored actions. The search checks any value
+within one semantic field and combines different fields with AND.
+In Python, `SpeakerQuery(speaker_ids=["A"], exclude=True)` drops segments
+attributed to A and retains matching segments with no speaker ID.
+
 ## Command: `slower-whisper cache`
 
 Inspect model, sample and enrichment caches. Stop active jobs before clearing their caches. Clearing a cache leaves transcript outputs in place.

@@ -10,6 +10,7 @@ This module defines:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -109,13 +110,13 @@ class TextQuery:
     """Full-text search query filter.
 
     Attributes:
-        text: Search text (uses FTS5 MATCH syntax).
+        text: Literal search text. Punctuation follows the SQLite tokenizer.
         match_type: How to match text.
             - 'phrase': Exact phrase match (default)
             - 'any': Match any word
             - 'all': Match all words
             - 'prefix': Prefix match (e.g., 'trans*')
-        case_sensitive: Whether search is case-sensitive (default: False).
+        case_sensitive: Also require the literal spelling of the selected text.
     """
 
     text: str
@@ -132,22 +133,17 @@ class TextQuery:
         if not text:
             return ""
 
+        def phrase(value: str) -> str:
+            return '"' + value.replace('"', '""') + '"'
+
         if self.match_type == "phrase":
-            # Wrap in quotes for phrase search
-            return f'"{text}"'
-        elif self.match_type == "any":
-            # OR between words
-            words = text.split()
-            return " OR ".join(words)
-        elif self.match_type == "all":
-            # AND between words (implicit in FTS5)
-            words = text.split()
-            return " ".join(words)
-        else:  # match_type == "prefix"
-            # Add asterisk for prefix match
-            if not text.endswith("*"):
-                text = f"{text}*"
-            return text
+            return phrase(text)
+        if self.match_type in ("any", "all"):
+            joiner = " OR " if self.match_type == "any" else " AND "
+            return joiner.join(phrase(word) for word in text.split())
+        if self.match_type == "prefix":
+            return phrase(text.removesuffix("*")) + "*"
+        raise QueryError(f"Unknown text match type: {self.match_type}")
 
 
 @dataclass(slots=True)
@@ -190,33 +186,20 @@ class TimeRange:
         """
         if not range_str or range_str == "-":
             return cls()
-
-        parts = range_str.split("-", maxsplit=1)
-        if len(parts) == 1:
-            # Single date - treat as start
-            return cls(start=datetime.fromisoformat(parts[0]))
-
-        # Handle YYYY-MM-DD format which has internal hyphens
-        # Look for the pattern where we have date-date or date- or -date
-        # Dates are 10 chars: YYYY-MM-DD
-        if len(range_str) >= 21 and range_str[10] == "-":
-            # Format: YYYY-MM-DD-YYYY-MM-DD
-            start_str = range_str[:10]
-            end_str = range_str[11:]
-            start = datetime.fromisoformat(start_str) if start_str else None
-            end = datetime.fromisoformat(end_str) if end_str else None
-            return cls(start=start, end=end)
-        elif len(range_str) == 11 and range_str.endswith("-"):
-            # Format: YYYY-MM-DD-
-            return cls(start=datetime.fromisoformat(range_str[:10]))
-        elif len(range_str) == 11 and range_str.startswith("-"):
-            # Format: -YYYY-MM-DD
-            return cls(end=datetime.fromisoformat(range_str[1:]))
-        else:
-            # Try simple parse
-            start = datetime.fromisoformat(parts[0]) if parts[0] else None
-            end = datetime.fromisoformat(parts[1]) if len(parts) > 1 and parts[1] else None
-            return cls(start=start, end=end)
+        match = re.fullmatch(r"(\d{4}-\d\d-\d\d)?(?:-(\d{4}-\d\d-\d\d)?)?", range_str)
+        if match is None:
+            raise ValueError("Expected YYYY-MM-DD-YYYY-MM-DD, START- or -END")
+        first, last = match.groups()
+        start = datetime.fromisoformat(first) if first else None
+        end = None
+        if last:
+            # Include the whole final UTC date, even for a fractional timestamp.
+            end = datetime.fromisoformat(last).replace(
+                hour=23, minute=59, second=59, microsecond=999999
+            )
+        if start and end and end < start:
+            raise ValueError("The end date precedes the start date")
+        return cls(start=start, end=end)
 
 
 @dataclass(slots=True)
@@ -225,7 +208,7 @@ class SpeakerQuery:
 
     Attributes:
         speaker_ids: List of speaker IDs to include.
-        exclude: If True, exclude these speakers instead of including.
+        exclude: If True, omit these IDs and retain segments without a speaker ID.
     """
 
     speaker_ids: list[str] = field(default_factory=list)
@@ -273,10 +256,14 @@ class DateRangeQuery:
     Attributes:
         after: Only include transcripts ingested after this datetime (ISO format).
         before: Only include transcripts ingested before this datetime (ISO format).
+        include_after: Also include the lower bound.
+        include_before: Also include the upper bound.
     """
 
     after: str | None = None
     before: str | None = None
+    include_after: bool = False
+    include_before: bool = False
 
 
 # =============================================================================
@@ -301,6 +288,7 @@ class StoreQuery:
         offset: Number of results to skip (default: 0).
         order_by: Column to order by (default: 'start_time').
         order_desc: If True, order descending (default: False).
+        tags: Require every specified recording tag.
 
     Example:
         >>> query = StoreQuery(
@@ -320,6 +308,7 @@ class StoreQuery:
     offset: int = 0
     order_by: str = "start_time"
     order_desc: bool = False
+    tags: list[str] = field(default_factory=list)
 
     def is_empty(self) -> bool:
         """Check if query has no filters (would return all results).
@@ -334,6 +323,7 @@ class StoreQuery:
             and self.transcripts is None
             and self.semantic is None
             and self.date_range is None
+            and not self.tags
         )
 
 
