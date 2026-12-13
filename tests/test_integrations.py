@@ -11,6 +11,9 @@ Tests cover:
 from __future__ import annotations
 
 import asyncio
+import math
+import os
+from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -547,10 +550,26 @@ class TestRAGExporter:
 class TestRAGExporterWithEmbeddings:
     """Tests for RAGExporter with embeddings (requires sentence-transformers)."""
 
+    @pytest.fixture
+    def encoder_library(self, monkeypatch):
+        if os.environ.get("SLOWER_WHISPER_TEST_EMBEDDINGS") == "1":
+            import sentence_transformers
+
+            # The CLI reloads the encoder. Force CPU there too, even on hosts with MPS.
+            monkeypatch.setattr(
+                sentence_transformers,
+                "SentenceTransformer",
+                partial(sentence_transformers.SentenceTransformer, device="cpu"),
+            )
+            return sentence_transformers
+        return pytest.importorskip("sentence_transformers")
+
     @pytest.mark.slow
-    def test_local_encoder_uses_complete_ordered_chunks(self, tmp_path: Path) -> None:
+    def test_local_encoder_uses_complete_ordered_chunks(
+        self, tmp_path: Path, encoder_library
+    ) -> None:
         """Run the optional embedding library offline with an explicit local vocabulary."""
-        st = pytest.importorskip("sentence_transformers")
+        st = encoder_library
         from transcription import cli, writers
 
         try:
@@ -589,8 +608,10 @@ class TestRAGExporterWithEmbeddings:
         assert [c.embedding for c in chunks] == model.encode(["one two", "three four"]).tolist()
 
     @pytest.mark.slow
-    def test_static_embedding_has_no_fixed_input_window(self, tmp_path: Path) -> None:
-        st = pytest.importorskip("sentence_transformers")
+    def test_static_embedding_has_no_fixed_input_window(
+        self, tmp_path: Path, encoder_library
+    ) -> None:
+        st = encoder_library
         import torch
         from tokenizers import Tokenizer, models, pre_tokenizers
 
@@ -615,10 +636,10 @@ class TestRAGExporterWithEmbeddings:
     @pytest.mark.slow
     @pytest.mark.parametrize("saved_limit", [False, True])
     def test_model_window_keeps_the_last_segment_in_the_index(
-        self, tmp_path: Path, saved_limit: bool
+        self, tmp_path: Path, saved_limit: bool, encoder_library
     ) -> None:
         """A real local transformer would otherwise silently truncate the distinguishing word."""
-        st = pytest.importorskip("sentence_transformers")
+        st = encoder_library
         import torch
         from transformers import BertConfig, BertModel, BertTokenizerFast
 
@@ -642,6 +663,8 @@ class TestRAGExporterWithEmbeddings:
         if saved_limit:
             encoder = st.SentenceTransformer(str(tmp_path), device="cpu")
             if not hasattr(encoder[0], "processing_kwargs"):
+                if os.environ.get("SLOWER_WHISPER_TEST_EMBEDDINGS") == "1":
+                    pytest.fail("The pinned encoder must support saved preprocessing settings")
                 pytest.skip("This encoder version cannot save per-modality settings")
             encoder[0].processing_kwargs = {"text": {"max_length": 16}}
             tmp_path = tmp_path / "saved"
@@ -665,24 +688,29 @@ class TestRAGExporterWithEmbeddings:
 
     @pytest.mark.slow
     @pytest.mark.requires_models
+    @pytest.mark.usefixtures("encoder_library")
     def test_embedding_generation(self, sample_transcript: Transcript) -> None:
-        """Test embedding generation when enabled."""
-        try:
-            import sentence_transformers  # noqa: F401
-        except ImportError:
-            pytest.skip("sentence-transformers not installed")
-
-        config = RAGExporterConfig(
-            chunking_strategy=ChunkingStrategy.BY_SEGMENT,
-            include_embeddings=True,
-            embedding_model="all-MiniLM-L6-v2",
-        )
+        """The default encoder has room for 254 words of one token and two special tokens."""
+        config = RAGExporterConfig(include_embeddings=True)
         exporter = RAGExporter(config)
-        bundle = exporter.export(sample_transcript)
+        prefix = " ".join(["hello"] * 254)
+        source = Transcript(
+            "local.wav", "en", [Segment(0, 0, 1, prefix), Segment(1, 1, 2, "goodbye")]
+        )
+        chunks = exporter.export(source).chunks
+        if os.environ.get("SLOWER_WHISPER_TEST_EMBEDDINGS") == "1":
+            assert exporter._get_embedding_model().device.type == "cpu"
+        assert [chunk.metadata["segment_ids"] for chunk in chunks] == [[0], [1]]
+        assert [chunk.text for chunk in chunks] == [prefix, "goodbye"]
+        for chunk in chunks:
+            assert chunk.embedding is not None and len(chunk.embedding) == 384
+            assert all(math.isfinite(value) for value in chunk.embedding)
+        assert chunks[0].embedding != chunks[1].embedding
 
-        for chunk in bundle.chunks:
-            assert chunk.embedding is not None
-            assert len(chunk.embedding) > 0  # Model produces 384-dim vectors
+        config.chunking_strategy = ChunkingStrategy.BY_SEGMENT
+        chunks = exporter.export(sample_transcript).chunks
+        assert [chunk.text for chunk in chunks] == [s.text for s in sample_transcript.segments]
+        assert all(chunk.embedding and len(chunk.embedding) == 384 for chunk in chunks)
 
 
 # =============================================================================

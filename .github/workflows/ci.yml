@@ -449,24 +449,8 @@ jobs:
       - name: Check heavy test collection
         run: uv run pytest --collect-only -q -m "heavy" --strict-markers --strict-config
 
-      - name: Verify both experimental speaker models on CPU when identity changes
-        env:
-          PUSH_BASE: ${{ github.event.before }}
-          OMP_NUM_THREADS: "2"
-          MKL_NUM_THREADS: "2"
-        run: |
-          # PR checkouts use the merge's first parent. A push can contain several commits.
-          base="$PUSH_BASE"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then base=HEAD^; fi
-          if [[ -n "$base" ]] && git cat-file -e "$base^{commit}" 2>/dev/null &&
-             git diff --quiet "$base" HEAD -- 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py \
-               'transcription/benchmark/voice*.py' transcription/cli_commands/voice_evaluation.py \
-               'tests/test_voice*.py' benchmarks/generate_voice_smoke.py scripts/check_speaker_models.sh; then
-            exit 0
-          fi
-          bash scripts/check_speaker_models.sh
-
       - name: Prepare verified model inputs
+        id: models
         uses: ./.github/actions/test-models
         with:
           populate: 'true'
@@ -485,31 +469,31 @@ jobs:
       # Keep collecting diagnostics if another suite fails. Each pytest process
       # starts with the same locked dependencies and its own fresh interpreter.
       - name: Run integration tests
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         run: |
           uv run --no-sync pytest tests/test_*integration*.py -v \
             --tb=short --junitxml="$RUNNER_TEMP/integration.xml"
 
       - name: Run library BDD scenarios
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         run: |
           uv run --no-sync pytest tests/steps/ -v -m "not slow and not requires_gpu" \
             --tb=short --junitxml="$RUNNER_TEMP/bdd-library.xml"
 
       - name: Run API BDD scenarios (smoke)
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         run: |
           uv run --no-sync pytest features/ -v -m "api and smoke" \
             --tb=short --junitxml="$RUNNER_TEMP/bdd-api-smoke.xml"
 
       - name: Run API BDD scenarios (functional)
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         run: |
           uv run --no-sync pytest features/ -v -m "api and functional" \
             --tb=short --junitxml="$RUNNER_TEMP/bdd-api-functional.xml"
 
       - name: Upload integration results
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-results
@@ -517,7 +501,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload bdd-library results
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bdd-library-results
@@ -525,12 +509,57 @@ jobs:
           if-no-files-found: error
 
       - name: Upload bdd-api results
-        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.models.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bdd-api-results
           path: ${{ runner.temp }}/bdd-api-*.xml
           if-no-files-found: error
+
+      - name: Select optional CPU checks
+        id: affected
+        if: ${{ !cancelled() && steps.environment.outcome == 'success' }}
+        env:
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          # PR checkouts use the merge's first parent. A push can contain several commits.
+          base="$PUSH_BASE"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then base=HEAD^; fi
+          affected() {
+            [[ -z "$base" ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null ||
+              ! git diff --quiet "$base" HEAD -- "$@"
+          }
+          if affected 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py \
+            'transcription/benchmark/voice*.py' transcription/cli_commands/voice_evaluation.py \
+            'tests/test_voice*.py' benchmarks/generate_voice_smoke.py scripts/check_speaker_models.sh; then
+            echo "speakers=true" >> "$GITHUB_OUTPUT"
+          fi
+          if affected transcription/cli.py transcription/integrations/{rag_export,cli,_embedding_window,_rag_topics}.py \
+            transcription/chunking.py tests/test_{integrations,embedding_models,rag_command}.py \
+            scripts/{check_embedding_models.py,prepare_benchmark_model.py,minilm.sha256} pyproject.toml uv.lock; then
+            echo "embeddings=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Only these steps need network access for their separate model inputs.
+      - name: Check speaker models on CPU
+        if: ${{ !cancelled() && steps.affected.outputs.speakers == 'true' }}
+        env:
+          HF_HUB_OFFLINE: "0"
+          OMP_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+        run: bash scripts/check_speaker_models.sh
+
+      - name: Check embedding models on CPU
+        if: ${{ !cancelled() && steps.affected.outputs.embeddings == 'true' }}
+        env:
+          HF_HUB_OFFLINE: "0"
+          OMP_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+        # Use the text stack alone. The dev extra brings in a TorchCodec build for FFmpeg 4–7.
+        run: |
+          uv run --locked --isolated --python 3.12 --extra semantic-local \
+            --with 'sentence-transformers==5.5.1' --with 'pytest==9.2.0' --with 'pytest-asyncio==1.5.0' \
+            python -m scripts.check_embedding_models
 
   # One report per run. Gate mode reuses the same ASR measurement and still reports timings.
   benchmark:

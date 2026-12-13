@@ -25,8 +25,14 @@ def read_manifest(
 
     hashes: dict[str, str] = {}
     for line in entries.splitlines():
-        match = re.fullmatch(r"([a-f0-9]{64})  ([a-z_.]+)", line)
-        if not match or match[2] in hashes:
+        match = re.fullmatch(r"([a-f0-9]{64})  (.+)", line)
+        if (
+            not match
+            or match[2] in hashes
+            or not all(
+                re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part) for part in match[2].split("/")
+            )
+        ):
             raise ValueError("Invalid or duplicate benchmark digest")
         hashes[match[2]] = match[1]
     if hashes.keys() != files:
@@ -63,8 +69,14 @@ def prepare_snapshot(cache: Path, repo_id: str, revision: str, hashes: dict[str,
     repo = cache / ("models--" + repo_id.replace("/", "--"))
     snapshot = repo / "snapshots" / revision
     snapshot.mkdir(parents=True, exist_ok=True)
-    if {path.name for path in snapshot.iterdir()} - hashes.keys():
-        raise ValueError(f"Unexpected file in the snapshot for {repo_id}")
+    # Encoders can have nested modules, such as MiniLM's pooling configuration.
+    directories = {parent for name in hashes for parent in Path(name).parents}
+    for path in snapshot.rglob("*"):
+        relative = path.relative_to(snapshot)
+        if relative in directories and path.is_dir() and not path.is_symlink():
+            continue
+        if relative.as_posix() not in hashes or path.is_dir():
+            raise ValueError(f"Unexpected file in the snapshot for {repo_id}")
 
     fetched = 0
     with TemporaryDirectory(dir=repo) as staging:
@@ -75,6 +87,7 @@ def prepare_snapshot(cache: Path, repo_id: str, revision: str, hashes: dict[str,
             candidate = _fetch(repo_id, revision, name, Path(staging))
             if not _matches(candidate, digest):
                 raise ValueError(f"SHA-256 mismatch for {repo_id} input {name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
             candidate.replace(target)
             fetched += 1
 

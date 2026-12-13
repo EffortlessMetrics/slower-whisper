@@ -90,6 +90,30 @@ on a push to `main` saves these snapshots. To review a changed model, check
 the exact upstream revision and digests, then compare real inference results
 on the same recordings. Gated models have their own evaluation.
 
+### Optional retrieval model
+
+Changes to the retrieval exporter, CLI routing, embedding tests, model preparation
+or dependency files run the [CPU embedding checks](../scripts/check_embedding_models.py).
+Manual CI runs exercise both the speaker and embedding checks in separate steps
+after the regular suites. A failure in either check fails the job. The text
+check uses an isolated environment because the development extra pulls in
+TorchCodec 0.7, which cannot load FFmpeg 8 on current Ubuntu runners.
+To run all five cases with the same locked PyTorch and Transformers, use
+
+```bash
+uv run --locked --isolated --python 3.12 --extra semantic-local \
+  --with 'sentence-transformers==5.5.1' --with 'pytest==9.2.0' --with 'pytest-asyncio==1.5.0' \
+  python -m scripts.check_embedding_models
+```
+
+The first run needs about 92 MB for the public [MiniLM snapshot](../scripts/minilm.sha256).
+The script checks ten files under `$SLOWER_WHISPER_CACHE_ROOT/embeddings`
+(default `~/.cache/slower-whisper/embeddings`) and runs inference offline.
+The default encoder test fills the 256-token input window and checks that the
+next segment gets its own 384-dimensional vector and citation. The other
+tests use locally constructed encoders to check ordering, static embeddings
+and saved input limits. These checks do not measure retrieval quality.
+
 ## CI modes
 
 ### Local checks without downloaded models
