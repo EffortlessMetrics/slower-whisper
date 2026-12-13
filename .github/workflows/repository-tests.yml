@@ -25,9 +25,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Install full repository environment
         run: uv sync --locked --python 3.12 --extra dev --extra api

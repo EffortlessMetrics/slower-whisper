@@ -45,8 +45,7 @@ jobs:
           set -euo pipefail
           python scripts/publication.py verify-public --index "$INDEX" --commit "$GITHUB_SHA" \
             --version "$PACKAGE_VERSION" --sha256 "$MANIFEST_SHA256" --output downloads
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+          bash .github/scripts/install-audio-tools.sh
           uv python install 3.12 3.13
           for version in 3.12 3.13; do
             python scripts/check_installed_surface.py --dist downloads --commit "$GITHUB_SHA" \

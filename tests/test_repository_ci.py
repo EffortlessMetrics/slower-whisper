@@ -99,3 +99,29 @@ def test_optional_cpu_checks_run_independently_after_the_reports():
         if output == "embeddings":
             assert "--isolated" in step["run"] and "--extra semantic-local" in step["run"]
             assert "--extra dev" not in step["run"]
+
+
+def test_audio_dependencies_use_the_runner_setup_after_checkout():
+    helper = ".github/scripts/install-audio-tools.sh"
+    users = set()
+    for path in WORKFLOWS.glob("*.yml"):
+        for job in workflow(path.name)["jobs"].values():
+            checked_out = False
+            for step in job.get("steps", []):
+                if step.get("uses", "").startswith("actions/checkout@"):
+                    checked_out = True
+                command = step.get("run", "")
+                assert "apt-get install -y ffmpeg" not in command, path
+                if f"bash {helper}" in command:
+                    assert checked_out and "continue-on-error" not in step, path
+                    assert job["runs-on"].startswith("ubuntu-"), path
+                    users.add(path.stem)
+
+    assert (WORKFLOWS.parents[1] / helper).is_file()
+    assert {
+        "ci",
+        "repository-tests",
+        "provenance-receipt-contract",
+        "artifact-installed-public-surface",
+        "verify-publication",
+    } <= users
