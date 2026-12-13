@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING or __package__:
+    from .check_recording_workflow import check_recording_workflow
     from .qualify_artifacts import PROJECT, ROOT, verify
 else:
+    from check_recording_workflow import check_recording_workflow
     from qualify_artifacts import PROJECT, ROOT, verify
 
 PROFILES = {
@@ -77,6 +79,7 @@ def check_dogfood(executable: Path, work: Path, env: dict[str, str]) -> None:
     if target.read_bytes() != before or replayed != stats:
         raise RuntimeError("Installed file check changed results during offline reuse")
     print("Installed dogfood processed one recording and replayed its report without the source")
+    check_recording_workflow(executable.parent / "slower-whisper", root, env)
 
 
 def check_cli_precision(executable: Path, work: Path, env: dict[str, str]) -> None:

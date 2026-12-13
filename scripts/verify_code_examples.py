@@ -18,6 +18,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = (
     "README.md",
+    "docs/ADVANTAGE_LAYER_QUICKSTART.md",
     "docs/ARCHITECTURE.md",
     "docs/API_QUICK_REFERENCE.md",
     "docs/API_SERVICE.md",

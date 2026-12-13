@@ -25,6 +25,12 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, check tag normalization and extract outcomes through its SDK with controlled responses. Actual cloud calls send text to the provider and require credentials. |
 | `integrations` | Convert a saved transcript into LangChain and LlamaIndex documents. |
 
+The [local review walkthrough](ADVANTAGE_LAYER_QUICKSTART.md) runs nine
+installed commands on the recording from the single-file check. It compares
+the original transcript, stored rows, outcomes, redacted copy and retrieval
+bundle with the model hub offline. The separate integration tests use an
+in-memory HTTP transport for queue persistence and replay.
+
 The base tests also cover transactional store imports, combined queries, CSV
 and JSON Lines with over 10,000 rows and interrupted exports. After completing
 the base checks, the `--real` run adds PyArrow to exercise the optional Parquet
