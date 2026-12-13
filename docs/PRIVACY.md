@@ -32,8 +32,10 @@ slower-whisper validate review/call.json
   before sharing it.
 
 Older reports can include original values and older redacted files can retain
-source text in other fields. Regenerate from the original into a new folder
-before sharing. Upgrading does not change earlier exports.
+source text in other fields. This includes the [example script](REDACTION.md).
+Older builds could also leave part of an address when detections overlapped.
+Regenerate from the original into a new folder before sharing. Upgrading
+does not change earlier exports.
 
 ## Local-First Defaults
 
@@ -62,19 +64,33 @@ Data is transmitted externally only when you explicitly enable these features:
 
 ### Model Downloads
 
-On first use, models are downloaded from HuggingFace Hub and cached locally at `~/.cache/huggingface/`. Subsequent runs use the local cache. No user audio or transcript data is included in download requests.
+Model downloads can contact Hugging Face on first use. The application
+cache defaults to `~/.cache/slower-whisper`. Existing environment overrides
+can point to other locations. Run `slower-whisper cache --show` and check
+[cache management](MODEL_CACHE.md) before clearing anything.
 
 ---
 
 ## Data Retention
 
-slower-whisper does not manage persistent storage of transcripts or audio. Output files are written to paths you specify. You control:
+Removing a project file can leave other copies. Include these locations in
+your access, backup and deletion plan.
 
-- Where transcripts are saved
-- How long they are retained
-- Who has access to output directories
-
-For production deployments, implement retention policies appropriate to your jurisdiction and use case.
+- Project directories can hold source audio, normalized WAV files, transcripts,
+  reports, subtitles and retrieval bundles. Check any indexes created from them.
+- [Conversation store](CLI_REFERENCE.md#command-slower-whisper-store) imports
+  persist in SQLite, by default at `~/.slower-whisper/store.db`. The store
+  and exports can contain original text and speaker labels.
+- The opt-in [speaker registry](SPEAKER_IDENTITY.md#storage-and-retention)
+  stores reusable voice templates in a separate **unencrypted** database.
+  The default is `~/.slower-whisper/speaker_registry.db`. Profiles persist
+  until explicitly deleted. Deleting a profile leaves prior exports,
+  annotated transcripts and backups unchanged.
+- The optional [measurement cache](CONFIGURATION.md#reuse-segment-measurements)
+  retains features derived from recordings. Use a private cache root.
+- A [webhook retry file](CLI_REFERENCE.md#command-slower-whisper-webhook)
+  selected with `--dead-letter-path` can contain the destination URL and
+  complete failed event payloads.
 
 ---
 
@@ -116,4 +132,4 @@ The project's CI pipeline includes automated scanning:
 ## Questions
 
 For security concerns, see [SECURITY.md](../SECURITY.md).
-For general questions, open a GitHub discussion.
+For reproducible bugs, [open an issue](https://github.com/EffortlessMetrics/slower-whisper/issues/new) with synthetic input. Keep recordings, transcripts and credentials out of public reports.

@@ -259,15 +259,13 @@ class TestRedactor:
 
         matches = [
             PIIMatch(type=PIIType.EMAIL, start=7, end=23, value="john@example.com"),
-            PIIMatch(type=PIIType.PHONE, start=40, end=52, value="555-123-4567"),
+            PIIMatch(type=PIIType.PHONE, start=39, end=51, value="555-123-4567"),
         ]
         text = "Email: john@example.com, Phone number: 555-123-4567"
         result = redactor.redact(text, matches)
 
-        assert "[REDACTED:EMAIL]" in result.redacted
-        assert "[REDACTED:PHONE]" in result.redacted
-        assert "john@example.com" not in result.redacted
-        assert "555-123-4567" not in result.redacted
+        assert result.redacted == "Email: [REDACTED:EMAIL], Phone number: [REDACTED:PHONE]"
+        assert result.redaction_map["555-123-4567"] == "[REDACTED:PHONE]"
 
     def test_empty_matches(self) -> None:
         """No matches returns original text."""
@@ -540,8 +538,8 @@ class TestConsistentHashing:
         """Different emails produce different hashes."""
         redactor = Redactor(mode=RedactionMode.HASH, hash_salt="fixed_salt")
 
-        match1 = PIIMatch(type=PIIType.EMAIL, start=0, end=15, value="user1@test.com")
-        match2 = PIIMatch(type=PIIType.EMAIL, start=0, end=15, value="user2@test.com")
+        match1 = PIIMatch(type=PIIType.EMAIL, start=0, end=14, value="user1@test.com")
+        match2 = PIIMatch(type=PIIType.EMAIL, start=0, end=14, value="user2@test.com")
 
         result1 = redactor.redact("user1@test.com", [match1])
         result2 = redactor.redact("user2@test.com", [match2])

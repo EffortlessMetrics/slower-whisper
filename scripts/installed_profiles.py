@@ -28,6 +28,8 @@ _BASE = (
     "test_compat_contract.py",
     "test_api.py",
     "test_redacted_files.py",
+    "test_redaction_spans.py",
+    "test_redaction_example.py",
     "test_asr_engine.py",
     "test_asr_vad_negotiation.py",
     "test_streaming_pcm.py",

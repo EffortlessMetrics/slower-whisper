@@ -4,7 +4,7 @@ Turn recordings into timestamped transcripts, subtitles and schema-v2 JSON. Run 
 
 This branch contains the **v2 release candidate**. The [installed product checks](docs/INSTALLED_PRODUCT.md) cover Linux on Python 3.12 and 3.13. A published package may lag behind this branch. See [release qualification](docs/releases/RECOVERY.md) for the checks and remaining publication steps.
 
-> **Using earlier redacted exports?** They can retain original text and their reports can contain the values removed from view. Keep both private. Use a build with [the redaction fix](https://github.com/EffortlessMetrics/slower-whisper/pull/757) to regenerate from the originals into a new folder. [Review the files](docs/PRIVACY.md) before sharing.
+> **Using earlier redacted exports or the example script?** They can retain original text, including part of an address where matches overlap. Older reports can contain the values removed from view. Keep these files private. [Regenerate from the originals](docs/REDACTION.md) with the current candidate in a new folder and [review the files](docs/PRIVACY.md) before sharing.
 
 [![CI](https://github.com/EffortlessMetrics/slower-whisper/actions/workflows/ci.yml/badge.svg)](https://github.com/EffortlessMetrics/slower-whisper/actions/workflows/ci.yml)
 [![Verify](https://github.com/EffortlessMetrics/slower-whisper/actions/workflows/verify.yml/badge.svg)](https://github.com/EffortlessMetrics/slower-whisper/actions/workflows/verify.yml)
