@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 
 from transcription import cli, writers
@@ -12,6 +13,7 @@ from transcription.integrations.rag_export import (
     RAGBundle,
     RAGExporter,
     RAGExporterConfig,
+    export_transcript_to_rag,
 )
 from transcription.models import Segment, Transcript
 
@@ -43,6 +45,99 @@ def export(transcript, strategy, window=30.0):
 
 def ids(bundle):
     return [chunk.metadata["segment_ids"] for chunk in bundle.chunks]
+
+
+def test_rag_default_budget_counts_joined_words_once():
+    # Independent rounding on one-word segments would let all 400 through.
+    doc = Transcript("lecture.wav", "en", [Segment(i, i, i + 1, " x ") for i in range(400)])
+    result = RAGExporter().export(doc)
+    assert ids(result) == [list(range(394)), list(range(394, 400))]
+    assert [c.metadata["token_count_estimate"] for c in result.chunks] == [512, 7]
+    assert " ".join(c.text for c in result.chunks) == " ".join(["x"] * 400)
+    assert result.metadata["max_chunk_tokens"] == 512
+
+
+@pytest.mark.parametrize("strategy", ["by_speaker_turn", "by_time", "by_topic"])
+def test_bounded_groups_preserve_local_evidence_and_oversized_segments(strategy):
+    doc = fixture()
+    doc.segments[0].text = "one two three"
+    doc.segments[1].text = "four five six seven"
+    doc.segments[1].audio_state = {
+        "outcomes": [{"label": "question"}],
+        "prosody": {"pitch_median_hz": 155},
+    }
+    doc.annotations = {"topics": [{"name": "Opening"}, {"name": "Detail", "start": 1, "end": 2}]}
+    cfg = RAGExporterConfig.from_dict({"max_chunk_tokens": 3, "chunking_strategy": strategy})
+    bundle = RAGExporter(cfg).export(doc)
+    expected = [[2], [4], [6], [8]] if strategy == "by_speaker_turn" else [[2], [4], [6, 8]]
+    if strategy == "by_topic":
+        expected.append([4])
+        assert [c.metadata["topic"] for c in bundle.chunks] == ["Opening"] * 3 + ["Detail"]
+    assert ids(bundle) == expected
+    assert [c.id for c in bundle.chunks] == [f"chunk_{i:03d}" for i in range(len(expected))]
+    first, second = bundle.chunks[:2]
+    assert "outcomes" not in first.metadata and "audio_state" not in first.metadata
+    assert second.metadata["audio_state"] == {"avg_pitch_hz": 155}
+    assert second.metadata["outcomes"] == [{"segment_id": 4, "label": "question"}]
+    assert second.metadata["token_count_estimate"] == 5
+    assert second.metadata["start_time"] == 1 and second.metadata["end_time"] == 2
+    assert second.text == "four five six seven"
+
+
+def test_cli_and_convenience_budget_agree_and_preserve_prior_output(tmp_path):
+    source = save(tmp_path)
+    path = tmp_path / "out.json"
+    cli_args = ["rag", str(source), "-o", str(path), "--max-chunk-tokens"]
+    assert cli.main([*cli_args, "1"]) == 0
+    before = path.read_bytes()
+    assert cli.main([*cli_args, "0"]) == 1
+    assert path.read_bytes() == before
+    cli_bundle = RAGBundle.load(path)
+    direct = export_transcript_to_rag(fixture(), tmp_path / "other.json", max_chunk_tokens=1)
+    assert ids(direct) == ids(cli_bundle) == [[2], [4], [6], [8]]
+    assert cli_bundle.metadata["max_chunk_tokens"] == 1
+
+
+@pytest.mark.parametrize("limit", [True, 0, -1, 1.5, "5", None])
+def test_invalid_budget_is_rejected_even_on_empty_input(limit):
+    with pytest.raises(ValueError, match="max_chunk_tokens"):
+        RAGExporter(RAGExporterConfig(max_chunk_tokens=limit)).export(Transcript("empty", "en", []))
+
+
+def test_one_embedding_per_split_with_no_loss_or_reordering():
+    class Encoder:
+        def encode(self, texts, *, convert_to_numpy):
+            assert convert_to_numpy and texts == ["Café", "yes", "okay", "done"]
+            return np.arange(8, dtype=np.float32).reshape(4, 2)
+
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True, max_chunk_tokens=1))
+    exporter._embedding_model = Encoder()
+    chunks = exporter.export(fixture()).chunks
+    assert [c.embedding for c in chunks] == [[0, 1], [2, 3], [4, 5], [6, 7]]
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        np.zeros(3),
+        np.zeros((3, 0)),
+        np.zeros((3, 1, 2)),
+        np.zeros((2, 1)),
+        np.array([[False]] * 3),
+        np.array([["bad"]] * 3),
+        np.array([[1], [2], [np.nan]]),
+        np.array([[np.inf], [2], [3]]),
+    ],
+)
+def test_bad_encoder_never_returns_a_partial_or_unusable_bundle(output):
+    class Encoder:
+        def encode(self, *args, **kwargs):
+            return output
+
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True))
+    exporter._embedding_model = Encoder()
+    with pytest.raises(ValueError, match="embedding"):
+        exporter.export(fixture())
 
 
 def test_default_name_and_turn_boundaries_round_trip(tmp_path):

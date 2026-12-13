@@ -548,6 +548,43 @@ class TestRAGExporterWithEmbeddings:
     """Tests for RAGExporter with embeddings (requires sentence-transformers)."""
 
     @pytest.mark.slow
+    def test_local_encoder_uses_complete_ordered_chunks(self, tmp_path: Path) -> None:
+        """Run the optional embedding library offline with an explicit local vocabulary."""
+        st = pytest.importorskip("sentence_transformers")
+        from transcription import cli, writers
+
+        model = st.SentenceTransformer(
+            modules=[st.models.BoW(vocab=["one", "two", "three", "four"])], device="cpu"
+        )
+        directory = tmp_path / "encoder"
+        model.save(str(directory))
+        source = tmp_path / "meeting.json"
+        segments = [
+            Segment(i, i, i + 1, word) for i, word in enumerate("one two three four".split())
+        ]
+        writers.write_json(Transcript("meeting.wav", "en", segments), source)
+        assert (
+            cli.main(
+                [
+                    "rag",
+                    str(source),
+                    "--embed",
+                    "--embedding-model",
+                    str(directory),
+                    "--max-chunk-tokens",
+                    "2",
+                ]
+            )
+            == 0
+        )
+        chunks = RAGBundle.load(tmp_path / "meeting_rag.json").chunks
+        assert [c.text for c in chunks] == ["one two", "three four"]
+        assert [c.metadata["segment_ids"] for c in chunks] == [[0, 1], [2, 3]]
+        assert chunks[0].embedding != chunks[1].embedding
+        assert [c.embedding for c in chunks] == model.encode(["one two", "three four"]).tolist()
+
+    @pytest.mark.slow
+    @pytest.mark.requires_models
     def test_embedding_generation(self, sample_transcript: Transcript) -> None:
         """Test embedding generation when enabled."""
         try:
