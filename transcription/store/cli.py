@@ -15,7 +15,7 @@ Example usage:
     slower-whisper store list --limit 20 --format json
     slower-whisper store export --format csv --output conversations.csv
     slower-whisper store actions list --status open
-    slower-whisper store actions complete abc123
+    slower-whisper store actions complete 12
     slower-whisper store stats
 """
 
@@ -382,7 +382,7 @@ def build_store_parser(subparsers: argparse._SubParsersAction) -> None:
     add_store_arg(p_actions_list)
     p_actions_list.add_argument(
         "--status",
-        choices=["open", "completed"],
+        choices=[status.value for status in ActionStatus],
         default=None,
         help="Filter by status (default: all).",
     )
@@ -401,7 +401,7 @@ def build_store_parser(subparsers: argparse._SubParsersAction) -> None:
     p_actions_complete.add_argument(
         "id",
         type=str,
-        help="ID of the action item to complete.",
+        help="Decimal ID from store actions list.",
     )
     add_store_arg(p_actions_complete)
 

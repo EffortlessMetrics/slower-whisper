@@ -76,11 +76,12 @@ class ExportError(StoreError):
 
 
 class ActionStatus(str, Enum):
-    """Status of an action item."""
+    """Status of an action item. UNKNOWN is a read-only legacy value."""
 
     OPEN = "open"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
+    UNKNOWN = "unknown"
 
 
 class DuplicateHandling(str, Enum):
@@ -439,7 +440,7 @@ class ActionItemRow(TypedDict, total=False):
         confidence: Detection confidence.
         segment_ids: List of segment indices.
         pattern: Regex pattern that matched.
-        status: Current status.
+        status: Raw status. Older records can have unrecognized text, bytes or a missing value.
         created_at: When action was created.
         updated_at: When status was last updated.
         file_name: Source file name.
@@ -454,7 +455,7 @@ class ActionItemRow(TypedDict, total=False):
     confidence: float | None
     segment_ids: list[int]
     pattern: str | None
-    status: str
+    status: str | bytes | None
     created_at: str | None
     updated_at: str | None
     file_name: str
@@ -566,7 +567,7 @@ class ActionItem:
     status: ActionStatus
     source_entry_id: str
     source_file: str
-    created_at: datetime
+    created_at: datetime | None
     completed_at: datetime | None = None
     assignee: str | None = None
     due_date: datetime | None = None
@@ -574,17 +575,23 @@ class ActionItem:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dictionary."""
+        metadata = self.metadata
+        stored = metadata.get("stored_status")
+        if isinstance(stored, bytes):
+            # SQLite can return a BLOB even for a TEXT column. Preserve the
+            # bytes on the Python object and distinguish them from text in JSON.
+            metadata = metadata | {"stored_status": {"type": "blob", "hex": stored.hex()}}
         return {
             "id": self.id,
             "text": self.text,
             "status": self.status.value,
             "source_entry_id": self.source_entry_id,
             "source_file": self.source_file,
-            "created_at": self.created_at.isoformat(),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "assignee": self.assignee,
             "due_date": self.due_date.isoformat() if self.due_date else None,
-            "metadata": self.metadata,
+            "metadata": metadata,
         }
 
 

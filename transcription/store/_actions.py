@@ -9,6 +9,8 @@ from typing import Any
 
 from .types import ActionItem, ActionItemRow, ActionStatus
 
+_STATUSES = tuple(status.value for status in ActionStatus if status != ActionStatus.UNKNOWN)
+
 # Old databases can contain malformed JSON, scalars, objects or mixed arrays.
 # json_each gives array elements integer keys. Check the JSON and SQLite
 # types before comparison so booleans, numeric strings and reals cannot match.
@@ -50,7 +52,11 @@ def actions(
     if transcript_id:
         page += " AND ai.transcript_id = ?"
         params.append(transcript_id)
-    if status:
+    if status == ActionStatus.UNKNOWN:
+        marks = ", ".join("?" for _ in _STATUSES)
+        page += f" AND (ai.status IS NULL OR ai.status NOT IN ({marks}))"
+        params.extend(_STATUSES)
+    elif status:
         page += " AND ai.status = ?"
         params.append(status)
     order = "ORDER BY ai.created_at DESC, ai.id DESC"
@@ -86,20 +92,62 @@ def actions(
     ]
 
 
+def action_number(value: object) -> int | None:
+    """Parse the printed ID or accept an integer supplied directly in Python."""
+    if type(value) is int:
+        return value
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+        return None
+    digits = value.lstrip("0")
+    return int(digits) if 0 < len(digits) <= 19 else None
+
+
+def update_status(cursor: sqlite3.Cursor, action_id: int, status: str) -> bool:
+    """Change a single action, preserving the transition time on retries."""
+    if type(action_id) is not int or not 0 < action_id < 2**63:
+        return False
+    if status not in _STATUSES:
+        raise ValueError("Action status must be one of " + ", ".join(_STATUSES))
+    cursor.execute(
+        """
+        UPDATE action_items SET status = ?, updated_at = datetime('now')
+        WHERE id = ? AND status IS NOT ?
+        """,
+        (status, action_id, status),
+    )
+    if cursor.rowcount:
+        return True
+    # An idempotent retry succeeds without rewriting the full-text index.
+    return (
+        cursor.execute("SELECT 1 FROM action_items WHERE id = ?", (action_id,)).fetchone()
+        is not None
+    )
+
+
+def _stored_time(value: str | None) -> datetime | None:
+    """Never turn a missing or unreadable legacy date into the time of the query."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def legacy_action(row: ActionItemRow) -> ActionItem:
     """Keep the string field empty for an action without a known passage."""
     ids = row["segment_ids"]
+    raw = row["status"]
+    status = ActionStatus(raw) if raw in _STATUSES else ActionStatus.UNKNOWN
     return ActionItem(
         id=str(row["action_id"]),
         text=row["text"],
-        status=ActionStatus(row["status"]),
+        status=status,
         source_entry_id=f"{row['transcript_id']}:{ids[0]}" if ids else "",
         source_file=row["file_name"],
-        created_at=datetime.fromisoformat(row["created_at"])
-        if row["created_at"]
-        else datetime.now(),
-        completed_at=None,
+        created_at=_stored_time(row["created_at"]),
+        completed_at=_stored_time(row["updated_at"]) if status == ActionStatus.COMPLETED else None,
         assignee=row["assignee"],
         due_date=None,
-        metadata={},
+        metadata={"stored_status": raw} if status == ActionStatus.UNKNOWN else {},
     )

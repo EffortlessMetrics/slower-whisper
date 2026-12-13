@@ -43,6 +43,7 @@ _BASE = (
     "test_outcome_requests.py",
     "test_outcome_groups.py",
     "test_store_action_links.py",
+    "test_store_action_status.py",
     "test_store_blank_text.py",
     "test_store_ingestion.py",
     "test_store_queries.py",
