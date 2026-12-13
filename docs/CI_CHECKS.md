@@ -170,8 +170,11 @@ and publication steps.
 [CI](../.github/workflows/ci.yml) calls one [benchmark workflow](../.github/workflows/benchmark.yml). Each runner measures its selection once. The summary, comparison and any candidate baseline use that same run ID.
 
 On Actions, ASR and streaming use the same public base model revision on CPU.
-[Model preparation](../scripts/prepare_benchmark_model.py) checks every required
-file against its [SHA-256 digest](../scripts/benchmark-model.sha256). Missing or damaged files download from the
+The [model manifest](../scripts/benchmark-model.sha256) starts with a link to
+that exact revision followed by four digests. Check a local snapshot with
+`sha256sum --check /path/to/scripts/benchmark-model.sha256` from its directory.
+[Model preparation](../scripts/prepare_benchmark_model.py) verifies the source
+and each required file. Missing or damaged files download from the
 pinned revision. A mismatch stops the run. The runner resolves the verified
 snapshot offline for measurement. Only a successful measurement on a push
 to `main` can populate the shared snapshot cache. The cache contains model
