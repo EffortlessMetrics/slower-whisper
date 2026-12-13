@@ -811,6 +811,8 @@ class CloudLLMSemanticAdapter:
         """
         from .llm_guardrails import LLMGuardrails
 
+        if type(context_window) is not int or context_window < 0:
+            raise ValueError("context_window must be a nonnegative integer")
         self._guardrails = guardrails or LLMGuardrails()
         self._context_window = context_window
         self._max_retries = max_retries
@@ -828,9 +830,8 @@ class CloudLLMSemanticAdapter:
         Returns:
             Tuple of (system_prompt, user_prompt).
         """
-        # Build context string from previous chunks
-        context_str = ""
-        if context.previous_chunks:
+        # A zero-length slice starting at -0 would include the entire history.
+        if self._context_window and context.previous_chunks:
             recent = context.previous_chunks[-self._context_window :]
             context_str = " | ".join(recent)
         else:
@@ -2121,14 +2122,14 @@ def create_adapter(
                  - guardrails: Optional LLMGuardrails instance
                  - temperature: Sampling temperature (default: 0.3)
                  - max_tokens: Max tokens for response (default: 1024)
-                 - context_window: Number of previous chunks for context (default: 3)
+                 - context_window: Previous chunks to include (default: 3, zero omits history)
                  For "anthropic":
                  - api_key: Anthropic API key (or use ANTHROPIC_API_KEY env)
                  - model: Model to use (default: "claude-sonnet-4-20250514")
                  - guardrails: Optional LLMGuardrails instance
                  - temperature: Sampling temperature (default: 0.3)
                  - max_tokens: Max tokens for response (default: 1024)
-                 - context_window: Number of previous chunks for context (default: 3)
+                 - context_window: Previous chunks to include (default: 3, zero omits history)
 
     Returns:
         A SemanticAdapter implementation.

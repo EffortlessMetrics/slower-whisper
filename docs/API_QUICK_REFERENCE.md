@@ -1123,6 +1123,13 @@ When `enable_speaker_stats=True` in enrichment config, stats include:
 
 Semantic annotators add optional semantic tags and intent markers to transcripts. This is a lightweight protocol for plugging in semantic enrichment without modifying the core pipeline.
 
+For chunk adapters, `create_adapter("local")` runs keyword rules on your
+machine. The `openai` and `anthropic` adapters can send the current text,
+speaker ID and the last three entries in `ChunkContext.previous_chunks`
+to the selected provider. Obtain permission before sharing them. Set
+`context_window=0` when constructing a cloud adapter to omit all previous
+chunks. With older releases, leave `previous_chunks` empty as well.
+
 ### SemanticAnnotator Protocol
 
 All semantic annotators implement the `SemanticAnnotator` protocol:
