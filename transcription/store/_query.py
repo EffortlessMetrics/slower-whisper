@@ -46,8 +46,17 @@ _ENTRY_FIELDS = f"""
     t.ingested_at, ({_TAGS}) AS tags,
     (SELECT json_group_array(label) FROM ({_TOPICS}) WHERE label IS NOT NULL) AS topics
 """
+_WORDS = """
+    (SELECT json_group_array(json_object(
+        'word', word, 'start', start_time, 'end', end_time,
+        'probability', probability, 'speaker', speaker_id
+    )) FROM (
+        SELECT word, start_time, end_time, probability, speaker_id
+        FROM words WHERE segment_id = s.id ORDER BY word_index
+    )) AS words_json
+"""
 _HIT_FIELDS = """
-    s.id AS segment_id, s.speaker_confidence, t.language, s.audio_state_json
+    s.id AS segment_id, s.speaker_confidence, t.language
 """
 _COMMON = """
     s.transcript_id, s.segment_index, s.start_time, s.end_time, s.text, s.speaker_id, t.file_name
@@ -121,8 +130,18 @@ class Selection:
         *,
         entries: bool = False,
         unlimited: bool = False,
+        annotations: bool = False,
+        words: bool = False,
+        audio: bool = True,
     ) -> Iterator[sqlite3.Row]:
         fields = _ENTRY_FIELDS if entries else _HIT_FIELDS
+        if not entries:
+            if audio:
+                fields += ", s.audio_state_json"
+            if annotations:
+                fields += ", t.annotations_json"
+            if words:
+                fields += ", " + _WORDS
         if self.ranked:
             fields += ", bm25(segments_fts) AS rank"
             if not entries:

@@ -25,6 +25,12 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, check tag normalization and extract outcomes through its SDK with controlled responses. Actual cloud calls send text to the provider and require credentials. |
 | `integrations` | Convert a saved transcript into LangChain and LlamaIndex documents. |
 
+The base tests also cover transactional store imports, combined queries, CSV
+and JSON Lines with over 10,000 rows and interrupted exports. After completing
+the base checks, the `--real` run adds PyArrow to exercise the optional Parquet
+writer on empty and multi-batch inputs and verify the last record of a
+100,003-row export. PyArrow is a separate install for users who need Parquet.
+
 The `public-claim-audit` job checks CLI syntax, public Python signatures and removed commands in the current guides against the verified base wheel. These are installation, device selection and behavior checks. Model accuracy, GPU execution, cloud availability and cross-platform performance need separate evidence. The `docs`, `profiling`, `security` and `dev` profiles support repository tooling.
 
 ## Reading recognition results

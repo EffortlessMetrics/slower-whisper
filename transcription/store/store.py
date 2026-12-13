@@ -20,8 +20,6 @@ Example:
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 import logging
 import os
@@ -33,9 +31,11 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any
 
+from ._export import write_export
 from ._ingest import insert_document, read_document
+from ._query import select
 from ._rows import entries, entry_selection, hits
 from .schema import CHECK_SCHEMA_VERSION_SQL, SCHEMA_V1, SCHEMA_VERSION
 from .types import (
@@ -340,7 +340,7 @@ class SQLiteConversationStore:
         """Search with combined filters, stable ordering, ranking and snippets."""
         if self._conn is None:
             raise StoreError("Store not connected")
-        return list(hits(self._conn, query))
+        return list(hits(self._conn, select(query)))
 
     def _entries(self, criteria: QueryFilter, *, recent: bool = False) -> QueryResult:
         if self._conn is None:
@@ -684,211 +684,79 @@ class SQLiteConversationStore:
         options: ExportOptions | None = None,
         format: str = "jsonl",
     ) -> ExportResult | list[dict[str, Any]]:
-        """Export search results to file or string.
+        """Export a query page or all rows when no query was supplied.
 
-        Args:
-            query: Query to filter results (StoreQuery or legacy QueryFilter).
-            options: Export options.
-            format: Output format hint for legacy API (jsonl, json, csv).
-
-        Returns:
-            ExportResult with data or file path, or list of dicts for legacy API.
+        Calls without options using a legacy filter or no query still return
+        a list. Pass options to write a file or receive an ExportResult.
         """
-        start_time = time.perf_counter_ns()
-        options = options or ExportOptions()
-
-        # Handle legacy QueryFilter
-        if isinstance(query, QueryFilter) or query is None:
-            if query is None:
-                query = QueryFilter(limit=10000)
-            result = self.query(query)
-            return [entry.to_dict() for entry in result.entries]
-
-        # New API with StoreQuery
-        results = self.search(query)
-
-        # Format output
-        if options.format == ExportFormat.JSONL:
-            lines = []
-            for hit in results:
-                # Remove audio_state if not requested
-                hit_dict = dict(hit)
-                if not options.include_audio_state:
-                    hit_dict.pop("audio_state", None)
-                lines.append(json.dumps(hit_dict))
-            data = "\n".join(lines)
-
-        elif options.format == ExportFormat.JSON:
-            output = []
-            for hit in results:
-                hit_dict = dict(hit)
-                if not options.include_audio_state:
-                    hit_dict.pop("audio_state", None)
-                output.append(hit_dict)
-            if options.pretty_print:
-                data = json.dumps(output, indent=2)
-            else:
-                data = json.dumps(output)
-
-        elif options.format == ExportFormat.CSV:
-            output_io = io.StringIO()
-            if results:
-                fieldnames = [
-                    "transcript_id",
-                    "segment_index",
-                    "start_time",
-                    "end_time",
-                    "text",
-                    "speaker_id",
-                    "file_name",
-                ]
-                writer = csv.DictWriter(output_io, fieldnames=fieldnames, extrasaction="ignore")
-                writer.writeheader()
-                for hit in results:
-                    writer.writerow(dict(hit))
-            data = output_io.getvalue()
-
+        if self._conn is None:
+            raise StoreError("Store not connected")
+        if options is None and (isinstance(query, QueryFilter) or query is None):
+            selected = entry_selection(query or QueryFilter())
+            return [
+                entry.to_dict() for entry in entries(self._conn, selected, unlimited=query is None)
+            ]
+        if options is None:
+            options = ExportOptions(format=ExportFormat(format), include_annotations=False)
+        if isinstance(query, QueryFilter):
+            selection = entry_selection(query)
         else:
-            raise StoreError(f"Unsupported format: {options.format}")
+            selection = select(query or StoreQuery())
+        return write_export(
+            self._conn,
+            self.path,
+            selection,
+            options,
+            legacy=isinstance(query, QueryFilter),
+            unlimited=query is None,
+        )
 
-        duration_ms = (time.perf_counter_ns() - start_time) // 1_000_000
-
-        # Write to file if path specified
-        if options.output_path:
-            Path(options.output_path).write_text(data, encoding="utf-8")
-            return ExportResult(
-                status="success",
-                record_count=len(results),
-                output_path=options.output_path,
-                duration_ms=duration_ms,
-            )
-        else:
-            return ExportResult(
-                status="success",
-                record_count=len(results),
-                data=data,
-                duration_ms=duration_ms,
-            )
+    def export_entries(
+        self,
+        *,
+        text: str | None = None,
+        format: ExportFormat = ExportFormat.JSONL,
+        output_path: Path | None = None,
+        stream: IO[str] | None = None,
+    ) -> ExportResult:
+        """Stream all matching entries to a file or text stream, as the CLI does."""
+        if self._conn is None:
+            raise StoreError("Store not connected")
+        if output_path is not None and stream is not None:
+            raise ExportError("Choose either a file or a stream")
+        options = ExportOptions(
+            format=format,
+            output_path=str(output_path) if output_path else None,
+            include_annotations=False,
+        )
+        return write_export(
+            self._conn,
+            self.path,
+            entry_selection(QueryFilter(text=text)),
+            options,
+            legacy=True,
+            unlimited=True,
+            stream=stream,
+        )
 
     def export_parquet(
         self,
         output_path: str,
         query: StoreQuery | None = None,
     ) -> ExportResult:
-        """Export search results to Parquet format.
-
-        This method requires pyarrow to be installed. Parquet is an efficient
-        columnar format suitable for data analysis workflows.
-
-        Args:
-            output_path: Path to write the Parquet file.
-            query: Query to filter results (defaults to all segments).
-
-        Returns:
-            ExportResult with operation status.
-
-        Raises:
-            ImportError: If pyarrow is not installed.
-            ExportError: If export fails.
-        """
-        start_time = time.perf_counter_ns()
-
-        try:
-            import pyarrow as pa
-            import pyarrow.parquet as pq
-        except ImportError as e:
-            raise ImportError(
-                "pyarrow is required for Parquet export. Install with: pip install pyarrow"
-            ) from e
-
-        # Execute query
-        query = query or StoreQuery(limit=100000)  # Large default limit
-        results = self.search(query)
-
-        if not results:
-            # Create empty parquet with schema
-            schema = pa.schema(
-                [
-                    ("segment_id", pa.int64()),
-                    ("transcript_id", pa.string()),
-                    ("segment_index", pa.int64()),
-                    ("start_time", pa.float64()),
-                    ("end_time", pa.float64()),
-                    ("text", pa.string()),
-                    ("speaker_id", pa.string()),
-                    ("speaker_confidence", pa.float64()),
-                    ("file_name", pa.string()),
-                    ("language", pa.string()),
-                    ("rank", pa.float64()),
-                    ("snippet", pa.string()),
-                ]
-            )
-            table = pa.Table.from_pydict({}, schema=schema)
-        else:
-            # Build columns
-            columns: dict[str, list[Any]] = {
-                "segment_id": [],
-                "transcript_id": [],
-                "segment_index": [],
-                "start_time": [],
-                "end_time": [],
-                "text": [],
-                "speaker_id": [],
-                "speaker_confidence": [],
-                "file_name": [],
-                "language": [],
-                "rank": [],
-                "snippet": [],
-            }
-
-            for hit in results:
-                columns["segment_id"].append(hit.get("segment_id"))
-                columns["transcript_id"].append(hit.get("transcript_id"))
-                columns["segment_index"].append(hit.get("segment_index"))
-                columns["start_time"].append(hit.get("start_time"))
-                columns["end_time"].append(hit.get("end_time"))
-                columns["text"].append(hit.get("text"))
-                columns["speaker_id"].append(hit.get("speaker_id"))
-                columns["speaker_confidence"].append(hit.get("speaker_confidence"))
-                columns["file_name"].append(hit.get("file_name"))
-                columns["language"].append(hit.get("language"))
-                columns["rank"].append(hit.get("rank"))
-                columns["snippet"].append(hit.get("snippet"))
-
-            table = pa.Table.from_pydict(columns)
-
-        try:
-            pq.write_table(table, output_path, compression="snappy")
-        except Exception as e:
-            raise ExportError(f"Failed to write Parquet file: {e}") from e
-
-        duration_ms = (time.perf_counter_ns() - start_time) // 1_000_000
-
-        return ExportResult(
-            status="success",
-            record_count=len(results),
-            output_path=output_path,
-            duration_ms=duration_ms,
-        )
+        """Write a typed Parquet file in bounded batches. Requires pyarrow."""
+        return self._export_hits(output_path, query, ExportFormat.PARQUET)
 
     def export_jsonl(self, output_path: str, query: StoreQuery | None = None) -> ExportResult:
-        """Export search results to JSONL format.
+        """Write a query page or every segment, one JSON object per line."""
+        return self._export_hits(output_path, query, ExportFormat.JSONL)
 
-        Convenience method for JSONL export.
-
-        Args:
-            output_path: Path to write the JSONL file.
-            query: Query to filter results.
-
-        Returns:
-            ExportResult with operation status.
-        """
-        options = ExportOptions(format=ExportFormat.JSONL, output_path=output_path)
-        query = query or StoreQuery(limit=100000)
+    def _export_hits(
+        self, output_path: str, query: StoreQuery | None, format: ExportFormat
+    ) -> ExportResult:
+        options = ExportOptions(format=format, output_path=output_path, include_annotations=False)
         result = self.export(query, options=options)
-        if isinstance(result, list):
-            # Legacy API fallback
-            return ExportResult(status="success", record_count=len(result))
+        assert isinstance(result, ExportResult)
         return result
 
     # =========================================================================

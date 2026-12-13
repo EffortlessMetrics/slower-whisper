@@ -44,6 +44,21 @@ def atomic_text(destination: Path, *, newline: str | None = None) -> Iterator[IO
         raise
 
 
+@contextmanager
+def atomic_path(destination: Path) -> Iterator[Path]:
+    """Stage an output for libraries that open and close their own file."""
+    with NamedTemporaryFile(
+        dir=destination.parent, prefix=".slower-whisper-", delete=False
+    ) as handle:
+        temporary = Path(handle.name)
+    try:
+        yield temporary
+        os.replace(temporary, destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def publish_staged(source: Path, destination: Path) -> None:
     """Replace one output atomically even when project directories are separate mounts."""
     try:

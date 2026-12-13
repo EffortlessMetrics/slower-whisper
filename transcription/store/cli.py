@@ -22,12 +22,9 @@ Example usage:
 from __future__ import annotations
 
 import argparse
-import csv
-import io
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 from .store import ConversationStore
 from .types import (
@@ -35,6 +32,7 @@ from .types import (
     ActionStatus,
     ConversationEntry,
     DuplicateHandling,
+    ExportFormat,
     QueryFilter,
     StoreError,
     StoreStats,
@@ -214,39 +212,6 @@ def _format_stats_json(stats: StoreStats) -> str:
     """Format store statistics as JSON."""
     # StoreStats is a TypedDict (dict), so we can serialize it directly
     return json.dumps(stats, indent=2)
-
-
-def _export_jsonl(entries: list[dict[str, Any]]) -> str:
-    """Export entries as JSON Lines format."""
-    lines = [json.dumps(e) for e in entries]
-    return "\n".join(lines)
-
-
-def _export_csv(entries: list[dict[str, Any]]) -> str:
-    """Export entries as CSV format."""
-    if not entries:
-        return ""
-
-    output = io.StringIO()
-    # Flatten nested fields for CSV
-    fieldnames = [
-        "id",
-        "text",
-        "speaker_id",
-        "start_time",
-        "end_time",
-        "source_file",
-        "ingested_at",
-    ]
-    writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
-    writer.writeheader()
-
-    for entry in entries:
-        # Create a flat row
-        row = {k: entry.get(k, "") for k in fieldnames}
-        writer.writerow(row)
-
-    return output.getvalue()
 
 
 def build_store_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -556,59 +521,21 @@ def _handle_list(store: ConversationStore, args: argparse.Namespace) -> int:
 
 
 def _handle_export(store: ConversationStore, args: argparse.Namespace) -> int:
-    """Handle the export subcommand."""
-    # Handle parquet export separately (requires output file)
-    if args.format == "parquet":
-        if not args.output:
-            print("Error: Parquet export requires --output file path", file=sys.stderr)
-            return 1
-
-        try:
-            from .types import StoreQuery, TextQuery
-
-            query = None
-            if args.query:
-                query = StoreQuery(text=TextQuery(args.query), limit=100000)
-
-            result = store.export_parquet(str(args.output), query=query)
-            print(f"Exported {result.record_count} entries to {args.output}")
-            return 0
-        except ImportError:
-            print(
-                "Error: Parquet export requires pyarrow. Install with: pip install pyarrow",
-                file=sys.stderr,
-            )
-            return 1
-        except Exception as e:
-            print(f"Error: {e}", file=sys.stderr)
-            return 1
-
-    # Handle other formats using legacy API (returns list of dicts)
-    query_filter = QueryFilter(text=args.query, limit=10000) if args.query else None
-    export_result = store.export(query=query_filter, format=args.format)
-
-    # The legacy export API with QueryFilter returns a list of dicts
-    # Type narrowing for the union type
-    entries: list[dict[str, Any]]
-    if isinstance(export_result, list):
-        entries = export_result
-    else:
-        # This case happens with StoreQuery input (returns ExportResult)
-        # But we're using QueryFilter here, so this shouldn't occur
-        print(f"Exported {export_result.record_count} entries")
-        return 0
-
-    if args.format == "csv":
-        output = _export_csv(entries)
-    else:  # jsonl
-        output = _export_jsonl(entries)
-
+    """Stream matches to stdout or publish the completed export."""
+    try:
+        result = store.export_entries(
+            text=args.query,
+            format=ExportFormat(args.format),
+            output_path=args.output,
+            stream=None if args.output else sys.stdout,
+        )
+    except ImportError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     if args.output:
-        args.output.write_text(output)
-        print(f"Exported {len(entries)} entries to {args.output}")
-    else:
-        print(output)
-
+        print(f"Exported {result.record_count} entries to {args.output}")
+    elif args.format == "jsonl" and result.record_count:
+        print()
     return 0
 
 

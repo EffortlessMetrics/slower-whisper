@@ -390,6 +390,8 @@ class SegmentHit(TypedDict, total=False):
     rank: float
     snippet: str
     audio_state: dict[str, Any] | None
+    annotations: dict[str, Any]
+    words: list[dict[str, Any]]
 
 
 class TranscriptSummary(TypedDict, total=False):
@@ -646,10 +648,10 @@ class ExportOptions:
     """Options for exporting search results.
 
     Attributes:
-        format: Export format (jsonl, json, csv).
-        include_audio_state: Include audio_state in export.
-        include_annotations: Include semantic annotations in export.
-        include_words: Include word-level alignments in export.
+        format: Export format (jsonl, json, csv or parquet).
+        include_audio_state: Include audio_state in JSON or JSONL search hits.
+        include_annotations: Include transcript annotations in JSON or JSONL search hits.
+        include_words: Include stored word alignments in JSON or JSONL search hits.
         output_path: Path to write export file (if None, returns data).
         pretty_print: For JSON format, use pretty printing.
     """
