@@ -32,6 +32,9 @@ jobs:
       - name: Install full repository environment
         run: uv sync --locked --python 3.12 --extra dev --extra api
 
+      - name: Prepare verified model inputs
+        uses: ./.github/actions/test-models
+
       - name: Verify full non-heavy repository suite
         run: |
           uv run --no-sync pytest -q \

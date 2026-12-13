@@ -1,0 +1,48 @@
+name: Verify public test models
+description: Prepare the pinned speech and emotion inputs before running tests offline.
+inputs:
+  nix:
+    description: Use the repository's Nix development shell instead of the synced environment.
+    default: 'false'
+  populate:
+    description: Allow the designated source CI job to populate the cache on main.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Restore the public snapshots
+      id: restore
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        key: test-models-v1-${{ hashFiles('scripts/*-model.sha256') }}
+        path: |
+          ~/.cache/slower-whisper/whisper/models--Systran--faster-whisper-base/snapshots
+          ~/.cache/slower-whisper/whisper/models--Systran--faster-whisper-tiny/snapshots
+          ~/.cache/slower-whisper/emotion/models--audeering--wav2vec2-large-robust-12-ft-emotion-msp-dim/snapshots
+          ~/.cache/slower-whisper/emotion/models--ehcalabres--wav2vec2-lg-xlsr-en-speech-emotion-recognition/snapshots
+
+    - name: Check each file and resolve the model references
+      shell: bash
+      env:
+        USE_NIX: ${{ inputs.nix }}
+      run: |
+        if [[ "$USE_NIX" == true ]]; then
+          nix develop .# --command uv run --locked --extra dev python -m scripts.prepare_test_models
+        else
+          uv run --no-sync python -m scripts.prepare_test_models
+        fi
+        echo 'HF_HUB_OFFLINE=1' >> "$GITHUB_ENV"
+
+    - name: Save the verified public snapshots
+      if: >-
+        inputs.populate == 'true' && steps.restore.outputs.cache-hit != 'true' &&
+        github.event_name == 'push' && github.ref == 'refs/heads/main'
+      continue-on-error: true
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        key: ${{ steps.restore.outputs.cache-primary-key }}
+        path: |
+          ~/.cache/slower-whisper/whisper/models--Systran--faster-whisper-base/snapshots
+          ~/.cache/slower-whisper/whisper/models--Systran--faster-whisper-tiny/snapshots
+          ~/.cache/slower-whisper/emotion/models--audeering--wav2vec2-large-robust-12-ft-emotion-msp-dim/snapshots
+          ~/.cache/slower-whisper/emotion/models--ehcalabres--wav2vec2-lg-xlsr-en-speech-emotion-recognition/snapshots

@@ -60,6 +60,11 @@ jobs:
       - name: Set up Nix cache
         uses: DeterminateSystems/magic-nix-cache-action@v13
 
+      - name: Prepare verified model inputs
+        uses: ./.github/actions/test-models
+        with:
+          nix: 'true'
+
       - name: Run CI
         env:
           MODE: ${{ inputs.mode || 'full' }}

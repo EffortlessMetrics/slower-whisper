@@ -68,6 +68,23 @@ runs two jobs on pull requests and pushes to `main`.
   environment, checks that the lock still matches and runs all four fast
   checks before the integration tests. A failed check fails the job.
 
+### Public models in CI
+
+The Python matrix, combined contract job, non-heavy suite, Nix CI and quick
+verification use the [same model setup](../.github/actions/test-models/action.yml).
+The [preparation script](../scripts/prepare_test_models.py) checks 14 files
+across the base and tiny ASR checkpoints and both emotion models. Each
+`scripts/*-model.sha256` file names a public repository, revision and file
+digests. Base ASR uses the same manifest as the benchmark.
+
+On a cache miss the runner downloads only missing or invalid files from
+those revisions. A checksum mismatch stops setup. Once verified, the job
+sets `HF_HUB_OFFLINE=1` for the tests. Look for the per-model download
+counts in **Prepare verified model inputs**. Only the combined contract job
+on a push to `main` saves these snapshots. To review a changed model, check
+the exact upstream revision and digests, then compare real inference results
+on the same recordings. Gated models have their own evaluation.
+
 ## CI modes
 
 Use `fast` locally for shorter feedback. For a hosted run, open
