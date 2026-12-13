@@ -35,7 +35,7 @@ jobs:
       - name: Install base ASR test environment
         run: |
           uv sync
-          uv pip install --python .venv/bin/python pytest
+          uv pip install --python .venv/bin/python pytest pytest-asyncio
 
       - name: Show canonical formatting diff
         run: |

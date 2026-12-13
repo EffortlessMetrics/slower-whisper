@@ -45,7 +45,7 @@ jobs:
         run: |
           uv sync --python ${{ matrix.python-version }} --extra api
           uv pip install --python .venv/bin/python \
-            pytest pytest-asyncio httpx \
+            pytest pytest-asyncio httpx2 \
             mypy==1.19.1 ruff==0.14.14 \
             types-jsonschema cryptography
 
@@ -118,7 +118,7 @@ jobs:
           VENV="$RUNNER_TEMP/runtime-lifecycle-wheel-${{ matrix.python-version }}"
           uv venv "$VENV" --python ${{ matrix.python-version }}
           uv pip install --python "$VENV/bin/python" "${WHEEL}[api]"
-          uv pip install --python "$VENV/bin/python" httpx
+          uv pip install --python "$VENV/bin/python" httpx2
           uv pip check --python "$VENV/bin/python"
           echo "RUNTIME_VENV=$VENV" >> "$GITHUB_ENV"
 

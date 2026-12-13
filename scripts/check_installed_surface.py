@@ -188,7 +188,8 @@ def exercise(
                 "-c",
                 "from transcription.service import create_app; assert create_app()",
             )
-            install("httpx")
+            # Direct ASGI requests use httpx. Starlette's TestClient uses httpx2.
+            install("httpx", "httpx2")
         probe = shutil.copy(PROBE, work)
         run(
             isolated,
@@ -227,10 +228,17 @@ def exercise(
                 audio = Path("benchmarks/data/asr/audio/status_update_clean.wav")
                 (work / audio).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / audio, work / audio)
-            options = ["-p", "pytest_asyncio.plugin"]
         elif profile == "integrations":
             install("pytest-asyncio", "httpx")
-            options = ["-p", "pytest_asyncio.plugin"]
+
+        if profile in {"api", "integrations"}:
+            # These isolated runs do not inherit the checkout's pytest.ini.
+            options = [
+                "-p",
+                "pytest_asyncio.plugin",
+                "-o",
+                "asyncio_default_fixture_loop_scope=function",
+            ]
 
         tests = TEST_MODULES[profile]
         if real:

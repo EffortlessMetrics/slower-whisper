@@ -191,6 +191,11 @@ Each test command runs in a fresh process. A failed command still allows
 the other behavior checks and report uploads to run. Both HTTP groups are
 required. Look at the JUnit files for per-test failures and skips.
 
+Async fixtures use a fresh event loop per test in the checkout and in the
+isolated package checks. The API check starts the installed app before it adds
+either HTTP test library. Starlette's `TestClient` uses `httpx2` for REST and
+WebSocket tests. Direct async requests and the HTTP scenarios use `httpx`.
+
 ### Model checks
 
 Every PR must collect the heavy selection with strict markers and configuration.
