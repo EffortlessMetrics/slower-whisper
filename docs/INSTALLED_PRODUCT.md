@@ -23,7 +23,12 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | `full` and its alias `enrich` | Audio enrichment, including prosody, emotion and diarization together. Install API, semantic providers and integrations separately. |
 | `semantic-local` | Load dependencies, construct the local adapter and extract outcomes with a controlled completion. Model downloads and generation are separate. |
 | `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, check tag normalization and extract outcomes through its SDK with controlled responses. Actual cloud calls send text to the provider and require credentials. |
-| `integrations` | Convert a saved transcript into LangChain and LlamaIndex documents. |
+| `integrations` | Import LangChain and LlamaIndex with warnings treated as errors. Convert both generated and saved passages into documents and check the cited segment IDs. |
+
+If a reader is missing, install `slower-whisper[integrations]`. If an installed
+reader fails to initialize, the original exception identifies the failure.
+For a checkout, use `uv sync --locked --extra integrations` to reproduce the
+versions used by the package checks.
 
 The [local review walkthrough](ADVANTAGE_LAYER_QUICKSTART.md) runs nine
 installed commands on the recording from the single-file check. It compares
