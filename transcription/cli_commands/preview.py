@@ -102,8 +102,10 @@ def _transcription(paths: Paths, config: TranscriptionConfig) -> Iterator[_Entry
         yield _Entry(source, " + ".join(actions) or "skip", source if normalize else wav)
 
 
-def _enrichment(paths: Paths, config: EnrichmentConfig) -> Iterator[_Entry]:
-    for path in sorted(paths.json_dir.glob("*.json")):
+def _enrichment(
+    paths: Paths, config: EnrichmentConfig, selected: Path | None = None
+) -> Iterator[_Entry]:
+    for path in _batch_plan.enrichment_inputs(paths, selected):
         wav = paths.norm_dir / f"{path.stem}.wav"
         try:
             action = _batch_plan.enrichment_action(writers.load_transcript_from_json(path), config)
@@ -117,7 +119,9 @@ def _enrichment(paths: Paths, config: EnrichmentConfig) -> Iterator[_Entry]:
         yield _Entry(path, action, audio)
 
 
-def preview(root: Path, config: TranscriptionConfig | EnrichmentConfig) -> int:
+def preview(
+    root: Path, config: TranscriptionConfig | EnrichmentConfig, *, enrich_file: Path | None = None
+) -> int:
     """Report estimated recording length, never an unmeasured processing time."""
     if root.exists() and not root.is_dir():
         raise ConfigurationError(f"Project root is not a directory: {root}")
@@ -125,7 +129,7 @@ def preview(root: Path, config: TranscriptionConfig | EnrichmentConfig) -> int:
     if isinstance(config, TranscriptionConfig):
         entries = _transcription(paths, config)
     else:
-        entries = _enrichment(paths, config)
+        entries = _enrichment(paths, config, enrich_file)
     print(f"Dry run for {root} (no files written)")
     planned = skipped = failed = unknown = 0
     total = 0.0

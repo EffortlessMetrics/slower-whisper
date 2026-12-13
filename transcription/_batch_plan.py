@@ -53,6 +53,26 @@ def resume_actions(transcript: Transcript, config: TranscriptionConfig | None) -
     return diarize, config.enable_chunking
 
 
+def enrichment_inputs(paths: Paths, selected: Path | None = None) -> list[Path]:
+    """Select the same project transcripts for preview and in-place enrichment."""
+    if selected is None:
+        return sorted(paths.json_dir.glob("*.json"))
+
+    directory = paths.json_dir
+    path = directory / selected.name
+    if (
+        selected.suffix != ".json"
+        or (
+            selected.parent not in (Path("."), Path(directory.name))
+            and selected.parent.absolute() != directory.absolute()
+        )
+        or path.is_symlink()
+        or not path.is_file()
+    ):
+        raise EnrichmentError(f"--file must name a regular .json file in {directory}: {selected}")
+    return [path]
+
+
 def audio_requested(config: EnrichmentConfig) -> bool:
     """Only these three feature families require reading the waveform."""
     return config.enable_prosody or config.enable_emotion or config.enable_categorical_emotion

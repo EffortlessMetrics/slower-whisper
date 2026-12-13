@@ -40,6 +40,49 @@ def arguments(root):
     return ["enrich", "--root", str(root), "--no-enable-emotion", "--no-enable-speaker-analytics"]
 
 
+def test_file_enrichment_matches_preview_and_leaves_neighbors_untouched(tmp_path, capsys):
+    pytest.importorskip("soundfile")
+    _, target = setup_recording(tmp_path, "one meeting", valid=True)
+    _, neighbor = setup_recording(tmp_path, "other", valid=True)
+    broken = target.with_name("broken.json")
+    broken.write_text("incomplete")
+    untouched = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (neighbor, broken)}
+    original = target.read_bytes()
+    args = [*arguments(tmp_path), "--file", "whisper_json/one meeting.json"]
+    assert cli.main([*args, "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "[enrich] whisper_json/one meeting.json" in out and "Planned: 1" in out
+    assert "other.json" not in out and "broken.json" not in out
+    assert target.read_bytes() == original
+    assert cli.main(args) == 0
+    enriched = writers.load_transcript_from_json(target)
+    assert enriched.segments[0].audio_state["extraction_status"]["prosody"] == "success"
+    assert cli.main([*arguments(tmp_path), "--file", str(target)]) == 0
+    assert "Skipped:" in capsys.readouterr().out
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in untouched} == untouched
+
+
+def test_file_enrichment_can_update_metadata_without_audio(tmp_path):
+    wav, target = setup_recording(tmp_path)
+    wav.unlink()
+    args = [
+        *arguments(tmp_path),
+        "--file",
+        target.name,
+        "--no-enable-prosody",
+        "--enable-semantics",
+    ]
+    assert cli.main(args) == 0
+    assert "semantic" in writers.load_transcript_from_json(target).annotations
+
+
+def test_file_audio_failure_keeps_the_original_json(tmp_path):
+    _, target = setup_recording(tmp_path)
+    original = target.read_bytes()
+    assert cli.main([*arguments(tmp_path), "--file", target.name]) == 1
+    assert target.read_bytes() == original
+
+
 def test_corrupt_recording_keeps_prior_output_and_a_replacement_can_succeed(tmp_path, capsys):
     pytest.importorskip("soundfile")
     previous = {"prosody": {"pitch": {"mean_hz": 183}}, "extraction_status": {"prosody": "success"}}

@@ -346,7 +346,7 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
     if args.dry_run:
         from .cli_commands.preview import preview
 
-        return preview(Path(args.root), enrich_cfg)
+        return preview(Path(args.root), enrich_cfg, enrich_file=args.enrich_file)
 
     # Resolve the emotion device only if a file needs a new audio pass.
     def prepare_emotion_device() -> None:
@@ -366,7 +366,7 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
     # Configure progress logging based on --progress flag
     _setup_progress_logging(args.progress)
 
-    from ._batch_plan import check_audio_result, enrichment_action
+    from ._batch_plan import check_audio_result, enrichment_action, enrichment_inputs
     from .writers import load_transcript_from_json, write_json
 
     root = Path(args.root)
@@ -374,13 +374,13 @@ def _handle_enrich_command(args: argparse.Namespace) -> int:
     json_dir = paths.json_dir
     audio_dir = paths.norm_dir
 
-    if not json_dir.exists():
+    if args.enrich_file is None and not json_dir.exists():
         raise EnrichmentError(
             f"JSON directory does not exist: {json_dir}. "
             f"Run transcription first using transcribe command."
         )
 
-    json_files = sorted(json_dir.glob("*.json"))
+    json_files = enrichment_inputs(paths, args.enrich_file)
     if not json_files:
         raise EnrichmentError(
             f"No JSON transcript files found in {json_dir}. "
