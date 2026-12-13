@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from .._file_io import atomic_text
 from .._segment_ids import validate_segment_ids
 from ..chunking import _estimate_tokens, _estimate_tokens_for_words
+from ._embedding_window import embedding_batches, joined_text
 from ._rag_topics import topic_groups, topic_ranges
 
 if TYPE_CHECKING:
@@ -271,16 +272,23 @@ class RAGExporter:
 
         return RAGChunk(
             id=f"chunk_{index:03d}",
-            text=" ".join(seg.text.strip() for seg in segments),
+            text=joined_text(segments),
             metadata=metadata,
         )
 
     def _chunk_by_segment(self, transcript: Transcript) -> list[RAGChunk]:
         """Preserve source IDs, including nonconsecutive ones."""
         return [
-            self._make_chunk(transcript.file_name, seg.id, [seg], _estimate_tokens(seg.text))
+            self._make_chunk(transcript.file_name, seg.id, batch, tokens)
             for seg in transcript.segments
+            for batch, tokens in self._fit_batch([seg], _estimate_tokens(seg.text))
         ]
+
+    def _fit_batch(self, batch: list[Segment], tokens: int) -> Iterator[tuple[list[Segment], int]]:
+        if self.config.include_embeddings:
+            yield from embedding_batches(self._get_embedding_model(), batch, tokens)
+        else:
+            yield batch, tokens
 
     def _split_group(self, group: Iterable[Segment]) -> Iterator[tuple[list[Segment], int]]:
         """Keep complete segments and count each text once, even for very long turns."""
@@ -289,13 +297,13 @@ class RAGExporter:
         for segment in group:
             count = len(segment.text.split())
             if batch and _estimate_tokens_for_words(words + count) > self.config.max_chunk_tokens:
-                yield batch, _estimate_tokens_for_words(words)
+                yield from self._fit_batch(batch, _estimate_tokens_for_words(words))
                 batch = []
                 words = 0
             batch.append(segment)
             words += count
         if batch:
-            yield batch, _estimate_tokens_for_words(words)
+            yield from self._fit_batch(batch, _estimate_tokens_for_words(words))
 
     def _chunk_groups(self, source: str, groups: Iterable[Iterable[Segment]]) -> list[RAGChunk]:
         chunks: list[RAGChunk] = []

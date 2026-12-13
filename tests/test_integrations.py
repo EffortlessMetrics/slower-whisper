@@ -584,6 +584,43 @@ class TestRAGExporterWithEmbeddings:
         assert [c.embedding for c in chunks] == model.encode(["one two", "three four"]).tolist()
 
     @pytest.mark.slow
+    def test_model_window_keeps_the_last_segment_in_the_index(self, tmp_path: Path) -> None:
+        """A real local transformer would otherwise silently truncate the distinguishing word."""
+        pytest.importorskip("sentence_transformers")
+        import torch
+        from transformers import BertConfig, BertModel, BertTokenizerFast
+
+        vocab = tmp_path / "vocab.txt"
+        vocab.write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nstart\nred\nblue\n", encoding="utf-8")
+        tokenizer = BertTokenizerFast(vocab_file=str(vocab), model_max_length=16)
+        tokenizer.save_pretrained(tmp_path)
+        config = BertConfig(
+            vocab_size=len(tokenizer),
+            max_position_embeddings=16,
+            hidden_size=16,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            intermediate_size=32,
+        )
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(72)
+            BertModel(config).save_pretrained(tmp_path)
+        exporter = RAGExporter(
+            RAGExporterConfig(include_embeddings=True, embedding_model=str(tmp_path))
+        )
+        prefix = " ".join(["start"] * 14)
+
+        def export(color):
+            doc = Transcript("local.wav", "en", [Segment(0, 0, 1, prefix), Segment(1, 1, 2, color)])
+            return exporter.export(doc).chunks
+
+        red, blue = export("red"), export("blue")
+        assert [chunk.text for chunk in red] == [prefix, "red"]
+        assert [chunk.text for chunk in blue] == [prefix, "blue"]
+        assert red[0].embedding == blue[0].embedding
+        assert red[1].embedding != blue[1].embedding
+
+    @pytest.mark.slow
     @pytest.mark.requires_models
     def test_embedding_generation(self, sample_transcript: Transcript) -> None:
         """Test embedding generation when enabled."""
