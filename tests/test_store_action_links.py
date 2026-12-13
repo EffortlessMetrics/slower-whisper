@@ -117,7 +117,7 @@ def test_same_second_actions_page_newest_first_and_keep_their_links(tmp_path):
         assert store.get_action_items(status="completed")[0]["segment_ids"] == [12]
 
 
-def search_steps(store, selection, expected):
+def measure_steps(store, read):
     steps = 0
 
     def count():
@@ -128,10 +128,41 @@ def search_steps(store, selection, expected):
     connection = store._get_conn()
     connection.set_progress_handler(count, 50)
     try:
-        assert len(store.search(selection)) == expected
+        result = read()
     finally:
         connection.set_progress_handler(None, 0)
+    return result, steps
+
+
+def search_steps(store, selection, expected):
+    rows, steps = measure_steps(store, lambda: store.search(selection))
+    assert len(rows) == expected
     return steps
+
+
+def test_action_page_does_not_resolve_references_for_discarded_rows(tmp_path):
+    with ConversationStore(tmp_path / "store.db") as store:
+        transcript = recording()
+        transcript.annotations["semantic"]["actions"] = [
+            {"text": str(i), "segment_ids": [1]} for i in range(100)
+        ]
+        store.ingest_transcript(transcript)
+        db = store._get_conn()
+        db.execute("UPDATE action_items SET created_at='2026-01-01 12:00:01'")
+
+        def page():
+            return store.get_action_items(limit=3, offset=2)
+
+        expected, before = measure_steps(store, page)
+        assert [item["text"] for item in expected] == ["97", "96", "95"]
+        # Expand the citations of both the skipped newer rows and all older rows.
+        db.execute(
+            "UPDATE action_items SET segment_ids_json=? WHERE text NOT IN ('97','96','95')",
+            (json.dumps([12, 1, 0] * 100),),
+        )
+        result, after = measure_steps(store, page)
+        assert result == expected
+        assert 0 < after < 2 * before
 
 
 @pytest.mark.parametrize("present", [True, False])
@@ -155,14 +186,19 @@ def test_action_filter_does_not_walk_every_action_for_each_segment(tmp_path, pre
 def test_scoped_search_skips_actions_from_unrelated_recordings(tmp_path, present):
     with ConversationStore(tmp_path / "store.db") as store:
         transcript = recording(links=[1])
-        transcript.segments[1].text = "Exact phrase"
-        transcript.segments[2].text = "Exact phrase"
+        for segment in transcript.segments[1:]:
+            segment.text = "Exact phrase"
+            segment.speaker = {"id": "spk_1"}
+            segment.start += 100
+            segment.end += 100
         store.ingest_transcript(transcript)
         by_name = TranscriptQuery(file_names=["clip.wav"])
         words = TextQuery("Exact phrase", case_sensitive=True)
         selections = [
             (query(present, transcripts=by_name), 1 if present else 2),
             (query(present, text=words), 1),
+            (query(present, speakers=SpeakerQuery(speaker_ids=["spk_1"])), 1),
+            (query(present, time_range=TimeRangeQuery(start=100, end=104)), 1),
         ]
         before = [search_steps(store, selection, n) for selection, n in selections]
         for i in range(20):

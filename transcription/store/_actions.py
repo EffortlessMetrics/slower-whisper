@@ -38,25 +38,33 @@ def actions(
     offset: int,
 ) -> list[ActionItemRow]:
     """Select a page and resolve references in citation order in the same statement."""
-    query = f"""
-        SELECT ai.id AS action_id, ai.transcript_id, ai.text, ai.assignee, ai.due,
-               ai.priority, ai.confidence, ai.pattern, ai.status, ai.created_at,
-               ai.updated_at, t.file_name,
-               (SELECT json_group_array(segment_index) FROM (
-                   SELECT passage.segment_index FROM {_LINKS} ORDER BY ref.key
-               )) AS segment_ids_json
+    # Sort keys first. Expanding links while sorting would also visit rows
+    # later displaced from the page by a newer item.
+    page = """
+        SELECT ai.id, t.file_name
         FROM action_items ai
         JOIN transcripts t ON ai.transcript_id = t.transcript_id
         WHERE 1=1
     """
     params: list[Any] = []
     if transcript_id:
-        query += " AND ai.transcript_id = ?"
+        page += " AND ai.transcript_id = ?"
         params.append(transcript_id)
     if status:
-        query += " AND ai.status = ?"
+        page += " AND ai.status = ?"
         params.append(status)
-    query += " ORDER BY ai.created_at DESC, ai.id DESC LIMIT ? OFFSET ?"
+    order = "ORDER BY ai.created_at DESC, ai.id DESC"
+    query = f"""
+        SELECT ai.id AS action_id, ai.transcript_id, ai.text, ai.assignee, ai.due,
+               ai.priority, ai.confidence, ai.pattern, ai.status, ai.created_at,
+               ai.updated_at, page.file_name,
+               (SELECT json_group_array(segment_index) FROM (
+                   SELECT passage.segment_index FROM {_LINKS} ORDER BY ref.key
+               )) AS segment_ids_json
+        FROM ({page} {order} LIMIT ? OFFSET ?) AS page
+        JOIN action_items ai ON ai.id = page.id
+        {order}
+    """
     rows = connection.execute(query, (*params, limit, offset))
     return [
         ActionItemRow(

@@ -201,22 +201,13 @@ def select(query: StoreQuery, *, recent: bool = False) -> Selection:
             op = "<=" if dates.include_before else "<"
             clauses.append(f"t.ingested_at {op} ?")
             args.append(_bound(dates.before))
-    if query.semantic and query.semantic.has_action_items is not None:
-        # Reuse the indexed text and recording filters. A query for one file
-        # should not need to parse the action JSON of every other recording.
-        recordings = ""
-        if clauses:
-            scope = source if ranked else "FROM transcripts t"
-            recordings = f"SELECT t.transcript_id {scope} WHERE " + " AND ".join(clauses)
-            args.extend(tuple(args))
-        clauses.append(action_filter(query.semantic.has_action_items, recordings))
-
+    segment_filters = []
     if query.time_range:
         if query.time_range.start is not None:
-            clauses.append("s.start_time >= ?")
+            segment_filters.append("s.start_time >= ?")
             args.append(query.time_range.start)
         if query.time_range.end is not None:
-            clauses.append("s.end_time <= ?")
+            segment_filters.append("s.end_time <= ?")
             args.append(query.time_range.end)
     if query.speakers and query.speakers.speaker_ids:
         ids = query.speakers.speaker_ids
@@ -224,8 +215,19 @@ def select(query: StoreQuery, *, recent: bool = False) -> Selection:
         if query.speakers.exclude:
             # Unattributed speech did not match any of the selected IDs.
             match = f"(s.speaker_id IS NULL OR NOT ({match}))"
-        clauses.append(match)
+        segment_filters.append(match)
         args.extend(ids)
+    clauses.extend(segment_filters)
+    if query.semantic and query.semantic.has_action_items is not None:
+        # Restrict citation work to recordings with candidate segments.
+        # Recording-only filters can use the transcript indexes directly.
+        recordings = ""
+        if clauses:
+            scope = source if ranked or segment_filters else "FROM transcripts t"
+            recordings = f"SELECT t.transcript_id {scope} WHERE " + " AND ".join(clauses)
+            args.extend(tuple(args))
+        clauses.append(action_filter(query.semantic.has_action_items, recordings))
+
     if query.semantic:
         _semantic(query.semantic, clauses, args)
     for tag in dict.fromkeys(query.tags):
