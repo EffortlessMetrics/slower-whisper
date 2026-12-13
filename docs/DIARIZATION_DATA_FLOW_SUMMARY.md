@@ -1,8 +1,8 @@
 # Diarization Data Flow - Quick Reference
 
-## TL;DR: All Connected ✅
-
-The complete diarization pipeline from CLI to JSON is **fully connected and functional**. All pieces work together seamlessly.
+These historical design notes describe the v1.1 implementation. See
+[Speaker diarization](SPEAKER_DIARIZATION.md) for the current behavior,
+test modes and backend requirements.
 
 ---
 
@@ -296,7 +296,8 @@ All errors result in:
 - `test_transcription_config_diarization_defaults()` - Verify defaults are correct
 
 ### Integration Test ✅
-- `test_synthetic_2speaker_diarization()` - Real pyannote.audio test with fixture
+- `test_resume_maps_simulated_turns_to_known_segments()` checks simulated
+  assignments. Measure real accuracy with the [diarization benchmark](BENCHMARKS.md).
 
 ---
 

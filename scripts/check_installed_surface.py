@@ -239,6 +239,7 @@ def exercise(
                 "test_rag_command.py",
                 "test_schema_migration.py",
                 "test_schema_validator.py",
+                "test_diarization_stub.py",
                 "test_validation_roundtrip.py",
                 "test_outcomes.py",
                 "test_outcome_requests.py",

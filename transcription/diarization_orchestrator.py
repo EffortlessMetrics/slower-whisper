@@ -8,14 +8,37 @@ from __future__ import annotations
 
 import copy
 import logging
-import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from .config import TranscriptionConfig
+from .diarization import configured_mode
+from .exceptions import TranscriptionError
 from .models import DiarizationMeta, Transcript
 
 logger = logging.getLogger(__name__)
+
+
+def resume_diarization(
+    transcript: Transcript, wav_path: Path, config: TranscriptionConfig
+) -> Transcript:
+    """Update a saved transcript without publishing a failed replacement for a simulation."""
+    prior = (transcript.meta or {}).get("diarization") or {}
+    result = _maybe_run_diarization(transcript=transcript, wav_path=wav_path, config=config)
+    if prior.get("backend") != "stub":
+        return result
+
+    current = (result.meta or {}).get("diarization") or {}
+    if current.get("status") != "ok":
+        raise TranscriptionError(
+            "Could not replace simulated speaker labels. Original JSON unchanged."
+        )
+    # The same local speaker IDs can now refer to different voices.
+    result.speaker_stats = None
+    result.chunks = None
+    if result.annotations:
+        result.annotations.pop("speaker_identity", None)
+    return result
 
 
 def _maybe_run_diarization(
@@ -47,9 +70,11 @@ def _maybe_run_diarization(
         return transcript
 
     # Keep a snapshot so failures can't leave partial speaker state behind
-    original_segment_speakers = [copy.deepcopy(seg.speaker) for seg in transcript.segments]
+    original_segments = [(seg, copy.deepcopy(seg.speaker)) for seg in transcript.segments]
     original_speakers = copy.deepcopy(transcript.speakers)
     original_turns = copy.deepcopy(transcript.turns)
+    mode = configured_mode()
+    backend = "stub" if mode == "stub" else "pyannote.audio"
 
     try:
         from .diarization import Diarizer, assign_speakers
@@ -59,9 +84,9 @@ def _maybe_run_diarization(
             device=config.diarization_device,
             min_speakers=config.min_speakers,
             max_speakers=config.max_speakers,
+            mode=mode,
         )
         speaker_turns = diarizer.run(wav_path)
-        diarization_mode = os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto").lower()
 
         if len(speaker_turns) == 0:
             logger.warning("Diarization produced no speaker turns for %s", wav_path.name)
@@ -82,47 +107,12 @@ def _maybe_run_diarization(
         )
         transcript = build_turns(transcript)
 
-        if diarization_mode == "stub":
-            from .diarization import _normalize_speaker_id
-
-            speaker_map: dict[str, int] = {}
-            normalized_turns: list[tuple[Any, str]] = []
-            for turn in speaker_turns:
-                norm_id = _normalize_speaker_id(turn.speaker_id, speaker_map)
-                normalized_turns.append((turn, norm_id))
-
-            aggregates: dict[str, dict[str, Any]] = {}
-            for turn, norm_id in normalized_turns:
-                agg = aggregates.setdefault(
-                    norm_id,
-                    {"id": norm_id, "label": None, "total_speech_time": 0.0, "num_segments": 0},
-                )
-                agg["total_speech_time"] += max(turn.end - turn.start, 0.0)
-                agg["num_segments"] += 1
-
-            transcript.speakers = list(aggregates.values())
-            transcript.turns = [
-                {
-                    "id": f"turn_{idx}",
-                    "speaker_id": norm_id,
-                    "start": turn.start,
-                    "end": turn.end,
-                    "segment_ids": [seg.id for seg in transcript.segments],
-                    "text": " ".join(seg.text for seg in transcript.segments if seg.text).strip(),
-                }
-                for idx, (turn, norm_id) in enumerate(normalized_turns)
-            ]
-            if transcript.segments and any(seg.speaker is None for seg in transcript.segments):
-                default_id = transcript.speakers[0]["id"] if transcript.speakers else "spk_0"
-                for seg in transcript.segments:
-                    seg.speaker = {"id": default_id, "confidence": 1.0}
-
         if transcript.meta is None:
             transcript.meta = {}
         diar_meta = DiarizationMeta(
             status="ok",
             requested=True,
-            backend="pyannote.audio",
+            backend=backend,
             num_speakers=len(transcript.speakers) if transcript.speakers else 0,
             error=None,
             error_type=None,
@@ -131,29 +121,16 @@ def _maybe_run_diarization(
         return transcript
 
     except Exception as exc:
-        # Restore original speaker annotations if anything was partially written
-        try:
-            segment_pairs = zip(transcript.segments, original_segment_speakers, strict=True)
-        except ValueError:
-            logger.warning(
-                "Diarization failure changed segment count (expected %d, got %d); "
-                "resetting speaker labels best-effort.",
-                len(original_segment_speakers),
-                len(transcript.segments),
-            )
-            segment_pairs = zip(transcript.segments, original_segment_speakers, strict=False)
-
-        for seg, speaker in segment_pairs:
+        # Restore by identity even if the failed operation changed segment order or count.
+        transcript.segments[:] = [seg for seg, _ in original_segments]
+        for seg, speaker in original_segments:
             seg.speaker = speaker
-        if len(transcript.segments) > len(original_segment_speakers):
-            for seg in transcript.segments[len(original_segment_speakers) :]:
-                seg.speaker = None
 
         transcript.speakers = original_speakers
         transcript.turns = original_turns
 
         logger.warning(
-            "Diarization failed for %s: %s. Proceeding without speakers/turns.",
+            "Diarization failed for %s: %s. Restored prior speaker labels.",
             wav_path.name,
             exc,
             exc_info=True,
@@ -190,7 +167,7 @@ def _maybe_run_diarization(
         diar_meta = DiarizationMeta(
             status=status,
             requested=True,
-            backend="pyannote.audio",
+            backend=backend,
             num_speakers=None,
             error=error_msg,
             error_type=error_type,

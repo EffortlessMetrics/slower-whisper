@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .config import EnrichmentConfig, Paths, TranscriptionConfig
+from .diarization import configured_mode
 from .exceptions import EnrichmentError, TranscriptionError
 from .models import Transcript
 from .transcription_helpers import _turns_have_metadata
@@ -49,7 +50,9 @@ def resume_actions(transcript: Transcript, config: TranscriptionConfig | None) -
     diarize = False
     if config.enable_diarization:
         diar_meta = (transcript.meta or {}).get("diarization") or {}
-        diarize = diar_meta.get("status") not in {"success", "ok"}
+        diarize = diar_meta.get("status") not in {"success", "ok"} or (
+            diar_meta.get("backend") == "stub" and configured_mode() != "stub"
+        )
     return diarize, config.enable_chunking
 
 

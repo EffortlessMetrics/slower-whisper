@@ -74,26 +74,29 @@ Feature: Transcribing audio into transcripts
     And if "speakers" array exists, each speaker has required fields
 
   @requires_diarization @requires_models
-  Scenario: Speaker diarization with pyannote.audio backend
+  Scenario: A simulated diarizer does not invent speakers on silence
     Given a project with a mono WAV file named "test.wav"
-    And the HF_TOKEN environment variable is set
+    And the simulated diarizer is selected
     When I transcribe the project with diarization enabled
     Then the transcription completes successfully
+    And the transcript records a real ASR result
     And the transcript JSON has meta.diarization.status "ok"
-    And meta.diarization.backend is "pyannote.audio"
+    And meta.diarization.backend is "stub"
     And meta.diarization.requested is true
-    And the "speakers" array is populated with detected speakers
-    And the "turns" array contains turn structure
+    And the transcript has no segments, speakers or turns
 
   @requires_diarization @requires_models
-  Scenario: Diarization on 2-speaker synthetic fixture
-    Given a project with the synthetic 2-speaker fixture
-    And the HF_TOKEN environment variable is set
+  Scenario: Simulated turns cite only their own speech
+    Given a project with the generated meeting recording
+    And the simulated diarizer is selected
     When I transcribe the project with diarization enabled (min=2, max=2)
     Then the transcript JSON has meta.diarization.status "ok"
+    And the transcript records a real ASR result
+    And meta.diarization.backend is "stub"
     And meta.diarization.requested is true
     And meta.diarization.num_speakers equals 2
     And the "speakers" array has exactly 2 speakers
+    And the "turns" array contains turn structure
     And the "turns" array has at least 2 turns
     And speaker turns alternate between the two detected speakers
 

@@ -212,6 +212,50 @@ def test_diarization_smoke_runner_respects_explicit_mode(monkeypatch: pytest.Mon
     assert runner._pyannote_mode_override is None
 
 
+def test_smoke_backend_does_not_change_process_mode(monkeypatch, tmp_path):
+    import os
+    import wave
+
+    from transcription.benchmark.recordings import diarization_runtime
+    from transcription.benchmark_cli import DiarizationBenchmarkRunner
+    from transcription.benchmarks import EvalSample
+    from transcription.diarization import Diarizer
+
+    key = "SLOWER_WHISPER_PYANNOTE_MODE"
+    monkeypatch.delenv(key, raising=False)
+    runner = DiarizationBenchmarkRunner(track="diarization", dataset="smoke")
+    path = tmp_path / "smoke.wav"
+    with wave.open(str(path), "wb") as writer:
+        writer.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+        writer.writeframes(bytes(32_000))
+
+    monkeypatch.setenv(key, "missing")
+    run = runner.diarizer.run
+
+    def check_mode(source):
+        assert os.environ[key] == "missing"
+        with pytest.raises(ImportError, match="forced"):
+            Diarizer().run(source)
+        return run(source)
+
+    monkeypatch.setattr(runner.diarizer, "run", check_mode)
+    pytest.importorskip("pyannote.metrics.diarization")
+    sample = EvalSample(
+        "smoke",
+        "isolation",
+        path,
+        reference_speakers=[
+            {"speaker_id": "A", "start": 0.0, "end": 0.5},
+            {"speaker_id": "B", "start": 0.5, "end": 1.0},
+        ],
+    )
+    scores = runner.evaluate_sample(sample)
+    assert scores["der"] == 0 and scores["speaker_count_hyp"] == 2
+    assert runner.runtime == {"backend": "stub"}
+    assert diarization_runtime(runner.diarizer) == {"backend": "stub"}
+    assert os.environ[key] == "missing"
+
+
 def test_benchmark_run_passes_llm_delay_to_runner() -> None:
     """LLM delay is forwarded to the benchmark runner factory."""
     from transcription.benchmark_cli import BenchmarkMetric, BenchmarkResult, handle_benchmark_run

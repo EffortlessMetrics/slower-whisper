@@ -170,6 +170,31 @@ def test_replay_prefers_the_file_api_result_and_falls_back_to_older_batches(tmp_
     assert json.loads(report.read_bytes())["diarization_stats"]["diarization_status"] == "skipped"
 
 
+def test_review_identifies_simulated_speaker_labels(tmp_path, capsys):
+    source = tmp_path / "whisper_json" / "fixture.json"
+    write(source)
+    doc = writers.load_transcript_from_json(source)
+    doc.meta["diarization"]["backend"] = "stub"
+    writers.write_json(doc, source)
+    output = tmp_path / "result.json"
+    assert (
+        dogfood.main(
+            [
+                "--skip-transcribe",
+                "--root",
+                str(tmp_path),
+                "--file",
+                "fixture.wav",
+                "--save-results",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    assert "simulated" in capsys.readouterr().out.lower()
+    assert json.loads(output.read_bytes())["diarization_stats"]["diarization_backend"] == "stub"
+
+
 def test_failed_report_preserves_original(tmp_path):
     target = tmp_path / "prior.json"
     target.write_bytes(b"prior report")
