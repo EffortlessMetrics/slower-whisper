@@ -36,6 +36,18 @@ The [Nix workflow](../.github/workflows/ci-nix.yml) runs the flake checks and th
 
 ## Update the Python lock
 
+The installed acceptance matrix runs on Linux with Python 3.12 and 3.13.
+The metadata also permits Python 3.14. CI installs its locked base and
+runs the bundled voice activity detector on one second of silence, then
+checks whether uv can plan the optional installations. The dry run catches
+missing binary distributions without downloading a second CUDA stack.
+It does not run those optional models.
+
+For Python 3.14 the lock selects a matching PyTorch 2.9.1, torchaudio 2.9.1
+and TorchCodec 0.9.1 set. Pyannote.audio 4.0.4 permits that combination.
+On 3.12 and 3.13 the existing pyannote.audio 4.0.3 pins the 2.8 stack.
+Check all three interpreters when updating these packages.
+
 The project sets `exclude-newer = "14 days"` in [pyproject.toml](../pyproject.toml). Each new resolution excludes files uploaded during the preceding 14 days. Ordinary installation uses the committed graph. [Dependabot](../.github/dependabot.yml) also delays routine uv and GitHub Actions version updates by 14 days. Its Python updater reads the project and lock together. The four pip snapshots are generated outputs.
 
 For a targeted update, replace `PACKAGE` with one dependency. Use a deliberate, reviewed update for each package that needs to move.

@@ -33,9 +33,12 @@ in-memory HTTP transport for queue persistence and replay.
 
 The base tests also cover transactional store imports, combined queries, CSV
 and JSON Lines with over 10,000 rows and interrupted exports. After completing
-the base checks, the `--real` run adds PyArrow to exercise the optional Parquet
+the base checks, the runner adds PyArrow to exercise the optional Parquet
 writer on empty and multi-batch inputs and verify the last record of a
 100,003-row export. PyArrow is a separate install for users who need Parquet.
+This check also runs without `--real`. A manual `--python 3.14` run selects
+PyArrow 22, which provides a wheel for that interpreter. The regular 3.12
+and 3.13 jobs continue to use PyArrow 21.
 
 The `public-claim-audit` job checks CLI syntax, public Python signatures and removed commands in the current guides against the verified base wheel. These are installation, device selection and behavior checks. Model accuracy, GPU execution, cloud availability and cross-platform performance need separate evidence. The `docs`, `profiling`, `security` and `dev` profiles support repository tooling.
 
