@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .exceptions import TranscriptionError
+from .exceptions import ConfigurationError, TranscriptionError
 from .models import Transcript
-from .writers import load_transcript_from_json, write_json
+from .writers import load_transcript_from_json, transcript_from_dict, write_json
 
 
 def load_transcript(json_path: str | Path, *, strict: bool = False) -> Transcript:
@@ -20,20 +20,21 @@ def load_transcript(json_path: str | Path, *, strict: bool = False) -> Transcrip
             f"Ensure the file path is correct and the file exists."
         )
 
-    if strict:
-        from .validation import validate_transcript_json
+    try:
+        if not strict:
+            return load_transcript_from_json(json_path)
 
-        is_valid, errors = validate_transcript_json(json_path)
-        if not is_valid:
+        from .validation import read_validated_transcript
+
+        data, errors = read_validated_transcript(json_path)
+        if errors:
             error_summary = "; ".join(errors[:3])
             if len(errors) > 3:
                 error_summary += f" (and {len(errors) - 3} more)"
-            raise TranscriptionError(
-                f"Schema validation failed for {json_path.name}: {error_summary}"
-            )
-
-    try:
-        return load_transcript_from_json(json_path)
+            raise ConfigurationError(error_summary)
+        return transcript_from_dict(data)
+    except ConfigurationError as exc:
+        raise TranscriptionError(f"Schema validation failed for {json_path.name}: {exc}") from exc
     except Exception as e:
         raise TranscriptionError(
             f"Failed to load transcript from {json_path.name}: {e}. "

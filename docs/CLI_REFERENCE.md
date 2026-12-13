@@ -213,7 +213,11 @@ slower-whisper validate whisper_json/*.json --schema transcription/schemas/trans
 
 On success the command prints the number of valid transcripts and the schema
 path, then exits with code `0`. A validation failure prints the file and
-diagnostics and exits with code `1`. The [runnable example](../examples/export_validate_example.sh)
+diagnostics and exits with code `1`. Missing files, unreadable JSON and
+nonfinite numbers are reported alongside schema failures in input order.
+One schema is used for the entire batch. A custom schema may specify its
+draft using `$schema`. The default is Draft 7.
+The [runnable example](../examples/export_validate_example.sh)
 checks both outcomes using a small fixture.
 
 ## Command: `slower-whisper export`
