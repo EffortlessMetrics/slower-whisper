@@ -67,6 +67,25 @@ The comparison used the parent implementation and the optimized implementation w
 uv run pytest -q tests/test_enrichment_parallel.py tests/test_emotion_checkpoints.py
 ```
 
+## Grouping extracted outcomes
+
+`outcomes extract` compares the distinct lowercased words in each summary.
+The first matching summary within each type determines the group. A later
+summary with higher confidence can replace the display text without changing
+that decision. Citations stay in encounter order.
+
+Each summary is split once. The index checks the least common words first
+and stops gathering candidates when the remaining words alone could no
+longer meet the requested Jaccard score. Summaries sharing most words can
+still need many comparisons. Index space grows with the distinct words in
+group representatives and the number of citations.
+
+`tests/test_outcome_groups.py` compares results with an exhaustive reference.
+For 1,000 different three-word summaries with one unique word each, the
+default threshold of 0.8 rules out all 499,500 pairs before full set comparison.
+This is an operation count for that fixture. Use `--no-dedupe` only if you
+want to keep similar outcomes separate.
+
 ## Live latency
 
 Define the observation points. Measure the delay from the capture of a sample to the first corresponding partial, and separately to finalization. Account for chunk duration, silence thresholds, network transit, application queueing and callback time. Use one monotonic clock for elapsed time. Server epoch timestamps cannot directly measure round trips on an unsynchronized client clock.
