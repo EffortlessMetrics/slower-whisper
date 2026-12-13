@@ -7,7 +7,7 @@ from typing import Any
 
 from .._json_io import loads_finite
 from ..exceptions import ConfigurationError
-from ..validation import _require_jsonschema, schema_validator
+from ..validation import ValidationRule, _require_jsonschema, validation_rule
 from .exceptions import SchemaError, SchemaValidationError
 from .registry import SchemaInfo, SchemaRegistry, get_default_registry
 
@@ -29,7 +29,7 @@ class SchemaValidator:
 
     def __init__(self, registry: SchemaRegistry | None = None) -> None:
         self._registry = registry or get_default_registry()
-        self._validators: dict[str, tuple[SchemaInfo, Any]] = {}
+        self._validators: dict[str, tuple[SchemaInfo, ValidationRule]] = {}
 
     @property
     def is_available(self) -> bool:
@@ -40,16 +40,13 @@ class SchemaValidator:
             return False
         return True
 
-    def _validator(self, name: str) -> Any:
+    def _validator(self, name: str) -> ValidationRule:
         info = self._registry.get_schema(name)
         cached = self._validators.get(name)
         # Clearing the registry loads a new SchemaInfo, even for the same name.
         if cached is not None and cached[0] is info:
             return cached[1]
-        try:
-            validator = schema_validator(info.content)
-        except ConfigurationError as exc:
-            raise SchemaError(f"Cannot validate schema '{name}': {exc}") from exc
+        validator = validation_rule(info.content, path=info.path)
         self._validators[name] = (info, validator)
         return validator
 
@@ -58,15 +55,18 @@ class SchemaValidator:
             data = loads_finite(data)
         else:
             _check_numbers(data)
-        validator = self._validator(schema_name)
-        return [
-            {
-                "path": " -> ".join(str(p) for p in error.path),
-                "message": error.message,
-                "validator": error.validator,
-            }
-            for error in validator.iter_errors(data)
-        ]
+        try:
+            validator = self._validator(schema_name)
+            return [
+                {
+                    "path": " -> ".join(str(p) for p in error.path),
+                    "message": error.message,
+                    "validator": error.validator,
+                }
+                for error in validator(data)
+            ]
+        except ConfigurationError as exc:
+            raise SchemaError(f"Cannot validate schema '{schema_name}': {exc}") from exc
 
     def validate(
         self,

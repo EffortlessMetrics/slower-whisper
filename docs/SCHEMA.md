@@ -783,15 +783,20 @@ expected hash.
 
 `validate_data` raises `SchemaValidationError` for a mismatch. Pass
 `raise_on_error=False` for a boolean result on a mismatch. A parse error,
-missing schema or unavailable validator still raises `SchemaError`. Use
+missing schema or unavailable validator still raises `SchemaError`. If
+validation follows a broken reference, the registry reports `SchemaError`
+and the CLI reports a configuration error. A branch that does not apply
+to the input need not resolve its references. Use
 `validate_and_get_errors` to collect diagnostics for these cases. When
 editing custom schemas, call `registry.clear_cache()` on your
 `SchemaRegistry` to reload them on the next validation.
 
 The registry reads an explicit `schema_version` or the constant constraint
 on that field before looking for a version in the title. If both declarations
-are present they must agree. The schema version identifies the document
-format. The `$schema` URI selects the JSON Schema dialect.
+are present they must agree. JSON Schema treats integer-valued numbers
+such as `2.0` and `2` as equal. The registry reports both as version 2
+and rejects booleans and fractional versions. The schema version identifies
+the document format. The `$schema` URI selects the JSON Schema dialect.
 
 ---
 

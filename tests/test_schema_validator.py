@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from transcription.cli import main
+from transcription.exceptions import ConfigurationError
 from transcription.schema import (
     SchemaError,
     SchemaNotFoundError,
@@ -21,7 +23,7 @@ from transcription.schema import (
     validate_data,
     verify_schema_integrity,
 )
-from transcription.validation import validate_transcript_json
+from transcription.validation import validate_many, validate_transcript_json
 
 
 def test_shipped_schemas_can_be_looked_up_and_used():
@@ -157,3 +159,64 @@ def test_inconsistent_machine_readable_versions_are_rejected(tmp_path):
     (tmp_path / "mixed.schema.json").write_text(json.dumps(schema), encoding="utf-8")
     with pytest.raises(SchemaVersionError):
         SchemaRegistry(tmp_path).get_schema("mixed")
+
+
+@pytest.mark.parametrize(
+    ("ref", "reason"),
+    [("#/$defs/span", "reference"), ("#span", "reference"), ("#", "recursion")],
+)
+def test_reference_failure_is_a_schema_diagnostic_only_when_rule_applies(
+    tmp_path, capsys, ref, reason
+):
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "dependentSchemas": {"start": {"$ref": ref}},
+    }
+    path = tmp_path / "range.schema.json"
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    registry = SchemaRegistry(tmp_path)
+    validator = SchemaValidator(registry)
+    source = tmp_path / "instance.json"
+    doc = {"start": 1}
+    source.write_text(json.dumps(doc), encoding="utf-8")
+
+    assert validator.validate({}, "range")
+    for raise_on_error in (True, False):
+        with pytest.raises(SchemaError, match=reason):
+            validator.validate(doc, "range", raise_on_error=raise_on_error)
+    (error,) = validator.validate_and_get_errors(json.dumps(doc), "range")
+    assert error["validator"] == "schema_load" and reason in error["message"]
+    with pytest.raises(ConfigurationError, match=reason):
+        validate_transcript_json(source, path)
+    with pytest.raises(ConfigurationError, match=reason):
+        validate_many([source], path)
+    assert main(["validate", str(source), "--schema", str(path)]) == 1
+    message = capsys.readouterr().err
+    assert reason in message and "Unexpected error" not in message
+
+    schema["dependentSchemas"] = {"start": {"$ref": "#/$defs/span"}}
+    schema["$defs"] = {"span": {"required": ["end"]}}
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    registry.clear_cache()
+    (error,) = validator.validate_and_get_errors(doc, "range")
+    assert error["validator"] == "required"
+    assert validator.validate({"start": 1, "end": 2}, "range")
+
+
+@pytest.mark.parametrize("version", [2.0, 2])
+def test_whole_number_versions_agree_across_file_registry_and_cli(tmp_path, version):
+    schema = {
+        "schema_version": 2,
+        "properties": {"schema_version": {"type": "integer", "const": version}},
+    }
+    path = tmp_path / "transcript-v2.schema.json"
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    doc = {"schema_version": 2}
+    source = tmp_path / "recording.json"
+    source.write_text(json.dumps(doc), encoding="utf-8")
+    assert main(["validate", str(source), "--schema", str(path)]) == 0
+    registry = SchemaRegistry(tmp_path)
+    detected = registry.get_schema_version("transcript-v2")
+    assert type(detected) is int and detected == 2
+    assert SchemaValidator(registry).validate(doc, "transcript-v2")
+    assert registry.get_schema("transcript-v2").content == schema

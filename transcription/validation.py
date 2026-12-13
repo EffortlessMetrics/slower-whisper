@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +10,7 @@ from ._json_io import loads_finite
 from .exceptions import ConfigurationError
 
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "transcript-v2.schema.json"
+ValidationRule = Callable[[Any], Iterable[Any]]
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -66,14 +67,31 @@ def schema_validator(schema: object, *, check_schema: bool = True) -> Any:
     return kind(schema)
 
 
-def _file_validator(schema_path: Path | None) -> Any:
+def validation_rule(schema: object, *, path: Path) -> ValidationRule:
+    """Report schema problems even when a conditional reference is evaluated late."""
+    validator = schema_validator(schema, check_schema=path.resolve() != DEFAULT_SCHEMA_PATH)
+    # jsonschema loads referencing. Keep both off the CLI startup path.
+    from referencing.exceptions import Unresolvable
+
+    def errors(document: Any) -> Iterator[Any]:
+        try:
+            yield from validator.iter_errors(document)
+        except Unresolvable as exc:
+            raise ConfigurationError("Cannot resolve a JSON schema reference") from exc
+        except RecursionError as exc:
+            raise ConfigurationError("JSON schema validation exceeded the recursion limit") from exc
+
+    return errors
+
+
+def _file_validator(schema_path: Path | None) -> ValidationRule:
     path = schema_path or DEFAULT_SCHEMA_PATH
     # Check custom schemas once per batch so that edits between calls take effect.
-    return schema_validator(load_json(path), check_schema=path != DEFAULT_SCHEMA_PATH)
+    return validation_rule(load_json(path), path=path)
 
 
-def _errors(validator: Any, document: dict[str, Any]) -> list[str]:
-    return [f"{err.message} at {err.json_path}" for err in validator.iter_errors(document)]
+def _errors(validator: ValidationRule, document: dict[str, Any]) -> list[str]:
+    return [f"{err.message} at {err.json_path}" for err in validator(document)]
 
 
 def read_validated_transcript(

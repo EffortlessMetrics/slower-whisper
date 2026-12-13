@@ -47,6 +47,8 @@ class SchemaInfo:
 def _version_number(value: object) -> int:
     if type(value) is int:
         return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
     if isinstance(value, str) and re.fullmatch(r"v?[0-9]+", value):
         return int(value.removeprefix("v"))
     raise SchemaVersionError(str(value))
