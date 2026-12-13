@@ -37,9 +37,7 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Install complete test environment
         run: uv sync --python ${{ matrix.python-version }} --extra dev --extra api
@@ -114,9 +112,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Build wheel and sdist with explicit trusted identity
         env:

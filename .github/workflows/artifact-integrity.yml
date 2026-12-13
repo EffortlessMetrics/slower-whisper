@@ -31,9 +31,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Embed trusted build identity and build artifacts
         env:

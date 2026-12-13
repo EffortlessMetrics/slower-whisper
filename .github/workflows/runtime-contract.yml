@@ -37,9 +37,7 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Install focused test environment
         run: |
@@ -102,9 +100,7 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Build and install API wheel
         shell: bash

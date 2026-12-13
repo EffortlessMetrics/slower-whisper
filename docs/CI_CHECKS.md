@@ -323,11 +323,11 @@ nix develop
 Inside the dev shell:
 
 ```bash
-# Full install (recommended for CI/development)
-uv sync --extra full --extra diarization --extra dev
+# Development and tests, including full enrichment
+uv sync --locked --extra dev
 
-# Minimal install (ASR only, no enrichment)
-uv sync --extra dev
+# Base install for transcription
+uv sync --locked
 ```
 
 ---
@@ -361,6 +361,13 @@ nix run .#ci  # full mode will use HF_TOKEN
 Without `HF_TOKEN`, the verify check is skipped (other checks still run).
 
 ### CI (GitHub Actions)
+
+Jobs that install FFmpeg and libsndfile with APT use the
+[Ubuntu audio setup](../.github/scripts/install-audio-tools.sh). It reads
+the runner's `/etc/apt/sources.list.d/ubuntu.sources` for both package lists
+and installation, leaving the runner's other feeds alone. If setup fails,
+check the runner image and its Ubuntu mirrors. A missing source file or
+a failed index download stops the job.
 
 The Nix job reads the repository's `HF_TOKEN` when available. Its synthetic
 audio check still runs without a token. Only the extra quick verification

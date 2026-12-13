@@ -328,9 +328,7 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Install dependencies
         run: uv sync --locked --extra dev
@@ -385,9 +383,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Install dependencies
         run: uv sync --locked --extra dev
@@ -437,9 +433,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Install locked model, API and test dependencies
         id: environment
@@ -625,9 +619,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libsndfile1
+        run: bash .github/scripts/install-audio-tools.sh
 
       - name: Install dependencies with diarization extras
         run: uv sync --locked --extra diarization --extra dev
