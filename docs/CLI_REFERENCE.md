@@ -373,7 +373,12 @@ attributed to A and retains matching segments with no speaker ID.
 
 ## Command: `slower-whisper cache`
 
-Inspect model, sample and enrichment caches. Stop active jobs before clearing their caches. Clearing a cache leaves transcript outputs in place.
+Inspect [model, sample and enrichment caches](MODEL_CACHE.md) before clearing them.
+Stop jobs using the selected data. Keep recordings and transcripts outside
+managed cache directories. Each download or sample directory is cleared in
+full. The `hf` and `torch` selections cover only their managed Hub directories.
+The displayed total excludes shared paths. The `all` selection skips them.
+A direct request to clear a shared path fails even with `--force`.
 
 ```bash
 # Show cache locations and sizes

@@ -17,7 +17,8 @@ from typing import Any
 
 from . import load_transcript
 from ._file_io import atomic_text
-from .cache import CachePaths
+from .cache import CachePaths, hub_cache_path
+from .cache import get_cache_size as _get_cache_size
 from .samples import get_samples_cache_dir
 from .speaker_id import get_speaker_id
 
@@ -29,13 +30,6 @@ def _get_speaker_id(speaker: Any) -> str | None:
     compatibility. New code should use get_speaker_id() directly.
     """
     return get_speaker_id(speaker)
-
-
-def _get_cache_size(path: Path) -> int:
-    """Compute total size of files under a directory."""
-    if not path.exists():
-        return 0
-    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
 def _format_size(size_bytes: int) -> str:
@@ -70,8 +64,8 @@ def get_model_cache_status() -> dict[str, Any]:
     samples_dir = get_samples_cache_dir()
 
     cache_locations = {
-        "hf": paths.hf_home,
-        "torch": paths.torch_home,
+        "hf": hub_cache_path(paths),
+        "torch": paths.torch_home / "hub",
         "whisper": paths.whisper_root,
         "emotion": paths.emotion_root,
         "diarization": paths.diarization_root,
