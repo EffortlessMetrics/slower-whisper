@@ -546,14 +546,13 @@ def _check_ffmpeg() -> DoctorCheck:
 def _check_model_cache() -> DoctorCheck:
     """Check the expected local files without claiming a successful model load."""
     from ._cached_models import model_inventory
-    from .cache import CachePaths
+    from .cache import CachePaths, hub_cache_path
 
     paths = CachePaths.from_env()
-    hub = Path(os.environ.get("HF_HUB_CACHE") or paths.hf_home / "hub").expanduser()
     cache_info: dict[str, Any] = {
         "root": str(paths.root),
         "exists": paths.root.exists(),
-        **model_inventory(paths, hub),
+        **model_inventory(paths, hub_cache_path(paths)),
     }
     if not cache_info["whisper_models"]:
         return DoctorCheck(

@@ -8,6 +8,8 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from ..cache import get_cache_size as get_cache_size
+
 
 class CommandParser(argparse.ArgumentParser):
     """Leave parsing to argparse and add a hint only for unknown commands."""
@@ -78,20 +80,6 @@ def setup_progress_logging(show_progress: bool) -> None:
 
     # Always set level directly (works on subsequent calls)
     logging.getLogger().setLevel(level)
-
-
-def get_cache_size(path: Path) -> int:
-    """Get total size of directory in bytes."""
-    if not path.exists():
-        return 0
-    total = 0
-    for item in path.rglob("*"):
-        if item.is_file():
-            try:
-                total += item.stat().st_size
-            except (OSError, PermissionError):
-                pass
-    return total
 
 
 def format_size(bytes_size: int) -> str:

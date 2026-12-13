@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -115,6 +116,35 @@ class CachePaths:
         ]:
             path.mkdir(parents=True, exist_ok=True)
         return self
+
+
+def hub_cache_path(paths: CachePaths) -> Path:
+    """Locate Hub downloads independently of other files in HF_HOME."""
+    return Path(os.environ.get("HF_HUB_CACHE") or paths.hf_home / "hub").expanduser()
+
+
+def get_cache_size(path: Path) -> int:
+    """Count regular files once per cache, ignoring snapshot links to blobs."""
+    if path.is_symlink():
+        return 0
+    total = 0
+    hardlinks: set[tuple[int, int]] = set()
+    for folder, _, names in path.walk():
+        for name in names:
+            try:
+                info = (folder / name).lstat()
+            except OSError:
+                # Downloads can move or disappear while a report is being built.
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_nlink > 1:
+                identity = (info.st_dev, info.st_ino)
+                if identity in hardlinks:
+                    continue
+                hardlinks.add(identity)
+            total += info.st_size
+    return total
 
 
 def configure_global_cache_env(

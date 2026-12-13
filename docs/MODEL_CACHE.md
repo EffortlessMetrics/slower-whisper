@@ -1,307 +1,101 @@
-# Model Downloads & Cache Management
+# Model downloads and cache management
 
-## Overview
+Whisper downloads a model on first use unless the selected files are
+already available locally. Emotion analysis and speaker diarization use
+separate models. Allow space for each selected checkpoint and for the
+packages in the virtual environment. The base Whisper download is about
+150 MB. Large models and their dependencies can take several gigabytes.
 
-slower-whisper downloads several large models on first use:
+## Choose a location
 
-- **Whisper ASR weights** (via faster-whisper) — 150MB to 3GB depending on model size
-- **Emotion models** (wav2vec2) — ~2-4GB
-- **Pyannote diarization models** (optional, v1.1+) — ~500MB to 2GB
-
-By default, these are cached under a single root directory and **reused across virtualenvs and runs**. This avoids re-downloading multi-GB models every time you recreate a virtualenv or run the pipeline.
-
-## Cache Structure
-
-Default cache root: `~/.cache/slower-whisper`
-
-Directory layout:
-
-```
-~/.cache/slower-whisper/
-  hf/              # Hugging Face hub cache (pyannote, transformers models)
-  torch/           # PyTorch cache (torch hub, etc.)
-  whisper/         # Whisper model weights (faster-whisper)
-  emotion/         # Emotion recognition models (wav2vec2)
-  diarization/     # Speaker diarization models (pyannote)
-```
-
-## Customizing Cache Location
-
-Set the `SLOWER_WHISPER_CACHE_ROOT` environment variable:
-
-```bash
-export SLOWER_WHISPER_CACHE_ROOT=/mnt/models/slower-whisper
-uv run slower-whisper transcribe --root .
-```
-
-Or permanently in your shell profile (~/.bashrc, ~/.zshrc):
+The default application cache is `~/.cache/slower-whisper`. You can reuse
+it across virtual environments. Set `SLOWER_WHISPER_CACHE_ROOT` to a dedicated
+directory **before** starting the CLI or importing the package. Keep source
+recordings, transcripts and project files outside this directory.
 
 ```bash
 export SLOWER_WHISPER_CACHE_ROOT="$HOME/.cache/slower-whisper"
+slower-whisper cache --show
+slower-whisper doctor --json
 ```
 
-You can also override individual cache directories:
+The application respects existing `HF_HOME`, `HF_HUB_CACHE`, `TORCH_HOME`
+and `SLOWER_WHISPER_SAMPLES` settings. A shared model cache can be useful
+across applications. Use a private root for [enrichment measurements](CONFIGURATION.md#reuse-segment-measurements)
+and other data derived from recordings.
+
+## Inspect downloads
+
+`cache --show` lists the configured locations and estimates the size of the
+data this command can clear. A location marked `shared, excluded` is left
+out of the total. The estimate counts a model blob once per cache, even
+if several snapshots link to it. It ignores symlinks. Actual free space
+can differ if a file also has a hard link outside the cache.
+
+| CLI selection | Default location under the root | Contents |
+| --- | --- | --- |
+| `whisper` | `whisper/` | faster-whisper model downloads |
+| `emotion` | `emotion/` | Emotion model snapshots |
+| `diarization` | `diarization/` | Speaker diarization downloads |
+| `hf` | `hf/hub/` | Hugging Face Hub downloads |
+| `torch` | `torch/hub/` | Torch Hub downloads |
+| `samples` | `samples/` | Downloaded or generated samples |
+| `enrichment` | `enrichment/measurements.sqlite3` | Reusable measurements and their SQLite side files |
+
+`doctor --json` checks for the expected files together in a model snapshot.
+A partial transfer can use space without registering as a complete file set.
+For an offline check, run a short transcription with your selected model
+after downloading it. For example, put a WAV in `project/raw_audio/` and run
 
 ```bash
-export HF_HOME=/mnt/models/huggingface
-export TORCH_HOME=/mnt/models/torch
+HF_HUB_OFFLINE=1 slower-whisper transcribe --root project --model tiny --device cpu
 ```
 
-## CLI Commands
+Use a fresh project so an existing transcript cannot satisfy the request.
+If the model is missing, reconnect and run the command without
+`HF_HUB_OFFLINE=1`. A [gated diarization model](SPEAKER_DIARIZATION.md)
+also requires access to its repository.
 
-### Show Cache Status
+## Clear caches
 
-Inspect cache locations and sizes:
+Stop jobs that use the selected files. Inspect the paths and start with
+the specific cache you want to remove. The next run may need to download
+the files again.
 
 ```bash
-uv run slower-whisper cache --show
+slower-whisper cache --show
+slower-whisper cache --clear whisper
 ```
 
-Output:
-
-```
-slower-whisper cache locations:
-  Root:         /home/user/.cache/slower-whisper
-  HF_HOME:      /home/user/.cache/slower-whisper/hf (2.5 GB)
-  TORCH_HOME:   /home/user/.cache/slower-whisper/torch (0.0 B)
-  Whisper:      /home/user/.cache/slower-whisper/whisper (1.5 GB)
-  Emotion:      /home/user/.cache/slower-whisper/emotion (3.2 GB)
-  Diarization:  /home/user/.cache/slower-whisper/diarization (1.8 GB)
-
-  Total:        9.0 GB
-```
-
-### Clear Caches
-
-Clear specific caches:
-
-```bash
-# Clear Whisper models only
-uv run slower-whisper cache --clear whisper
-
-# Clear emotion models
-uv run slower-whisper cache --clear emotion
-
-# Clear diarization models
-uv run slower-whisper cache --clear diarization
-
-# Clear all Hugging Face models
-uv run slower-whisper cache --clear hf
-
-# Clear PyTorch cache
-uv run slower-whisper cache --clear torch
-
-# Clear everything
-uv run slower-whisper cache --clear all
-```
-
-**Note**: Clearing a cache will force re-download on next use.
-
-## What About Python Packages?
-
-**Cache infrastructure controls model weights, not Python packages**.
-
-Python packages (torch, pyannote.audio, transformers, etc.) are installed into your virtualenv by `uv sync` or `pip install`. These live in:
-
-- `$VIRTUAL_ENV/lib/python3.X/site-packages` (per-venv)
-
-Model weights are separate and live in the cache root described above.
-
-### First Install
-
-First time installing diarization dependencies:
-
-```bash
-uv sync --extra diarization
-```
-
-This installs PyTorch + pyannote (~2-3GB download, 10-20 minutes). This happens **per virtualenv**.
-
-### Subsequent Installs
-
-Model weights are cached, so subsequent runs (even in new venvs) only need to install packages, not re-download weights:
-
-```bash
-# In new venv
-uv sync --extra diarization
-# Installs packages (~10-20 minutes)
-
-# Run diarization (uses cached weights, no download)
-uv run slower-whisper transcribe --enable-diarization --root .
-```
-
-## Disk Space Requirements
-
-Typical cache sizes:
-
-| Component | Size | Notes |
-|-----------|------|-------|
-| Whisper base | ~150MB | Basic ASR |
-| Whisper large-v3 | ~3GB | Production ASR |
-| Emotion models | ~3-4GB | wav2vec2 dimensional + categorical |
-| Pyannote diarization | ~1-2GB | speaker-diarization-3.1 |
-| HF/Torch overhead | ~500MB | Tokenizers, configs, etc. |
-| **Total (full install)** | **8-10GB** | All features enabled |
-
-Add 3-5GB for virtualenv packages (torch, pyannote, transformers).
-
-## Cache Behavior
-
-### Automatic Caching
-
-- All model downloads are cached automatically
-- Cache is shared across:
-  - Multiple virtualenvs
-  - Different project directories
-  - CLI runs and Python API usage
-
-### Cache Hits
-
-Once downloaded, models load from cache:
-
-- **Whisper**: 1-5 seconds (model load time only)
-- **Emotion**: 5-10 seconds (model + GPU init)
-- **Diarization**: 10-20 seconds (model + GPU init)
-
-No network access after first download (unless models are updated upstream).
-
-### Model Updates
-
-Models are cached indefinitely until explicitly cleared. To get updated models:
-
-```bash
-# Clear specific cache and re-download
-uv run slower-whisper cache --clear diarization
-uv run slower-whisper transcribe --enable-diarization --root .
-```
-
-Or clear all:
-
-```bash
-uv run slower-whisper cache --clear all
-```
-
-## Troubleshooting
-
-### Models not caching
-
-Check environment variables:
-
-```bash
-uv run slower-whisper cache --show
-```
-
-Ensure `HF_HOME`, `TORCH_HOME`, and cache subdirectories point to expected locations.
-
-### Permission errors
-
-Ensure cache root is writable:
-
-```bash
-ls -ld ~/.cache/slower-whisper
-```
-
-If permissions are wrong:
-
-```bash
-chmod -R u+w ~/.cache/slower-whisper
-```
-
-### Disk space issues
-
-Clear large caches you don't need:
-
-```bash
-# Don't use emotion? Clear it
-uv run slower-whisper cache --clear emotion
-
-# Only use Whisper? Clear everything else
-uv run slower-whisper cache --clear diarization
-uv run slower-whisper cache --clear emotion
-```
-
-### Multiple users on same machine
-
-Each user should have their own cache root:
-
-```bash
-# User 1
-export SLOWER_WHISPER_CACHE_ROOT=/home/user1/.cache/slower-whisper
-
-# User 2
-export SLOWER_WHISPER_CACHE_ROOT=/home/user2/.cache/slower-whisper
-```
-
-Or share a cache (requires shared write permissions):
-
-```bash
-export SLOWER_WHISPER_CACHE_ROOT=/mnt/shared/slower-whisper
-chmod -R g+w /mnt/shared/slower-whisper
-```
-
-## CI/CD and Docker
-
-### Docker Builds
-
-Cache models at build time to avoid runtime downloads:
-
-```dockerfile
-FROM python:3.11
-
-# Set cache root to persist across builds
-ENV SLOWER_WHISPER_CACHE_ROOT=/models/cache
-
-# Install dependencies
-RUN pip install slower-whisper[full]
-
-# Pre-download models (forces cache population)
-RUN python -c "from transcription.cache import configure_global_cache_env; configure_global_cache_env()"
-RUN python -c "from faster_whisper import WhisperModel; WhisperModel('large-v3')"
-RUN python -c "from pyannote.audio import Pipeline; Pipeline.from_pretrained('pyannote/speaker-diarization-3.1')"
-
-# Mount cache as volume for runtime
-VOLUME /models/cache
-```
-
-### CI Caching
-
-Cache model downloads in CI to avoid re-downloading on every build:
-
-```yaml
-# GitHub Actions example
-- name: Cache model weights
-  uses: actions/cache@v3
-  with:
-    path: ~/.cache/slower-whisper
-    key: slower-whisper-models-${{ hashFiles('pyproject.toml') }}
-    restore-keys: |
-      slower-whisper-models-
-```
-
-## Advanced: Programmatic Access
-
-Python API for cache management:
+The interactive prompt accepts `y` or `yes`. For unattended use,
+`--force` skips confirmation. `--clear all` clears all managed locations in
+the table. Download and sample directories are cleared in full. Enrichment
+cleanup is limited to the database and its side files.
+
+The command leaves configuration files outside the two Hub directories
+alone. It skips nonstandard paths, linked cache directories and managed
+directories containing a shared override. A direct request to clear an
+excluded path returns an error, even with `--force`. Use the owning
+application to manage shared data. See the [CLI reference](CLI_REFERENCE.md)
+for confirmation behavior.
+
+## CI and Docker
+
+[Source CI](../.github/actions/test-models/action.yml) caches the named
+public model snapshots, verifies the pinned hashes, and runs model tests
+offline. Keep private downloads, samples and enrichment data out of shared
+build caches. See [Docker](DOCKER.md) for the image checks, runtime cache
+volume and working directory permissions.
+
+## Python access
+
+Read the paths without creating any directories.
 
 ```python
-from transcription.cache import CachePaths, configure_global_cache_env
+from transcription.cache import CachePaths, hub_cache_path
 
-# Configure cache early in your script
-paths = configure_global_cache_env()
-
-# Inspect paths
-print(f"Whisper cache: {paths.whisper_root}")
-print(f"Total cache size: {paths.root}")
-
-# Check if model is cached
-if (paths.whisper_root / "models--openai--whisper-large-v3").exists():
-    print("Whisper large-v3 is cached")
+paths = CachePaths.from_env()
+print(paths.root)
+print(paths.whisper_root)
+print(hub_cache_path(paths))
 ```
-
-## Summary
-
-- **Model weights**: Cached under `$SLOWER_WHISPER_CACHE_ROOT`, reused across venvs
-- **Python packages**: Installed per-venv, not cached by this infrastructure
-- **First install**: Heavy (10-20 minutes for packages + weights)
-- **Subsequent runs**: Fast (use cached weights, no re-download)
-- **CLI**: `slower-whisper cache --show` and `--clear` for management
-- **Disk space**: ~10GB for full install (ASR + emotion + diarization)
