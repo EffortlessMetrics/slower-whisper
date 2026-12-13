@@ -237,6 +237,7 @@ def exercise(
                 "test_outcome_groups.py",
                 "test_store_blank_text.py",
                 "test_store_ingestion.py",
+                "test_store_queries.py",
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
                 "test_cli_confirmations.py",

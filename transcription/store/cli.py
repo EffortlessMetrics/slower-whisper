@@ -36,6 +36,7 @@ from .types import (
     ConversationEntry,
     DuplicateHandling,
     QueryFilter,
+    StoreError,
     StoreStats,
     TimeRange,
 )
@@ -324,13 +325,19 @@ def build_store_parser(subparsers: argparse._SubParsersAction) -> None:
         type=str,
         default=None,
         metavar="START-END",
-        help="Filter by date range (format: YYYY-MM-DD-YYYY-MM-DD).",
+        help="Inclusive UTC ingestion dates (format: YYYY-MM-DD-YYYY-MM-DD).",
     )
     p_query.add_argument(
         "--topic",
         type=str,
         default=None,
-        help="Filter by topic.",
+        help="Filter by topic label.",
+    )
+    p_query.add_argument(
+        "--tag",
+        action="append",
+        default=[],
+        help="Require this recording tag. Repeat to require several tags.",
     )
     p_query.add_argument(
         "--limit",
@@ -477,10 +484,7 @@ def handle_store_command(args: argparse.Namespace) -> int:
             print(f"Unknown store action: {args.store_action}", file=sys.stderr)
             return 1
 
-    except FileNotFoundError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except ValueError as e:
+    except (OSError, StoreError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
     except Exception as e:
@@ -521,6 +525,7 @@ def _handle_query(store: ConversationStore, args: argparse.Namespace) -> int:
         speaker_id=args.speaker,
         time_range=time_range,
         topic=args.topic,
+        tags=args.tag,
         limit=args.limit,
     )
 

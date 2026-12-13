@@ -36,12 +36,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._ingest import insert_document, read_document
+from ._rows import entries, entry_selection, hits
 from .schema import CHECK_SCHEMA_VERSION_SQL, SCHEMA_V1, SCHEMA_VERSION
 from .types import (
     ActionItem,
     ActionItemRow,
     ActionStatus,
-    ConversationEntry,
     DuplicateError,
     DuplicateHandling,
     ExportError,
@@ -51,17 +51,13 @@ from .types import (
     IngestError,
     IngestOptions,
     IngestResult,
-    QueryError,
     QueryFilter,
     QueryResult,
     SchemaVersionError,
     SegmentHit,
-    SpeakerQuery,
     StoreError,
     StoreQuery,
     StoreStats,
-    TextQuery,
-    TranscriptQuery,
     TranscriptSummary,
 )
 
@@ -341,242 +337,31 @@ class SQLiteConversationStore:
     # =========================================================================
 
     def search(self, query: StoreQuery) -> list[SegmentHit]:
-        """Search for segments matching the query.
-
-        Combines full-text search with filter predicates to find
-        matching segments. Results include FTS5 ranking and snippets.
-
-        Args:
-            query: Combined query with filters.
-
-        Returns:
-            List of SegmentHit results.
-
-        Raises:
-            QueryError: If query is invalid.
-        """
+        """Search with combined filters, stable ordering, ranking and snippets."""
         if self._conn is None:
             raise StoreError("Store not connected")
+        return list(hits(self._conn, query))
 
-        # Build SQL query
-        sql_parts = []
-        params: list[Any] = []
-
-        # Use the same predicate for FTS construction and relevance ordering.
-        has_text_search = bool(query.text and query.text.text.strip())
-        if has_text_search:
-            assert query.text is not None
-            fts_query = query.text.to_fts_query()
-            sql_parts.append(
-                """
-                SELECT
-                    s.id as segment_id,
-                    s.transcript_id,
-                    s.segment_index,
-                    s.start_time,
-                    s.end_time,
-                    s.text,
-                    s.speaker_id,
-                    s.speaker_confidence,
-                    t.file_name,
-                    t.language,
-                    bm25(segments_fts) as rank,
-                    snippet(segments_fts, 0, '<mark>', '</mark>', '...', 32) as snippet,
-                    s.audio_state_json
-                FROM segments_fts
-                JOIN segments s ON segments_fts.rowid = s.id
-                JOIN transcripts t ON s.transcript_id = t.transcript_id
-                WHERE segments_fts MATCH ?
-                """
-            )
-            params.append(fts_query)
-        else:
-            sql_parts.append(
-                """
-                SELECT
-                    s.id as segment_id,
-                    s.transcript_id,
-                    s.segment_index,
-                    s.start_time,
-                    s.end_time,
-                    s.text,
-                    s.speaker_id,
-                    s.speaker_confidence,
-                    t.file_name,
-                    t.language,
-                    0 as rank,
-                    s.text as snippet,
-                    s.audio_state_json
-                FROM segments s
-                JOIN transcripts t ON s.transcript_id = t.transcript_id
-                WHERE 1=1
-                """
-            )
-
-        # Add filter predicates
-        if query.time_range:
-            if query.time_range.start is not None:
-                sql_parts.append("AND s.start_time >= ?")
-                params.append(query.time_range.start)
-            if query.time_range.end is not None:
-                sql_parts.append("AND s.end_time <= ?")
-                params.append(query.time_range.end)
-
-        if query.speakers and query.speakers.speaker_ids:
-            placeholders = ",".join("?" * len(query.speakers.speaker_ids))
-            if query.speakers.exclude:
-                sql_parts.append(f"AND s.speaker_id NOT IN ({placeholders})")
-            else:
-                sql_parts.append(f"AND s.speaker_id IN ({placeholders})")
-            params.extend(query.speakers.speaker_ids)
-
-        if query.transcripts:
-            if query.transcripts.transcript_ids:
-                placeholders = ",".join("?" * len(query.transcripts.transcript_ids))
-                sql_parts.append(f"AND s.transcript_id IN ({placeholders})")
-                params.extend(query.transcripts.transcript_ids)
-            if query.transcripts.file_names:
-                placeholders = ",".join("?" * len(query.transcripts.file_names))
-                sql_parts.append(f"AND t.file_name IN ({placeholders})")
-                params.extend(query.transcripts.file_names)
-            if query.transcripts.languages:
-                placeholders = ",".join("?" * len(query.transcripts.languages))
-                sql_parts.append(f"AND t.language IN ({placeholders})")
-                params.extend(query.transcripts.languages)
-
-        if query.date_range:
-            if query.date_range.after:
-                sql_parts.append("AND t.ingested_at > ?")
-                params.append(query.date_range.after)
-            if query.date_range.before:
-                sql_parts.append("AND t.ingested_at < ?")
-                params.append(query.date_range.before)
-
-        # Order by
-        if has_text_search:
-            order_col = "rank"
-        else:
-            # Map logical column names to actual SQL table aliases
-            col_mapping = {
-                "start_time": "s.start_time",
-                "end_time": "s.end_time",
-                "segment_index": "s.segment_index",
-                "speaker_id": "s.speaker_id",
-                "speaker_confidence": "s.speaker_confidence",
-            }
-            if query.order_by not in col_mapping:
-                raise QueryError(f"Invalid order_by column: {query.order_by}")
-            order_col = col_mapping[query.order_by]
-
-        order_dir = "DESC" if query.order_desc else "ASC"
-        sql_parts.append(f"ORDER BY {order_col} {order_dir}")
-
-        # Limit and offset
-        sql_parts.append("LIMIT ? OFFSET ?")
-        params.extend([query.limit, query.offset])
-
-        # Execute query
-        sql = "\n".join(sql_parts)
-        try:
-            cursor = self._conn.execute(sql, params)
-            rows = cursor.fetchall()
-        except sqlite3.Error as e:
-            raise QueryError(f"Search query failed: {e}") from e
-
-        # Convert to SegmentHit
-        results: list[SegmentHit] = []
-        for row in rows:
-            audio_state = None
-            if row["audio_state_json"]:
-                try:
-                    audio_state = json.loads(row["audio_state_json"])
-                except json.JSONDecodeError:
-                    pass
-
-            hit: SegmentHit = {
-                "segment_id": row["segment_id"],
-                "transcript_id": row["transcript_id"],
-                "segment_index": row["segment_index"],
-                "start_time": row["start_time"],
-                "end_time": row["end_time"],
-                "text": row["text"],
-                "speaker_id": row["speaker_id"],
-                "speaker_confidence": row["speaker_confidence"],
-                "file_name": row["file_name"],
-                "language": row["language"],
-                "rank": row["rank"],
-                "snippet": row["snippet"],
-                "audio_state": audio_state,
-            }
-            results.append(hit)
-
-        return results
-
-    def query(self, filter: QueryFilter) -> QueryResult:
-        """Query the store for matching entries (legacy API).
-
-        This is the legacy query method for backward compatibility.
-        New code should use search() instead.
-
-        Args:
-            filter: Query filter criteria
-
-        Returns:
-            QueryResult with matching entries
-        """
-        start_time_ns = time.perf_counter_ns()
-
-        # Convert legacy filter to StoreQuery
-        store_query = StoreQuery(limit=filter.limit)
-
-        if filter.text:
-            store_query.text = TextQuery(text=filter.text, match_type="phrase")
-
-        if filter.speaker_id:
-            store_query.speakers = SpeakerQuery(speaker_ids=[filter.speaker_id])
-
-        if filter.source_file:
-            store_query.transcripts = TranscriptQuery(file_names=[filter.source_file])
-
-        # Execute search
-        hits = self.search(store_query)
-
-        # Convert to legacy ConversationEntry format
-        entries = []
-        for hit in hits:
-            entries.append(
-                ConversationEntry(
-                    id=f"{hit['transcript_id']}:{hit['segment_index']}",
-                    text=hit["text"],
-                    speaker_id=hit.get("speaker_id"),
-                    start_time=hit["start_time"],
-                    end_time=hit["end_time"],
-                    source_file=hit["file_name"],
-                    ingested_at=datetime.now(),  # Not available in new schema
-                    tags=[],
-                    topics=[],
-                    metadata={},
-                )
-            )
-
-        query_time_ms = (time.perf_counter_ns() - start_time_ns) / 1_000_000
-
+    def _entries(self, criteria: QueryFilter, *, recent: bool = False) -> QueryResult:
+        if self._conn is None:
+            raise StoreError("Store not connected")
+        started = time.perf_counter_ns()
+        selection = entry_selection(criteria, recent=recent)
+        page = list(entries(self._conn, selection))
+        total = len(page) if len(page) < criteria.limit else selection.count(self._conn)
         return QueryResult(
-            entries=entries,
-            total_count=len(entries),
-            query_time_ms=query_time_ms,
+            entries=page,
+            total_count=total,
+            query_time_ms=(time.perf_counter_ns() - started) / 1_000_000,
         )
 
+    def query(self, filter: QueryFilter) -> QueryResult:
+        """Return legacy entries with their stored metadata and full match count."""
+        return self._entries(filter)
+
     def list_entries(self, limit: int = 10) -> QueryResult:
-        """List recent entries in the store (legacy API).
-
-        Args:
-            limit: Maximum number of entries to return
-
-        Returns:
-            QueryResult with entries
-        """
-        return self.query(QueryFilter(limit=limit))
+        """List the most recently ingested recordings first, in segment order."""
+        return self._entries(QueryFilter(limit=limit), recent=True)
 
     # =========================================================================
     # Transcript Management
