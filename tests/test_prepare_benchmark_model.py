@@ -15,7 +15,8 @@ FILES = {"config.json": b"{}", "model.bin": b"fixture"}
 
 @pytest.mark.parametrize("problem", ["missing", "duplicate", "invalid"])
 def test_manifest_requires_exactly_one_digest_for_each_input(tmp_path, problem):
-    lines = model.MANIFEST.read_text(encoding="ascii").splitlines()
+    source, *lines = model.MANIFEST.read_text(encoding="ascii").splitlines()
+    assert source == f"# https://huggingface.co/{model.REPO_ID}/tree/{model.REVISION}"
     assert {line.split()[1] for line in lines} == model.SHA256.keys()
     if problem == "missing":
         lines.pop()
@@ -24,8 +25,24 @@ def test_manifest_requires_exactly_one_digest_for_each_input(tmp_path, problem):
     else:
         lines[0] = "invalid"
     path = tmp_path / "model.sha256"
-    path.write_text("\n".join(lines), encoding="ascii")
+    path.write_text("\n".join([source, *lines]), encoding="ascii")
     with pytest.raises(ValueError):
+        model.read_manifest(path)
+
+
+@pytest.mark.parametrize("problem", ["absent", "branch", "short", "wrong_model", "wrong_host"])
+def test_manifest_requires_a_pinned_source_for_the_expected_model(tmp_path, problem):
+    source, _, entries = model.MANIFEST.read_text(encoding="ascii").partition("\n")
+    replacements = {
+        "absent": "",
+        "branch": source.replace(model.REVISION, "main"),
+        "short": source[:-1],
+        "wrong_model": source.replace("whisper-base", "whisper-tiny"),
+        "wrong_host": model.REVISION,
+    }
+    path = tmp_path / "model.sha256"
+    path.write_text(replacements[problem] + "\n" + entries, encoding="ascii")
+    with pytest.raises(ValueError, match="pinned public benchmark model revision"):
         model.read_manifest(path)
 
 

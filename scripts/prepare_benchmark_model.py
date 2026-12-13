@@ -9,24 +9,29 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 REPO_ID = "Systran/faster-whisper-base"
-REVISION = "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"
 MANIFEST = Path(__file__).with_name("benchmark-model.sha256")
 
 
-def read_manifest(path: Path) -> dict[str, str]:
-    """Read the same four entries checked by sha256sum --check."""
+def read_manifest(path: Path) -> tuple[str, dict[str, str]]:
+    """Read the public source revision and four sha256sum-compatible entries."""
+    source, _, entries = path.read_text(encoding="ascii").partition("\n")
+    prefix = f"# https://huggingface.co/{REPO_ID}/tree/"
+    revision = source.removeprefix(prefix)
+    if not source.startswith(prefix) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Expected a pinned public benchmark model revision")
+
     hashes: dict[str, str] = {}
-    for line in path.read_text(encoding="ascii").splitlines():
+    for line in entries.splitlines():
         match = re.fullmatch(r"([a-f0-9]{64})  ([a-z.]+)", line)
         if not match or match[2] in hashes:
             raise ValueError("Invalid or duplicate benchmark digest")
         hashes[match[2]] = match[1]
     if hashes.keys() != {"config.json", "model.bin", "tokenizer.json", "vocabulary.txt"}:
         raise ValueError("Unexpected benchmark manifest contents")
-    return hashes
+    return revision, hashes
 
 
-SHA256 = read_manifest(MANIFEST)
+REVISION, SHA256 = read_manifest(MANIFEST)
 
 
 def _fetch(filename: str, directory: Path) -> Path:

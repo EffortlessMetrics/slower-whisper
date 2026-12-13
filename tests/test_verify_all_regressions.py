@@ -41,6 +41,45 @@ def test_unit_selector_preserves_separate_bdd_acceptance(monkeypatch: pytest.Mon
     assert calls.index(unit) < calls.index(bdd)
 
 
+def test_contract_pass_runs_schema_and_both_bdd_suites_once(monkeypatch):
+    calls = []
+    for name in (
+        "ensure_synced_env",
+        "check_ruff",
+        "check_mypy",
+        "run_tests_fast",
+        "validate_schema_samples",
+        "check_diarization_stub",
+        "verify_bdd",
+        "verify_api_bdd",
+        "docker_smoke",
+        "validate_k8s",
+        "feature_summary",
+    ):
+        monkeypatch.setattr(verify_all, name, lambda name=name, **kw: calls.append(name))
+    assert verify_all.main(["--contracts", "--skip-sync"]) == 0
+    assert calls == [
+        "validate_schema_samples",
+        "check_diarization_stub",
+        "verify_bdd",
+        "verify_api_bdd",
+        "feature_summary",
+    ]
+
+
+def test_contract_pass_propagates_a_failed_bdd_suite(monkeypatch):
+    monkeypatch.setattr(verify_all, "validate_schema_samples", lambda: None)
+    monkeypatch.setattr(verify_all, "check_diarization_stub", lambda: None)
+
+    def fail():
+        raise SystemExit(13)
+
+    monkeypatch.setattr(verify_all, "verify_bdd", fail)
+    with pytest.raises(SystemExit) as exc:
+        verify_all.main(["--contracts", "--skip-sync"])
+    assert exc.value.code == 13
+
+
 def test_docker_runs_release_probe_from_repo_with_both_cpu_targets(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

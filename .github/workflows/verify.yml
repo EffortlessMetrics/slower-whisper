@@ -35,8 +35,8 @@ jobs:
       - name: Set up Nix cache
         uses: DeterminateSystems/magic-nix-cache-action@v13
 
-      - name: Run verification (quick)
-        run: nix run .#verify -- --quick
+      - name: Run the contributor gate
+        run: nix develop .# --command ./scripts/ci-local.sh fast
 
   verify-full:
     name: Verify (full)
