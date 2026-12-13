@@ -530,6 +530,7 @@ class TestGuardrailContracts:
 class TestCloudAdapterContracts:
     """Contract tests for cloud-based semantic adapters."""
 
+    @pytest.mark.external
     @requires_anthropic_key
     def test_anthropic_adapter_available(self) -> None:
         """Test that Anthropic adapter is available when key is set."""
@@ -547,6 +548,7 @@ class TestCloudAdapterContracts:
         health = adapter.health_check()
         assert isinstance(health, ProviderHealth)
 
+    @pytest.mark.external
     @requires_openai_key
     def test_openai_adapter_available(self) -> None:
         """Test that OpenAI adapter is available when key is set."""
@@ -564,11 +566,13 @@ class TestCloudAdapterContracts:
         health = adapter.health_check()
         assert isinstance(health, ProviderHealth)
 
-    def test_missing_api_key_skips_gracefully(self) -> None:
-        """Test that missing API keys result in graceful skip, not crash."""
-        # This test verifies the skip markers work correctly
-        # by ensuring we reach this point without errors
-        assert True
+    def test_missing_api_key_skips_gracefully(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A local adapter health check explains why a live request cannot run."""
+        for provider in ("anthropic", "openai"):
+            monkeypatch.delenv(f"{provider.upper()}_API_KEY", raising=False)
+            health = create_adapter(provider).health_check()
+            assert not health.available
+            assert "API key not configured" in (health.error or "")
 
 
 # -----------------------------------------------------------------------------

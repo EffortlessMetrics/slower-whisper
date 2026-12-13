@@ -8,6 +8,11 @@ Use `nix run .#ci -- full` to reproduce the Nix CI job. The [other workflows](#t
 
 ## Quick Start
 
+For short feedback from a checkout with uv, Python 3.12 and FFmpeg, run
+`./scripts/ci-local.sh unit`. It needs the development packages and
+pre-commit tools. The [local modes](#ci-modes) below explain when you need
+the downloaded model weights.
+
 ```bash
 # Enter Nix dev shell
 nix develop
@@ -86,6 +91,25 @@ the exact upstream revision and digests, then compare real inference results
 on the same recordings. Gated models have their own evaluation.
 
 ## CI modes
+
+### Local checks without downloaded models
+
+Run `./scripts/ci-local.sh unit` when the public weights are unavailable.
+The script checks the requirements exports, locked environment, documentation,
+formatting, hooks, lint and types. Then it runs the fast pytest selection
+with two additional exclusions. Mark cases that load downloaded ASR or
+emotion weights with `requires_models` and live provider calls with `external`.
+Use the same tags on individual Gherkin scenarios. Tests with small local
+fixtures and controlled backends still run.
+
+The unit phase sets `HF_HUB_OFFLINE=1` and uses the in-memory API fixture.
+First-time installation of Python packages and hooks can require network
+access. A successful run reports **Unit checks passed**. The normal
+`./scripts/ci-local.sh fast` check is still required before pushing. It
+includes the real checkpoints and separate schema, diarization and BDD runs.
+The hosted workflows keep their current model checks.
+
+### Nix checks
 
 Use `fast` locally for shorter feedback. For a hosted run, open
 **Actions → CI (Nix) → Run workflow** and select `fast`. The default is
@@ -333,11 +357,11 @@ manages a separate pinned model snapshot.
 ### Traditional uv-only (manual)
 
 ```bash
-uv sync --extra dev
+uv sync --locked --extra dev
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy transcription/
-uv run pytest -m "not slow and not heavy"
+uv run pytest -m "not slow and not heavy and not smoke and not e2e"
 # ... (manually run each check)
 ```
 
@@ -365,7 +389,7 @@ nix run .#ci -- fast
 nix develop
 
 # Make changes, run specific tools
-uv run pytest tests/test_models.py
+uv run pytest tests/test_models_core.py
 uv run ruff check transcription/
 uv run mypy transcription/api.py
 

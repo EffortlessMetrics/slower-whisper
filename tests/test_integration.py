@@ -116,6 +116,7 @@ def test_transcript() -> Transcript:
 # ============================================================================
 
 
+@pytest.mark.requires_models
 def test_e2e_transcribe_enrich_verify(test_audio_file, test_transcript, tmp_path):
     """
     End-to-end test: transcribe → enrich → verify JSON.
@@ -296,6 +297,7 @@ def test_roundtrip_consistency(test_transcript, tmp_path):
     )
 
 
+@pytest.mark.requires_models
 def test_full_pipeline_with_all_features(test_audio_file, tmp_path):
     """
     Test complete pipeline with all optional features enabled.
