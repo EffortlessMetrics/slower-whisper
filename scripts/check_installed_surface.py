@@ -243,6 +243,7 @@ def exercise(
                 "test_store_ingestion.py",
                 "test_store_queries.py",
                 "test_store_exports.py",
+                "test_store_snapshots.py",
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
                 "test_cli_confirmations.py",

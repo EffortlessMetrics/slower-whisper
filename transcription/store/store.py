@@ -36,7 +36,7 @@ from typing import IO, TYPE_CHECKING, Any
 from ._export import write_export
 from ._ingest import insert_document, read_document
 from ._query import select
-from ._rows import entries, entry_selection, hits
+from ._rows import entries, entry_selection, hits, summaries, summary
 from .schema import CHECK_SCHEMA_VERSION_SQL, SCHEMA_V1, SCHEMA_VERSION
 from .types import (
     ActionItem,
@@ -117,7 +117,7 @@ class SQLiteConversationStore:
         """
         self._path = Path(db_path) if db_path else get_default_store_path()
         self._conn: sqlite3.Connection | None = None
-        self._write_lock = threading.RLock()
+        self._lock = threading.RLock()
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self._connect()
@@ -189,33 +189,33 @@ class SQLiteConversationStore:
 
     def _get_conn(self) -> sqlite3.Connection:
         """Get or create database connection (legacy compatibility)."""
-        if self._conn is None:
-            self._connect()
-        assert self._conn is not None  # Guaranteed by _connect() above
-        return self._conn
+        with self._lock:
+            if self._conn is None:
+                self._connect()
+            assert self._conn is not None  # Guaranteed by _connect() above
+            return self._conn
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Cursor]:
-        """Context manager for database transactions.
+    def _access(self) -> Iterator[sqlite3.Connection]:
+        # SQLite isolates separate connections. Threads sharing this particular
+        # connection would otherwise see one another's uncommitted writes.
+        with self._lock:
+            if self._conn is None:
+                raise StoreError("Store not connected")
+            yield self._conn
 
-        Yields:
-            Database cursor within a transaction.
-
-        Raises:
-            StoreError: If store is not connected.
-        """
-        if self._conn is None:
-            raise StoreError("Store not connected")
-
-        with self._write_lock:
-            cursor = self._conn.cursor()
+    @contextmanager
+    def _transaction(self, *, write: bool = True) -> Iterator[sqlite3.Cursor]:
+        """Keep multi-statement reads on one snapshot and serialize writes."""
+        with self._access() as connection:
+            cursor = connection.cursor()
             try:
-                cursor.execute("BEGIN IMMEDIATE")
+                cursor.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 try:
                     yield cursor
                     cursor.execute("COMMIT")
                 except BaseException:
-                    if self._conn.in_transaction:
+                    if connection.in_transaction:
                         cursor.execute("ROLLBACK")
                     raise
             finally:
@@ -233,9 +233,10 @@ class SQLiteConversationStore:
 
     def close(self) -> None:
         """Close database connection."""
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
     def __enter__(self) -> SQLiteConversationStore:
         """Context manager entry."""
@@ -338,17 +339,17 @@ class SQLiteConversationStore:
 
     def search(self, query: StoreQuery) -> list[SegmentHit]:
         """Search with combined filters, stable ordering, ranking and snippets."""
-        if self._conn is None:
-            raise StoreError("Store not connected")
-        return list(hits(self._conn, select(query)))
+        with self._access() as connection:
+            return list(hits(connection, select(query)))
 
     def _entries(self, criteria: QueryFilter, *, recent: bool = False) -> QueryResult:
-        if self._conn is None:
-            raise StoreError("Store not connected")
         started = time.perf_counter_ns()
         selection = entry_selection(criteria, recent=recent)
-        page = list(entries(self._conn, selection))
-        total = len(page) if len(page) < criteria.limit else selection.count(self._conn)
+        with self._transaction(write=False) as cursor:
+            page = list(entries(cursor.connection, selection))
+            total = len(page)
+            if total == criteria.limit:
+                total = selection.count(cursor.connection)
         return QueryResult(
             entries=page,
             total_count=total,
@@ -372,123 +373,14 @@ class SQLiteConversationStore:
         limit: int = 100,
         offset: int = 0,
     ) -> list[TranscriptSummary]:
-        """List all transcripts in the store.
-
-        Args:
-            limit: Maximum number of results.
-            offset: Number of results to skip.
-
-        Returns:
-            List of TranscriptSummary.
-        """
-        if self._conn is None:
-            raise StoreError("Store not connected")
-
-        cursor = self._conn.execute(
-            """
-            SELECT
-                t.transcript_id,
-                t.file_name,
-                t.language,
-                t.duration_seconds,
-                t.word_count,
-                t.segment_count,
-                t.speaker_count,
-                t.ingested_at,
-                t.source_path,
-                (SELECT COUNT(*) FROM annotations a WHERE a.transcript_id = t.transcript_id) > 0 as has_annotations,
-                (SELECT COUNT(*) FROM action_items ai WHERE ai.transcript_id = t.transcript_id) as action_item_count
-            FROM transcripts t
-            ORDER BY t.ingested_at DESC
-            LIMIT ? OFFSET ?
-            """,
-            (limit, offset),
-        )
-
-        results: list[TranscriptSummary] = []
-        for row in cursor.fetchall():
-            # Get speaker IDs
-            speaker_cursor = self._conn.execute(
-                "SELECT speaker_id FROM speakers WHERE transcript_id = ?",
-                (row["transcript_id"],),
-            )
-            speakers = [r["speaker_id"] for r in speaker_cursor.fetchall()]
-
-            summary: TranscriptSummary = {
-                "transcript_id": row["transcript_id"],
-                "file_name": row["file_name"],
-                "language": row["language"],
-                "duration_seconds": row["duration_seconds"],
-                "word_count": row["word_count"],
-                "segment_count": row["segment_count"],
-                "speaker_count": row["speaker_count"],
-                "speakers": speakers,
-                "ingested_at": row["ingested_at"],
-                "source_path": row["source_path"],
-                "has_annotations": bool(row["has_annotations"]),
-                "action_item_count": row["action_item_count"],
-            }
-            results.append(summary)
-
-        return results
+        """List recordings newest first, breaking timestamp ties by insertion order."""
+        with self._access() as connection:
+            return summaries(connection, limit, offset)
 
     def get_transcript(self, transcript_id: str) -> TranscriptSummary | None:
-        """Get a transcript summary by ID.
-
-        Args:
-            transcript_id: Transcript ID.
-
-        Returns:
-            TranscriptSummary or None if not found.
-        """
-        if self._conn is None:
-            raise StoreError("Store not connected")
-
-        cursor = self._conn.execute(
-            """
-            SELECT
-                t.transcript_id,
-                t.file_name,
-                t.language,
-                t.duration_seconds,
-                t.word_count,
-                t.segment_count,
-                t.speaker_count,
-                t.ingested_at,
-                t.source_path,
-                (SELECT COUNT(*) FROM annotations a WHERE a.transcript_id = t.transcript_id) > 0 as has_annotations,
-                (SELECT COUNT(*) FROM action_items ai WHERE ai.transcript_id = t.transcript_id) as action_item_count
-            FROM transcripts t
-            WHERE t.transcript_id = ?
-            """,
-            (transcript_id,),
-        )
-
-        row = cursor.fetchone()
-        if not row:
-            return None
-
-        # Get speaker IDs
-        speaker_cursor = self._conn.execute(
-            "SELECT speaker_id FROM speakers WHERE transcript_id = ?",
-            (transcript_id,),
-        )
-        speakers = [r["speaker_id"] for r in speaker_cursor.fetchall()]
-
-        return {
-            "transcript_id": row["transcript_id"],
-            "file_name": row["file_name"],
-            "language": row["language"],
-            "duration_seconds": row["duration_seconds"],
-            "word_count": row["word_count"],
-            "segment_count": row["segment_count"],
-            "speaker_count": row["speaker_count"],
-            "speakers": speakers,
-            "ingested_at": row["ingested_at"],
-            "source_path": row["source_path"],
-            "has_annotations": bool(row["has_annotations"]),
-            "action_item_count": row["action_item_count"],
-        }
+        """Return a recording summary with the same fields as list_transcripts."""
+        with self._access() as connection:
+            return summary(connection, transcript_id)
 
     def delete_transcript(self, transcript_id: str) -> bool:
         """Delete a transcript and all associated data.
@@ -531,9 +423,6 @@ class SQLiteConversationStore:
         Returns:
             List of ActionItemRow.
         """
-        if self._conn is None:
-            raise StoreError("Store not connected")
-
         sql_parts = [
             """
             SELECT
@@ -568,10 +457,11 @@ class SQLiteConversationStore:
         sql_parts.append("ORDER BY ai.created_at DESC LIMIT ? OFFSET ?")
         params.extend([limit, offset])
 
-        cursor = self._conn.execute("\n".join(sql_parts), params)
+        with self._access() as connection:
+            rows = connection.execute("\n".join(sql_parts), params).fetchall()
 
         results: list[ActionItemRow] = []
-        for row in cursor.fetchall():
+        for row in rows:
             segment_ids = []
             if row["segment_ids_json"]:
                 try:
@@ -689,27 +579,26 @@ class SQLiteConversationStore:
         Calls without options using a legacy filter or no query still return
         a list. Pass options to write a file or receive an ExportResult.
         """
-        if self._conn is None:
-            raise StoreError("Store not connected")
         if options is None and (isinstance(query, QueryFilter) or query is None):
             selected = entry_selection(query or QueryFilter())
-            return [
-                entry.to_dict() for entry in entries(self._conn, selected, unlimited=query is None)
-            ]
+            with self._access() as connection:
+                rows = entries(connection, selected, unlimited=query is None)
+                return [entry.to_dict() for entry in rows]
         if options is None:
             options = ExportOptions(format=ExportFormat(format), include_annotations=False)
         if isinstance(query, QueryFilter):
             selection = entry_selection(query)
         else:
             selection = select(query or StoreQuery())
-        return write_export(
-            self._conn,
-            self.path,
-            selection,
-            options,
-            legacy=isinstance(query, QueryFilter),
-            unlimited=query is None,
-        )
+        with self._access() as connection:
+            return write_export(
+                connection,
+                self.path,
+                selection,
+                options,
+                legacy=isinstance(query, QueryFilter),
+                unlimited=query is None,
+            )
 
     def export_entries(
         self,
@@ -720,8 +609,6 @@ class SQLiteConversationStore:
         stream: IO[str] | None = None,
     ) -> ExportResult:
         """Stream all matching entries to a file or text stream, as the CLI does."""
-        if self._conn is None:
-            raise StoreError("Store not connected")
         if output_path is not None and stream is not None:
             raise ExportError("Choose either a file or a stream")
         options = ExportOptions(
@@ -729,15 +616,16 @@ class SQLiteConversationStore:
             output_path=str(output_path) if output_path else None,
             include_annotations=False,
         )
-        return write_export(
-            self._conn,
-            self.path,
-            entry_selection(QueryFilter(text=text)),
-            options,
-            legacy=True,
-            unlimited=True,
-            stream=stream,
-        )
+        with self._access() as connection:
+            return write_export(
+                connection,
+                self.path,
+                entry_selection(QueryFilter(text=text)),
+                options,
+                legacy=True,
+                unlimited=True,
+                stream=stream,
+            )
 
     def export_parquet(
         self,
@@ -769,29 +657,26 @@ class SQLiteConversationStore:
         Returns:
             StoreStats with aggregate counts and metrics.
         """
-        if self._conn is None:
-            raise StoreError("Store not connected")
-
-        # Get counts
-        cursor = self._conn.execute(
-            """
-            SELECT
-                (SELECT COUNT(*) FROM transcripts) as transcript_count,
-                (SELECT COUNT(*) FROM segments) as segment_count,
-                (SELECT COALESCE(SUM(word_count), 0) FROM transcripts) as word_count,
-                (SELECT COUNT(*) FROM (
-                    SELECT speaker_id FROM speakers
-                    UNION SELECT speaker_id FROM segments WHERE speaker_id IS NOT NULL
-                )) as speaker_count,
-                (SELECT COUNT(*) FROM action_items) as action_item_count,
-                (SELECT COUNT(*) FROM action_items WHERE status = 'open') as open_action_items,
-                (SELECT COUNT(*) FROM action_items WHERE status = 'completed') as completed_action_items,
-                (SELECT COALESCE(SUM(duration_seconds), 0) FROM transcripts) as total_duration,
-                (SELECT MIN(ingested_at) FROM transcripts) as oldest_ingestion,
-                (SELECT MAX(ingested_at) FROM transcripts) as newest_ingestion
-            """
-        )
-        row = cursor.fetchone()
+        with self._access() as connection:
+            cursor = connection.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM transcripts) as transcript_count,
+                    (SELECT COUNT(*) FROM segments) as segment_count,
+                    (SELECT COALESCE(SUM(word_count), 0) FROM transcripts) as word_count,
+                    (SELECT COUNT(*) FROM (
+                        SELECT speaker_id FROM speakers
+                        UNION SELECT speaker_id FROM segments WHERE speaker_id IS NOT NULL
+                    )) as speaker_count,
+                    (SELECT COUNT(*) FROM action_items) as action_item_count,
+                    (SELECT COUNT(*) FROM action_items WHERE status = 'open') as open_action_items,
+                    (SELECT COUNT(*) FROM action_items WHERE status = 'completed') as completed_action_items,
+                    (SELECT COALESCE(SUM(duration_seconds), 0) FROM transcripts) as total_duration,
+                    (SELECT MIN(ingested_at) FROM transcripts) as oldest_ingestion,
+                    (SELECT MAX(ingested_at) FROM transcripts) as newest_ingestion
+                """
+            )
+            row = cursor.fetchone()
 
         # Get database size
         db_size = 0
@@ -829,10 +714,8 @@ class SQLiteConversationStore:
 
         This should be called periodically after many deletions.
         """
-        if self._conn is None:
-            raise StoreError("Store not connected")
-
-        self._conn.execute("VACUUM")
+        with self._access() as connection:
+            connection.execute("VACUUM")
 
 
 # Alias for backward compatibility

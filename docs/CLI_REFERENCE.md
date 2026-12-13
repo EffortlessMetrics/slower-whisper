@@ -356,6 +356,12 @@ the same generic recording name. In Python, `ingest` and `ingest_transcript`
 generate separate IDs by default. Pass
 `IngestOptions(generate_transcript_id=False)` to match the CLI identity rule.
 
+Each store instance serializes access to its SQLite connection. Use separate
+instances to read during a long import or export. Each query returns its page
+and total from the same snapshot. In Python, `list_transcripts` and
+`get_transcript` include speaker IDs from both the segment labels and the
+speaker list. A store tag alone does not set `has_annotations`.
+
 ### Search stored recordings
 
 ```bash
