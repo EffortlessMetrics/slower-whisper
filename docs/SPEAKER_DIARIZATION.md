@@ -13,10 +13,30 @@ see [Installed product checks](INSTALLED_PRODUCT.md).
 
 **Backend modes (env: `SLOWER_WHISPER_PYANNOTE_MODE`, default `auto`):**
 - `auto`: real pyannote if installed (requires HF_TOKEN)
-- `stub`: lightweight fake diarization for tests (no HF_TOKEN needed; no model download)
+- `stub` assigns synthetic speakers to the first and second halves of a recording. This test mode needs no token or model download for diarization. ASR still needs its own model.
 - `missing`: simulate missing dependency/import error for graceful-failure paths
 
+Check `meta.diarization.backend` before using a speaker label. The value
+`stub` marks a simulation. A successful simulation has status `ok` even
+when no segments were assigned. Turns cite only their own segments.
+
+With `auto` and `--enable-diarization`, resuming a saved simulation requests
+new labels without repeating ASR. A failed replacement leaves the previous
+JSON intact. Successful replacement clears speaker statistics, identity
+links and chunks based on the old labels. Use `--enable-chunking` to
+rebuild chunks in that pass. When turns cover only part of the speech,
+the builder groups the original segments in order. Unassigned passages
+keep their text without acquiring a speaker. Regenerate other
+speaker-derived data before use.
+
+Older versions could label simulations as `pyannote.audio`. If you ran
+those versions in test mode, reprocess the original in a clean project.
+
 ### Reading audio
+
+The simulation uses the PCM WAV header or the benchmark decoder for
+formats such as FLAC in a prepared LibriCSS split. It requires a positive
+duration and reports failure if it cannot measure one.
 
 The installed diarization extra uses `pyannote.audio` 4. When TorchCodec
 is available the pipeline receives the file path. Otherwise SoundFile loads
@@ -31,45 +51,31 @@ compare samples. The model results in those checks use fixture annotations.
 
 ---
 
-## Quality (synthetic fixtures)
-- Dataset: `benchmarks/data/diarization` (manifest sha256 `c21b86b9971b0502f51eff00254819c45aeebf3cfd7f8c67d7a266a968dcd831`).
-- Stub backend: `SLOWER_WHISPER_PYANNOTE_MODE=stub`, device `cpu` → avg DER **0.541**, speaker-count accuracy **1.0** (3/3), total runtime **1.59s**. See `benchmarks/DIARIZATION_REPORT.{md,json}` (also used by the CI stub regression check).
-- Real backend: `SLOWER_WHISPER_PYANNOTE_MODE=auto` with `HF_TOKEN` + pyannote model (default `pyannote/speaker-diarization-3.1`, override via `SLOWER_WHISPER_PYANNOTE_MODEL`) → avg DER **0.122**, speaker-count accuracy **1.0** (3/3), total runtime **174.71s** on CPU. See `benchmarks/DIARIZATION_REPORT_REAL.{md,json}`.
-- The benchmark CLI defaults diarization `smoke` dataset runs to `stub` mode unless `SLOWER_WHISPER_PYANNOTE_MODE` is explicitly set.
-- Optimized for 2–4 speakers with light overlap; stub DER is only for regression tracking (real pyannote numbers will differ).
-- Per-file details live in `benchmarks/DIARIZATION_REPORT.md` (regenerated from `benchmarks/eval_diarization.py`).
+## Measure diarization on the generated recordings
 
-| file                    | DER   | ref_speakers | pred_speakers | speaker_count_ok |
-| ----------------------- | ----- | ------------ | ------------- | ---------------- |
-| meeting_dual_voice      | 0.550 | 2            | 2             | yes              |
-| support_handoff_dual_voice | 0.541 | 2         | 2             | yes              |
-| planning_sync_dual_voice | 0.533 | 2           | 2             | yes              |
-
-To regenerate the stub run shown above:
+Run the fixture check from the repository root. It evaluates all three
+recordings, reads the saved report back and checks the simulated backend
+and manifest. It writes reports in a temporary directory.
 
 ```bash
-SLOWER_WHISPER_PYANNOTE_MODE=stub \
-  uv run python benchmarks/eval_diarization.py \
-    --dataset benchmarks/data/diarization \
-    --output-md benchmarks/DIARIZATION_REPORT.md \
-    --output-json benchmarks/DIARIZATION_REPORT.json \
-    --overwrite
+uv run --locked --extra dev python benchmarks/check_diarization_stub.py
 ```
 
-To run with the real pyannote backend:
+For a measured result, first arrange access to the model and configure
+`HF_TOKEN` in your environment. Use separate output paths so that a new
+run preserves earlier evidence.
 
 ```bash
-uv sync --extra diarization
-export HF_TOKEN=hf_...
-export SLOWER_WHISPER_PYANNOTE_MODE=auto
-# Optional override if you need a different pipeline:
-# export SLOWER_WHISPER_PYANNOTE_MODEL=pyannote/speaker-diarization-3.1
-uv run python benchmarks/eval_diarization.py \
+uv run --locked --extra dev --extra diarization python benchmarks/eval_diarization.py \
   --dataset benchmarks/data/diarization \
-  --output-md benchmarks/DIARIZATION_REPORT_REAL.md \
-  --output-json benchmarks/DIARIZATION_REPORT_REAL.json \
-  --overwrite
+  --pyannote-mode auto --device cpu --gate \
+  --output-md results/diarization.md \
+  --output-json results/diarization.json
 ```
+
+Compare the measurement, backend and input digests in each receipt.
+A simulated run checks assignment and scoring. A measured run on
+generated voices still cannot establish accuracy on real meetings.
 
 ### CI coverage
 
@@ -479,83 +485,27 @@ logger.warning(
 
 ---
 
-## MVP Testbed
+## Test fixtures
 
-### Synthetic 2-Speaker Test
-
-**File:** `tests/fixtures/synthetic_2speaker.wav`
-
-**Structure:**
-- **0.0–3.0s:** Speaker A (male voice, low pitch ~120 Hz)
-  - Text: "Hello, this is the first speaker."
-- **3.2–6.0s:** Speaker B (female voice, high pitch ~220 Hz)
-  - Text: "And this is the second speaker responding."
-- **6.2–9.0s:** Speaker A
-  - Text: "I am speaking again now."
-- **9.2–12.0s:** Speaker B
-  - Text: "I will conclude this conversation."
-
-**Expected Output:**
-- `speakers`: 2 speakers (`spk_0`, `spk_1`) — normalized IDs, not raw backend labels
-- `segments`: 4 segments, alternating A-B-A-B
-- `turns`: 4 turns
-- **DER = 0.00** (perfect on synthetic)
-
-**Note on Speaker IDs:**
-- pyannote.audio emits raw labels like `"SPEAKER_00"`, `"SPEAKER_01"` (internal only)
-- `assign_speakers()` normalizes these to canonical `spk_N` IDs for schema consistency
-- All schema fields (`segment.speaker.id`, `speakers[].id`, `turns[].speaker_id`) use `spk_N`
-
-**Generation:**
-```python
-# tests/fixtures/generate_synthetic_2speaker.py
-# Use TTS (gTTS, pyttsx3, or similar) with distinct voices
-# Concatenate with 200ms pauses between speakers
-# Save as 16kHz mono WAV
-```
-
-### AMI Meeting Corpus Subset (Real-World)
-
-**Dataset:** AMI Meeting Corpus (http://groups.inf.ed.ac.uk/ami/corpus/)
-
-**Subset Selection:**
-- 5-10 meetings, 30-60s excerpts
-- Ground truth speaker labels
-- Mix of 2-4 speaker scenarios
-- Includes some overlapping speech
-
-**Quality Targets:**
-- **DER < 0.25** (good enough for conversation intelligence)
-- **Speaker count accuracy > 80%**
-- **Segment attribution F1 > 0.75**
-
-**Benchmark Script:**
-```bash
-# benchmarks/eval_diarization.py
-uv run python benchmarks/eval_diarization.py \
-  --dataset ami_subset \
-  --metric DER \
-  --threshold 0.25 \
-  --output results/diarization_v1.1.json
-```
-
----
+The WAV in `tests/fixtures/synthetic_2speaker.wav` contains a sequence of
+tones. It has no reference speech. The resume test pairs it with four known
+segments and checks the two resulting groups. The ASR scenarios instead use
+silence and `benchmarks/data/diarization/meeting_dual_voice.wav`, a generated
+meeting. Check the [testing strategy](TESTING_STRATEGY.md#layer-2-speaker-diarization-v11)
+for the distinction between assignment tests and model evaluation.
 
 ## Configuration
 
-### TranscriptionConfig Extension (Future)
-
 ```python
-@dataclass
-class TranscriptionConfig:
-    # ... existing fields ...
+from transcription import TranscriptionConfig
 
-    # v1.1+ diarization settings
-    enable_diarization: bool = False
-    diarization_device: str = "auto"  # "cuda", "cpu", or "auto"
-    min_speakers: int | None = None   # None = auto-detect
-    max_speakers: int | None = None   # None = auto-detect
-    overlap_threshold: float = 0.5    # Minimum overlap to assign speaker
+config = TranscriptionConfig(
+    enable_diarization=True,
+    diarization_device="cpu",
+    min_speakers=2,
+    max_speakers=4,
+    overlap_threshold=0.3,
+)
 ```
 
 ### CLI Usage
@@ -570,7 +520,7 @@ uv run slower-whisper transcribe \
   --min-speakers 2 \
   --max-speakers 4
 
-# Diarization on GPU (faster)
+# Diarization on a CUDA device
 uv run slower-whisper transcribe \
   --enable-diarization \
   --diarization-device cuda
@@ -578,65 +528,20 @@ uv run slower-whisper transcribe \
 
 ---
 
-## Caching Strategy
+## Batch resume and errors
 
-**Goal:** Never re-run diarization on same audio + config.
+The batch command reads existing JSON from `whisper_json/`. It normally
+reuses successful speaker labels. Before processing another recording
+with the same filename or changing model settings, check your output
+directory. Use a separate project to keep both results. The option
+`--no-skip-existing-json` reruns transcription and can replace existing files.
 
-**Cache key:**
-```python
-cache_key = hash(
-    audio_file_hash,
-    diarization_config.enable_diarization,
-    diarization_config.min_speakers,
-    diarization_config.max_speakers,
-    diarization_config.overlap_threshold,
-    DIARIZATION_MODEL_VERSION,  # e.g., "pyannote-3.1"
-)
-```
-
-**Storage:**
-- Diarization results stored in `whisper_json/` alongside transcripts
-- File: `{basename}_diarization.json`
-- Contains: `SpeakerTurn[]` + metadata (model, timestamp, config)
-
-**Invalidation:**
-- Audio file changed (hash mismatch)
-- Config changed (different thresholds, speaker counts)
-- Model upgraded (DIARIZATION_MODEL_VERSION bumped)
-
----
-
-## Performance Expectations
-
-**Processing speed:**
-- pyannote.audio diarization: ~1-2x realtime on CPU, ~0.3-0.5x on GPU
-- Speaker assignment: near-instant (< 0.1s per file)
-- Turn building: near-instant (< 0.1s per file)
-
-**Memory:**
-- pyannote models: ~1.5GB VRAM (GPU) or RAM (CPU)
-- No significant increase to overall pipeline memory
-
-**End-to-end:**
-- 10-minute audio: ~15-30s diarization overhead (GPU)
-- 60-minute audio: ~2-4 minutes diarization overhead (GPU)
-
----
-
-## Error Handling
-
-**Diarization failures:**
-- pyannote model download fails → log warning, continue with speaker = null
-- Audio format invalid → raise error (should never happen after normalization)
-- GPU OOM → fallback to CPU (log warning)
-- No speakers detected → empty `speakers[]`, all segments have speaker = null
-
-**Graceful degradation:**
-- If diarization fails for any reason, transcript is still usable (speaker fields null)
-- Never block transcription on diarization errors
-- Always log detailed error messages with traceback
-
----
+`meta.diarization.status` records whether diarization was disabled, skipped,
+successful (`ok`) or failed (`error`). Check the backend and error type as
+well as the status. A successful run can have no assignments. When assignment
+fails, prior segment labels, speakers and turns are restored. A failed
+attempt to replace a saved simulation is a batch file error so the previous
+file can be retried.
 
 ## Future Enhancements (v1.2+)
 
@@ -661,31 +566,12 @@ cache_key = hash(
 
 ---
 
-## Testing Checklist (v1.1)
+## Reproduce an assignment issue
 
-Before releasing v1.1 with diarization:
-
-- [ ] `Diarizer.run()` implemented and tested on synthetic 2-speaker
-- [ ] `assign_speakers_to_segments()` implemented with overlap logic
-- [ ] `build_turns()` implemented for basic grouping
-- [ ] BDD scenarios pass (speaker fields, turns structure)
-- [ ] Synthetic 2-speaker test: DER = 0.00, 2 speakers, A-B-A-B pattern
-- [ ] Single-speaker test: No false multi-speaker detection
-- [ ] AMI subset: DER < 0.25 (if dataset acquired)
-- [ ] Documentation updated (README, ARCHITECTURE, CLAUDE.md)
-- [ ] CLI flag works end-to-end
-- [ ] Cache invalidation tested
-- [ ] Error handling tested (GPU OOM, missing model, invalid audio)
-
-**Quality thresholds and test scenarios:** See [`docs/TESTING_STRATEGY.md`](TESTING_STRATEGY.md#layer-2-speaker-diarization-v11) for detailed DER thresholds, BDD scenarios, and acceptance criteria that must pass before promoting v1.1 to stable.
-
----
-
-## Questions or Contributions?
-
-- **Implementation questions:** Open GitHub issue with `diarization` label
-- **Bug reports:** Include audio file, config, and error traceback
-- **Feature requests:** Open discussion for v1.2+ enhancements
+Include the package version, input format, device, backend, status and a
+small synthetic example in a [bug report](https://github.com/EffortlessMetrics/slower-whisper/issues).
+Keep access tokens, private recordings, speaker profiles and transcripts
+out of the report.
 
 ---
 

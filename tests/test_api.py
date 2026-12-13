@@ -620,7 +620,9 @@ class TestMaybeRunDiarization:
         assert result.meta["diarization"]["status"] == "ok"
         assert result.meta["diarization"]["requested"] is True
         assert result.meta["diarization"]["backend"] == "pyannote.audio"
-        mock_diarizer_cls.assert_called_once_with(device="cpu", min_speakers=1, max_speakers=2)
+        mock_diarizer_cls.assert_called_once_with(
+            device="cpu", min_speakers=1, max_speakers=2, mode="auto"
+        )
 
     @patch("transcription.diarization.Diarizer")
     def test_diarization_import_error(

@@ -192,20 +192,23 @@ def test_maybe_run_diarization_rolls_back_on_failure(monkeypatch):
         transcript.speakers = [
             {"id": "spk_0", "label": None, "total_speech_time": 2.0, "num_segments": 1}
         ]
+        transcript.segments.append(Segment(5, 2.0, 3.0, "partial"))
         raise RuntimeError("assign_speakers failure")
 
-    monkeypatch.setattr("transcription.api.Diarizer", FakeDiarizer, raising=False)
-    monkeypatch.setattr("transcription.api.assign_speakers", failing_assign_speakers, raising=False)
+    monkeypatch.setattr("transcription.diarization.Diarizer", FakeDiarizer)
+    monkeypatch.setattr("transcription.diarization.assign_speakers", failing_assign_speakers)
 
     config = TConfig(enable_diarization=True, diarization_device="cpu")
     result = _maybe_run_diarization(transcript, Path("dummy.wav"), config)
 
+    assert [s.id for s in result.segments] == [0]
     assert result.segments[0].speaker is None  # rolled back to original
     assert result.speakers is None
     assert result.turns is None
     assert result.meta is not None
     assert result.meta["diarization"]["status"] == "error"
     assert result.meta["diarization"]["requested"] is True
+    assert result.meta["diarization"]["error"] == "assign_speakers failure"
 
 
 def test_maybe_run_diarization_replaces_old_error_metadata(monkeypatch, tmp_path):
@@ -485,99 +488,40 @@ def test_stub_mode_does_not_require_hf_token(monkeypatch):
     assert pipeline.__class__.__name__ == "_StubPipeline"
 
 
-# ============================================================================
-# Integration test with synthetic fixture (ready for pyannote)
-# ============================================================================
-
-
-@pytest.mark.heavy
-@pytest.mark.requires_diarization
 @pytest.mark.skipif(not ffmpeg_available(), reason="ffmpeg not available")
-def test_synthetic_2speaker_diarization(tmp_path, monkeypatch):
-    """
-    Integration test with synthetic_2speaker.wav fixture.
-
-    Tests real diarization with pyannote.audio on a synthetic 2-speaker fixture
-    with known ground truth (A-B-A-B turn pattern).
-
-    Expected behavior:
-    - Exactly 2 speakers detected
-    - 4 speaker turns in A-B-A-B pattern
-    - Meta indicates success with pyannote backend
-    """
+def test_resume_maps_simulated_turns_to_known_segments(tmp_path, monkeypatch):
+    """Check the saved file using a controlled transcript and a two-interval stub."""
+    import shutil
     from pathlib import Path
 
-    from transcription import transcribe_directory
+    from transcription import load_transcript, save_transcript, transcribe_directory
 
-    # Copy synthetic fixture into test project
-    fixture_path = Path(__file__).parent / "fixtures" / "synthetic_2speaker.wav"
-    if not fixture_path.exists():
-        pytest.skip(f"Synthetic fixture not found: {fixture_path}")
-
-    raw_audio_dir = tmp_path / "raw_audio"
-    raw_audio_dir.mkdir()
-    test_wav = raw_audio_dir / "synthetic_2speaker.wav"
-
-    import shutil
-
-    shutil.copy(fixture_path, test_wav)
-
-    # Transcribe with diarization enabled
+    fixture = Path(__file__).parent / "fixtures" / "synthetic_2speaker.wav"
+    raw = tmp_path / "raw_audio" / fixture.name
+    raw.parent.mkdir()
+    shutil.copyfile(fixture, raw)
+    source = tmp_path / "whisper_json" / f"{fixture.stem}.json"
+    rows = [
+        Segment(12, 0.2, 1.0, "First"),
+        Segment(14, 1.5, 2.4, "passage."),
+        Segment(25, 7.5, 8.2, "Your"),
+        Segment(31, 9.5, 11.0, "turn."),
+    ]
+    save_transcript(Transcript(fixture.name, "en", rows), source)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setenv("SLOWER_WHISPER_PYANNOTE_MODE", "stub")
-    monkeypatch.setenv("HF_TOKEN", "dummy-token")
-
     config = TConfig(
-        model="base",
-        device="cpu",
-        enable_diarization=True,
-        diarization_device="cpu",
-        min_speakers=2,
-        max_speakers=2,
+        enable_diarization=True, diarization_device="cpu", min_speakers=2, max_speakers=2
     )
-
-    transcripts = transcribe_directory(tmp_path, config)
-    assert len(transcripts) == 1
-
-    transcript = transcripts[0]
-
-    # ========================================================================
-    # Real diarization assertions (v1.1)
-    # ========================================================================
-
-    # Meta should indicate success
-    assert transcript.meta is not None
-    assert "diarization" in transcript.meta
-    assert transcript.meta["diarization"]["status"] == "ok"
-    assert transcript.meta["diarization"]["requested"] is True
-    assert transcript.meta["diarization"]["backend"] == "pyannote.audio"
-
-    # Should have exactly 2 speakers
-    assert transcript.speakers is not None
-    assert len(transcript.speakers) == 2
-    assert transcript.meta["diarization"]["num_speakers"] == 2
-
-    # Should have turns (exact count depends on pyannote's segmentation)
-    # On synthetic audio, we expect 4 turns (A-B-A-B pattern), but allow some flexibility
-    assert transcript.turns is not None
-    assert len(transcript.turns) >= 2  # At minimum 2 turns
-
-    # Verify turn pattern: should alternate between two speaker IDs
-    turn_speakers = [t["speaker_id"] for t in transcript.turns]
-    unique_turn_speakers = set(turn_speakers)
-    assert len(unique_turn_speakers) == 2  # Exactly 2 unique speakers in turns
-
-    # Check that turns alternate (no two consecutive turns from same speaker)
-    # This is the key behavioral contract for the synthetic fixture
-    for i in range(len(turn_speakers) - 1):
-        # Note: In real scenarios with pyannote, there might be small segments
-        # where the same speaker is detected in consecutive short turns due to VAD.
-        # For synthetic pure tones with clear gaps, we expect strict alternation.
-        # If this fails in practice, we can relax to "mostly alternating".
-        if len(turn_speakers) == 4:  # Ideal case
-            assert turn_speakers[i] != turn_speakers[i + 1], (
-                f"Expected alternating speakers in turns, but found consecutive "
-                f"segments with same speaker at positions {i} and {i + 1}"
-            )
+    (result,) = transcribe_directory(tmp_path, config)
+    saved = load_transcript(source, strict=True)
+    assert result.turns == saved.turns
+    assert saved.meta["diarization"]["backend"] == "stub"
+    assert saved.meta["diarization"]["num_speakers"] == 2
+    assert [(t["speaker_id"], t["segment_ids"], t["text"]) for t in saved.turns] == [
+        ("spk_0", [12, 14], "First passage."),
+        ("spk_1", [25, 31], "Your turn."),
+    ]
 
 
 # ============================================================================

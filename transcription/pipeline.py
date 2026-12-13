@@ -12,7 +12,6 @@ and error recovery.
 
 import logging
 import time
-import wave
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +25,7 @@ from .config import AppConfig, TranscriptionConfig
 from .meta_utils import build_generation_metadata
 from .models import Transcript
 from .source_identity import safe_source_name
+from .transcription_helpers import _get_wav_duration_seconds as _get_duration_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -66,23 +66,6 @@ class PipelineBatchResult:
         """Real-time factor (processing time / audio duration)."""
         if self.total_audio_seconds > 0:
             return self.total_time_seconds / self.total_audio_seconds
-        return 0.0
-
-
-def _get_duration_seconds(path: Path) -> float:
-    """Return the duration of a WAV file in seconds."""
-    try:
-        with wave.open(str(path), "rb") as wav_file:
-            frames = wav_file.getnframes()
-            rate = wav_file.getframerate()
-        return frames / float(rate) if rate else 0.0
-    except Exception as exc:
-        logger.warning(
-            "Could not read duration for %s: %s",
-            path.name,
-            exc,
-            exc_info=True,
-        )
         return 0.0
 
 
@@ -180,10 +163,10 @@ def _resume_file(
         transcript = writers.load_transcript_from_json(json_path)
         diarize, chunk = resume_actions(transcript, config)
         if config is not None and diarize:
-            from .diarization_orchestrator import _maybe_run_diarization
+            from .diarization_orchestrator import resume_diarization
 
             stage = "Diarization"
-            transcript = _maybe_run_diarization(transcript=transcript, wav_path=wav, config=config)
+            transcript = resume_diarization(transcript, wav, config)
         if config is not None and chunk:
             from .transcription_helpers import _maybe_build_chunks
 

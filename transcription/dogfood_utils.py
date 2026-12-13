@@ -156,6 +156,7 @@ def compute_diarization_stats(json_path: Path) -> dict[str, Any]:
     return {
         "file_name": transcript.file_name,
         "diarization_status": status or "unreported",
+        "diarization_backend": info.get("backend") if isinstance(info, dict) else None,
         "duration": round(duration, 2),
         "num_segments": num_segments,
         "num_speakers": num_speakers,
@@ -228,6 +229,8 @@ def print_diarization_stats(stats: dict[str, Any]) -> None:
             print(f"  (+ {turn['num_turns'] - 20} more turns)")
     print(f"Adjacent segments with the same speaker: {turn['repeated_speakers']}")
     print(f"Diarization status: {stats.get('diarization_status', 'unreported')}")
+    if stats.get("diarization_backend") == "stub":
+        print("Speaker labels are simulated. Use this result for testing only.")
     print("Label counts and runs describe output. Accuracy requires a labeled reference.")
 
 

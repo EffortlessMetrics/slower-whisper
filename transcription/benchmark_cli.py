@@ -21,7 +21,6 @@ import json
 import logging
 import os
 import sys
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -269,25 +268,8 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
         if self._diarizer is None:
             from transcription.diarization import Diarizer
 
-            self._diarizer = Diarizer()
+            self._diarizer = Diarizer(mode=self.options["pyannote_mode"])
         return self._diarizer
-
-    @contextmanager
-    def _with_mode_override(self):
-        key = "SLOWER_WHISPER_PYANNOTE_MODE"
-        if not self._pyannote_mode_override:
-            yield
-            return
-
-        previous = os.getenv(key)
-        os.environ[key] = self._pyannote_mode_override
-        try:
-            yield
-        finally:
-            if previous is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = previous
 
     def evaluate_sample(self, sample: EvalSample) -> dict[str, Any]:
         try:
@@ -311,8 +293,7 @@ class DiarizationBenchmarkRunner(BenchmarkRunner):
             }
 
         # 1. Run diarization
-        with self._with_mode_override():
-            turns = self.diarizer.run(sample.require_audio())
+        turns = self.diarizer.run(sample.require_audio())
         from .benchmark.recordings import diarization_runtime, speaker_annotation
 
         self.runtime = diarization_runtime(self.diarizer)

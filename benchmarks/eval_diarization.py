@@ -20,12 +20,12 @@ from time import perf_counter
 from typing import Any
 
 try:
-    from transcription.diarization import Diarizer, SpeakerTurn
+    from transcription.diarization import Diarizer, SpeakerTurn, configured_mode
 except ModuleNotFoundError:
     repo_root = Path(__file__).resolve().parent.parent
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from transcription.diarization import Diarizer, SpeakerTurn
+    from transcription.diarization import Diarizer, SpeakerTurn, configured_mode
 
 from transcription.benchmark.diagnostics import DiagnosticInputs, metric, write_markdown
 from transcription.benchmark.recordings import diarization_runtime, read_rttm
@@ -347,9 +347,7 @@ def render_markdown(
     lines.append(f"- manifest: `{manifest_path}` (sha256: {manifest_hash})")
     lines.append(f"- diarizer device: `{args.device}`")
     lines.append(f"- min/max speakers: {args.min_speakers}/{args.max_speakers}")
-    mode = os.getenv("SLOWER_WHISPER_PYANNOTE_MODE")
-    if mode:
-        lines.append(f"- SLOWER_WHISPER_PYANNOTE_MODE: `{mode}`")
+    lines.append(f"- diarizer mode: `{args.pyannote_mode}`")
     lines.append("")
 
     lines.append("## Aggregate")
@@ -456,24 +454,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-
-    key = "SLOWER_WHISPER_PYANNOTE_MODE"
-    previous = os.environ.get(key)
-    try:
-        return _run(args)
-    finally:
-        if previous is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = previous
-
-
-def _run(args: argparse.Namespace) -> int:
-    if args.pyannote_mode:
-        os.environ["SLOWER_WHISPER_PYANNOTE_MODE"] = args.pyannote_mode
+    args.pyannote_mode = args.pyannote_mode or configured_mode()
 
     if args.gate:
-        if os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto").lower() != "auto":
+        if args.pyannote_mode != "auto":
             print("The gate requires real pyannote in auto mode", file=sys.stderr)
             return 2
         if not os.getenv("HF_TOKEN", "").strip():
@@ -506,6 +490,7 @@ def _run(args: argparse.Namespace) -> int:
         device=args.device,
         min_speakers=args.min_speakers,
         max_speakers=args.max_speakers,
+        mode=args.pyannote_mode,
     )
 
     results = [evaluate_sample(sample, diarizer) for sample in samples]
@@ -524,7 +509,7 @@ def _run(args: argparse.Namespace) -> int:
             "device": args.device,
             "min_speakers": args.min_speakers,
             "max_speakers": args.max_speakers,
-            "pyannote_mode": os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto"),
+            "pyannote_mode": args.pyannote_mode,
             "region": "recording",
         },
         runtime=diarization_runtime(diarizer),
@@ -556,7 +541,7 @@ def _run(args: argparse.Namespace) -> int:
             "device": args.device,
             "min_speakers": args.min_speakers,
             "max_speakers": args.max_speakers,
-            "pyannote_mode": os.getenv("SLOWER_WHISPER_PYANNOTE_MODE"),
+            "pyannote_mode": args.pyannote_mode,
         },
         "manifest_hash": manifest_hash,
         "aggregate": aggregate,

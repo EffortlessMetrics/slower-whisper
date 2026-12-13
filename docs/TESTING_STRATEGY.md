@@ -258,87 +258,22 @@ Scenario: Calm neutral segment
 
 ### Test Implementation
 
-**MVP Testbed (v1.1):**
+The tests separate speaker assignment from acoustic accuracy.
 
-**1. Synthetic 2-speaker test** (anchor for BDD):
+- `tests/test_diarization_stub.py` checks two fixed intervals in `stub`
+  mode. Silence produces no speakers or turns. Each attributed segment
+  appears in exactly one turn.
+- `tests/test_diarization_skeleton.py` resumes a known transcript over a
+  tone fixture and checks the saved labels, text and references.
+- The [transcription scenarios](../tests/features/transcription.feature)
+  run real ASR on silence and generated speech. The receipt identifies
+  the simulated diarizer.
+- `tests/test_diarization_io.py` checks samples and timing at the real audio
+  reader. Use [diarization benchmarks](BENCHMARKS.md) with a real backend
+  and labeled references to measure accuracy.
+
 ```bash
-# tests/fixtures/synthetic_2speaker.wav
-# Generated via tests/fixtures/generate_synthetic_2speaker.py
-#
-# Structure:
-#   0.0-3.0s: Speaker A (120 Hz tone, representing low-pitch voice)
-#   3.2-6.2s: Speaker B (220 Hz tone, representing high-pitch voice)
-#   6.2-9.2s: Speaker A
-#   9.4-12.4s: Speaker B
-#   Total duration: ~12.6 seconds
-#
-# Expected output after diarization:
-#   - speakers: [{"id": "spk_0", ...}, {"id": "spk_1", ...}]
-#     (normalized IDs, not raw backend labels like "SPEAKER_00")
-#   - 4 speaker turns, alternating A-B-A-B
-#   - DER = 0.00 (perfect on synthetic)
-```
-
-**Generation:**
-The fixture is committed to the repository (`tests/fixtures/synthetic_2speaker.wav`).
-To regenerate:
-```bash
-uv run python tests/fixtures/generate_synthetic_2speaker.py
-```
-
-The script uses pure sine waves at different frequencies (120 Hz vs 220 Hz) to create
-distinct "speakers" with deterministic timing. This is simpler and more reproducible
-than TTS-based fixtures, while still providing a clear ground truth for diarization
-mapping logic.
-
-**Integration test:**
-```python
-# tests/test_diarization_skeleton.py::test_synthetic_2speaker_diarization_skeleton
-# Currently tests skeleton behavior (meta.diarization.status = "not_implemented")
-# When pyannote is integrated, will assert:
-#   - len(transcript.speakers) == 2
-#   - len(transcript.turns) == 4
-#   - Turn pattern matches A-B-A-B
-#   - DER ~ 0.0 (perfect diarization expected)
-```
-
-**2. AMI Meeting Corpus subset** (real-world eval):
-- 5-10 short meeting excerpts (30-60s each)
-- Ground truth speaker labels
-- Target DER < 0.25
-- Documents common failure modes (overlaps, cross-talk)
-
-**BDD scenarios:**
-```gherkin
-Scenario: Synthetic 2-speaker alternating conversation
-  Given synthetic audio "synthetic_2speaker.wav"
-  When I run diarization
-  Then exactly 2 speakers are detected
-  And 4 segments exist with speaker labels
-  And speaker labels alternate A-B-A-B
-  And DER is 0.00 (perfect on synthetic)
-
-Scenario: Single speaker audio has no false multi-speaker
-  Given synthetic audio "single_speaker.wav" (60s, one voice)
-  When I run diarization
-  Then exactly 1 speaker is detected
-  And all segments have the same speaker ID
-
-Scenario: No diarization requested leaves speaker fields null
-  Given any audio file
-  When I transcribe without --enable-diarization
-  Then all segment.speaker values are null
-  And speakers array is null
-  And turns array is null
-```
-
-**Real-world dataset tests:**
-```bash
-# benchmarks/eval_diarization.py
-uv run python benchmarks/eval_diarization.py \
-  --dataset ami_subset \
-  --metric DER \
-  --threshold 0.25
+uv run --locked --extra dev pytest -q tests/test_diarization_stub.py tests/test_diarization_mapping.py
 ```
 
 ---

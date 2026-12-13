@@ -173,10 +173,9 @@ def project_with_multiple_files(test_state, datatable):
 # Additional environment/fixture helpers for diarization scenarios
 
 
-@given("the HF_TOKEN environment variable is set")
-def set_hf_token(monkeypatch):
-    """Simulate presence of HF token for diarization backend."""
-    monkeypatch.setenv("HF_TOKEN", "dummy-token")
+@given("the simulated diarizer is selected")
+def select_simulated_diarizer(monkeypatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setenv("SLOWER_WHISPER_PYANNOTE_MODE", "stub")
 
 
@@ -193,7 +192,7 @@ def simulate_missing_pyannote(monkeypatch):
     monkeypatch.setenv("SLOWER_WHISPER_PYANNOTE_MODE", "missing")
 
 
-@given("a project with the synthetic 2-speaker fixture")
+@given("a project with the generated meeting recording")
 def project_with_synthetic_fixture(test_state, tmp_path):
     """Place the synthetic diarization fixture into the project."""
     project_root = test_state.get("project_root") or (tmp_path / "test_project")
@@ -201,11 +200,10 @@ def project_with_synthetic_fixture(test_state, tmp_path):
     raw_audio_dir = project_root / "raw_audio"
     raw_audio_dir.mkdir(exist_ok=True)
 
-    fixture_path = Path(__file__).resolve().parent.parent / "fixtures" / "synthetic_2speaker.wav"
-    if not fixture_path.exists():
-        pytest.skip(f"Synthetic fixture not found at {fixture_path}")
-
-    target = raw_audio_dir / "synthetic_2speaker.wav"
+    fixture_path = (
+        Path(__file__).resolve().parents[2] / "benchmarks/data/diarization/meeting_dual_voice.wav"
+    )
+    target = raw_audio_dir / fixture_path.name
     shutil.copy2(fixture_path, target)
     test_state["project_root"] = project_root
     test_state["audio_files"].append(target.name)
@@ -520,11 +518,11 @@ def speakers_field_null(test_state):
         assert transcript.speakers is None
 
 
-@then('the "speakers" array is populated with detected speakers')
-def speakers_array_populated(test_state):
-    for transcript in test_state["transcripts"]:
-        assert transcript.speakers is not None
-        assert len(transcript.speakers) > 0
+@then("the transcript has no segments, speakers or turns")
+def no_simulated_speech(test_state):
+    (transcript,) = test_state["transcripts"]
+    assert transcript.segments == transcript.speakers == transcript.turns == []
+    assert transcript.meta["diarization"]["num_speakers"] == 0
 
 
 @then(parsers.parse("meta.diarization.num_speakers equals {expected:d}"))
@@ -546,10 +544,14 @@ def turns_array_structure(test_state):
     for transcript in test_state["transcripts"]:
         assert transcript.turns is not None
         assert len(transcript.turns) > 0
+        segments = {s.id: s for s in transcript.segments if s.speaker}
+        assert [key for t in transcript.turns for key in t["segment_ids"]] == list(segments)
         for turn in transcript.turns:
-            assert "speaker_id" in turn
-            assert "start" in turn and "end" in turn
-            assert "segment_ids" in turn
+            members = [segments[key] for key in turn["segment_ids"]]
+            assert members and all(s.speaker["id"] == turn["speaker_id"] for s in members)
+            assert turn["text"] == " ".join(s.text.strip() for s in members if s.text.strip())
+            assert turn["start"] == members[0].start
+            assert turn["end"] == max(s.end for s in members)
 
 
 @then('the "turns" array has at least 2 turns')

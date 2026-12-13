@@ -40,6 +40,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def configured_mode() -> str:
+    """Read the requested mode without starting a model."""
+    return os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto").lower()
+
+
 def _torchcodec_available() -> bool:
     """Detect whether torchcodec can decode audio for pyannote."""
     try:
@@ -64,27 +69,25 @@ def _load_waveform_input(audio_path: Path) -> dict[str, Any]:
     return {"waveform": waveform, "sample_rate": int(sample_rate), "uri": audio_path.stem}
 
 
-def _make_stub_pyannote_pipeline():
-    """
-    Lightweight pyannote-like pipeline used for tests when the real dependency
-    is unavailable. Generates an alternating 2-speaker pattern.
-    """
+def _simulation_duration(path: Path) -> float:
+    """Use the PCM header when possible and the benchmark decoder for other formats."""
+    from .transcription_helpers import _get_wav_duration_seconds
 
-    def _infer_duration_seconds(audio_path: str | os.PathLike[str]) -> float:
+    duration = _get_wav_duration_seconds(path) if path.suffix.lower() == ".wav" else 0.0
+    if duration <= 0:
+        from .benchmark.timing import duration_seconds
+
         try:
-            import soundfile as sf
+            duration = duration_seconds(path)
+        except (OSError, ValueError, IndexError, ImportError) as exc:
+            raise RuntimeError("Cannot read audio duration for simulated diarization") from exc
+    if not 0 < duration < float("inf"):
+        raise RuntimeError("Simulated diarization requires nonempty audio")
+    return duration
 
-            with sf.SoundFile(audio_path, "r") as f:
-                if f.samplerate:
-                    return float(max(len(f) / f.samplerate, 0.5))
-        except Exception as e:
-            # Log why duration detection failed (helps debug stub mode issues)
-            logger.debug(
-                "Could not infer audio duration from %s: %s. Using fallback of 4.0s.",
-                audio_path,
-                e,
-            )
-        return 4.0
+
+def _make_stub_pyannote_pipeline():
+    """Split a recording in half for explicitly simulated tests."""
 
     class _StubSegment:
         def __init__(self, start: float, end: float):
@@ -110,11 +113,11 @@ def _make_stub_pyannote_pipeline():
             return self
 
         def __call__(self, audio_path, **_kwargs):
-            duration = _infer_duration_seconds(audio_path)
-            midpoint = max(duration / 2.0, 0.5)
+            duration = _simulation_duration(Path(audio_path))
+            midpoint = duration / 2
             segments = [
                 (_StubSegment(0.0, midpoint), "SPEAKER_00"),
-                (_StubSegment(midpoint, max(duration, midpoint + 0.1)), "SPEAKER_01"),
+                (_StubSegment(midpoint, duration), "SPEAKER_01"),
             ]
             return _StubAnnotation(segments)
 
@@ -187,6 +190,7 @@ class Diarizer:
         device: Device for inference ("cuda", "cpu", or "auto").
         min_speakers: Minimum number of speakers (None = auto-detect).
         max_speakers: Maximum number of speakers (None = auto-detect).
+        mode: Explicit backend mode for an isolated run, such as a smoke benchmark.
     """
 
     def __init__(
@@ -194,7 +198,10 @@ class Diarizer:
         device: str = "auto",
         min_speakers: int | None = None,
         max_speakers: int | None = None,
+        *,
+        mode: str | None = None,
     ):
+        self._mode = mode
         self.device = device
         self.min_speakers = min_speakers
         self.max_speakers = max_speakers
@@ -221,7 +228,7 @@ class Diarizer:
             if self._pipeline is not None:
                 return self._pipeline  # type: ignore[unreachable]
 
-            mode = os.getenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto").lower()
+            mode = configured_mode() if self._mode is None else self._mode.lower()
             if mode == "missing":
                 raise ImportError(
                     "pyannote.audio is unavailable (forced via SLOWER_WHISPER_PYANNOTE_MODE=missing)"

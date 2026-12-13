@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -143,10 +144,15 @@ def test_no_false_asr_score_on_invalid_or_unmeasured_selection(
 def test_diarization_stub_is_explicit_and_readable_in_both_reports(tmp_path, monkeypatch):
     output = tmp_path / "result.json"
     md = tmp_path / "result.md"
-    monkeypatch.delenv("SLOWER_WHISPER_PYANNOTE_MODE", raising=False)
-    monkeypatch.setattr(
-        eval_diarization, "compute_der", lambda *a, **kw: eval_diarization.DerMetrics(0.0)
-    )
+    key = "SLOWER_WHISPER_PYANNOTE_MODE"
+    monkeypatch.setenv(key, "missing")
+    observed = []
+
+    def score(*args, **kwargs):
+        observed.append(os.environ[key])
+        return eval_diarization.DerMetrics(0.0)
+
+    monkeypatch.setattr(eval_diarization, "compute_der", score)
     assert (
         eval_diarization.main(
             [
@@ -168,6 +174,9 @@ def test_diarization_stub_is_explicit_and_readable_in_both_reports(tmp_path, mon
     assert result.receipt.evidence == "synthetic_smoke"
     assert result.receipt.measurement == "simulated"
     assert result.receipt.backend == "stub"
+    assert observed == ["missing"]
+    assert report["config"]["pyannote_mode"] == "stub"
+    assert "diarizer mode: `stub`" in md.read_text(encoding="utf-8")
     assert result.metrics[0].value == report["aggregate"]["avg_der"] == 0
     with pytest.raises(ValueError, match="Simulated"):
         create_baseline_from_result(result)
