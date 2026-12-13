@@ -72,9 +72,11 @@ nodes = SlowerWhisperReader(source).load_data()
 Both readers accept a single file or a directory of JSON files in filename
 order. They prefer saved chunks. For an empty chunk text they join the
 cited segments in the order given by `segment_ids`. They check every saved
-reference, including on chunks with text. Duplicate segment IDs and missing
-or invalid references raise `ValueError` before a list of documents is
-returned. An edited passage can still have an old copy in a saved chunk.
+reference, including on chunks with text. Standalone excerpts may omit
+`segment_ids` or use `[]`. When present, `segment_ids`, `turn_ids` and
+`speaker_ids` must be JSON arrays. Malformed lists, duplicate segment IDs
+and unknown segment references raise `ValueError` before a list of documents
+is returned. An edited passage can still have an old copy in a saved chunk.
 Regenerate the chunks after changing the underlying transcript.
 
 Without saved chunks the readers use the supplied `chunking_config` or the

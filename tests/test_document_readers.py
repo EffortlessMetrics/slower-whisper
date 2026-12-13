@@ -5,6 +5,7 @@ import json
 import pytest
 
 from transcription import writers
+from transcription.exceptions import TranscriptionError
 from transcription.integrations import SlowerWhisperLoader, SlowerWhisperReader
 
 
@@ -79,6 +80,49 @@ def test_bad_citations_cannot_alias_a_different_passage_or_disappear(read, tmp_p
     path = save(tmp_path / "meeting.json", chunks=[chunk([4, key], text=text)])
     with pytest.raises(ValueError, match="segment reference"):
         read(path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("segment_ids", {}),
+        ("segment_ids", ""),
+        ("segment_ids", None),
+        ("segment_ids", 4),
+        ("speaker_ids", "spk_1"),
+        ("turn_ids", {"first": 1}),
+    ],
+)
+def test_saved_id_fields_must_be_arrays_before_conversion(read, tmp_path, field, value):
+    edited = chunk([4], text="edited")
+    edited[field] = value
+    path = save(tmp_path / "meeting.json", chunks=[chunk([1]), edited])
+    with pytest.raises(ValueError, match=rf"chunks\[1\]\.{field}"):
+        read(path)
+
+
+@pytest.mark.parametrize("value", [{}, ""])
+def test_non_array_chunks_cannot_trigger_fallback_to_generated_text(read, tmp_path, value):
+    path = save(tmp_path / "meeting.json", chunks=value)
+    with pytest.raises(ValueError, match="chunks"):
+        read(path)
+
+
+def test_excerpts_can_omit_citations_or_provide_an_empty_array(read, tmp_path):
+    excerpt = {"id": "uncited", "start": 0, "end": 1, "text": "edited"}
+    path = save(tmp_path / "meeting.json", chunks=[excerpt, chunk([], text="other")])
+    docs = read(path)
+    assert [(d.text, d.metadata["segment_ids"]) for d in docs] == [("edited", []), ("other", [])]
+
+
+def test_read_errors_keep_the_transcript_exception(read, tmp_path):
+    path = tmp_path / "meeting.json"
+    with pytest.raises(TranscriptionError, match="meeting.json"):
+        read(path)
+    for data in ("{", "[]", '{"segments": [{}]}'):
+        path.write_text(data, encoding="utf-8")
+        with pytest.raises(TranscriptionError, match="meeting.json"):
+            read(path)
 
 
 def test_partial_or_unknown_saved_chunks_are_not_silently_dropped(read, tmp_path):

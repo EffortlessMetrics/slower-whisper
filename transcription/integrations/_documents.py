@@ -6,10 +6,37 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from .. import writers
 from .._segment_ids import validate_segment_ids
 from ..chunking import ChunkingConfig, build_chunks
+from ..exceptions import ConfigurationError, TranscriptionError
 from ..models import Chunk, Transcript
-from ..transcript_io import load_transcript
+from ..validation import load_json
+
+
+def _read_recording(path: Path) -> Transcript:
+    try:
+        data = load_json(path)
+    except ConfigurationError as exc:
+        raise TranscriptionError(str(exc)) from exc
+
+    # Check the wire format before Chunk.from_dict copies each field with
+    # list(). Otherwise both "" and {} become valid-looking empty citations.
+    chunks = data.get("chunks") if isinstance(data, dict) else None
+    if chunks is not None:
+        if not isinstance(chunks, list):
+            raise ValueError("Expected chunks to be an array or null")
+        for index, chunk in enumerate(chunks):
+            if not isinstance(chunk, dict):
+                continue  # Non-objects pass through unchanged and fail in _passages.
+            for field in ("segment_ids", "turn_ids", "speaker_ids"):
+                if field in chunk and not isinstance(chunk[field], list):
+                    raise ValueError(f"Expected chunks[{index}].{field} to be an array")
+
+    try:
+        return writers.transcript_from_dict(data)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise TranscriptionError(f"Failed to load transcript from {path.name}: {exc}") from exc
 
 
 def _passages(transcript: Transcript, config: ChunkingConfig | None) -> Iterator[tuple[Chunk, str]]:
@@ -43,7 +70,7 @@ def document_parts(
     source = Path(path)
     paths = sorted(source.glob("*.json")) if source.is_dir() else [source]
     for item in paths:
-        transcript = load_transcript(item)
+        transcript = _read_recording(item)
         for chunk, text in _passages(transcript, config):
             yield (
                 text,
