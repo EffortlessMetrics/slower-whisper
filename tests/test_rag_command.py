@@ -218,7 +218,43 @@ def test_default_prompt_is_part_of_the_model_input_budget():
     assert ids(exporter.export(doc)) == [[2, 4], [6], [8]]
 
 
-@pytest.mark.parametrize("limit", [False, 0, -1, "9", 1.5])
+def test_unbounded_static_encoder_keeps_the_word_budget():
+    encoder = ShortEncoder()
+    encoder.max_seq_length = float("inf")
+    encoder.encode = lambda texts, **kw: [[len(text)] for text in texts]
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True))
+    exporter._embedding_model = encoder
+    assert ids(exporter.export(fixture())) == [[2, 4], [6], [8]]
+
+
+@pytest.mark.parametrize("group", ["text", "common", "chat_template"])
+def test_saved_processing_limit_includes_the_prompt_and_special_tokens(group):
+    class Saved(ShortEncoder):
+        max_seq_length = 32
+        processing_kwargs = {group: {"max_length": 9}}
+
+        def __getitem__(self, index):
+            assert index == 0
+            return self
+
+        def preprocess(self, texts, *, prompt, processing_kwargs=None):
+            assert prompt == "D "
+            (text,) = texts
+            row = self.tokenizer.encode(prompt + text)
+            if processing_kwargs:
+                assert processing_kwargs[group]["truncation"] is False
+                assert processing_kwargs[group]["max_length"] is None
+                return {"input_ids": [row]}
+            return {"input_ids": [row[:9]]}
+
+    encoder = Saved()
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True))
+    exporter._embedding_model = encoder
+    assert ids(exporter.export(fixture())) == [[2], [4], [6], [8]]
+    assert encoder.processing_kwargs == {group: {"max_length": 9}}
+
+
+@pytest.mark.parametrize("limit", [False, 0, -1, "9", 1.5, float("-inf"), float("nan")])
 def test_invalid_encoder_window_fails_before_inference(limit):
     encoder = ShortEncoder()
     encoder.max_seq_length = limit

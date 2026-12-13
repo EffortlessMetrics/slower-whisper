@@ -361,12 +361,16 @@ need a download. To use an existing local model, pass its directory with
 `--embedding-model`. The exporter checks for one finite, nonempty vector per
 chunk before replacing an existing file. Keep the output private like the input transcript.
 
-For text transformers exposing `max_seq_length` and `tokenizer.encode`,
+For text transformers exposing a finite `max_seq_length` and `tokenizer.encode`,
 the exporter also counts the joined text with the model's default prompt
-and special tokens. It halves an oversized group at a segment boundary
+and special tokens. When the encoder supports saved preprocessing options,
+it checks the configured input against the untruncated input. For instance,
+a model can advertise 512 tokens and use only 256 for text.
+The exporter halves an oversized group at a segment boundary
 until each part fits. A single segment that still exceeds the limit stops
 the export before replacing a bundle. Split that source segment or select
-a model with a larger input window. Other encoders use the word estimate.
+a model with a larger input window. Encoders without a fixed window,
+including static embeddings, keep the word estimate.
 Without `--embed`, the command loads no model.
 
 An older encoder may have dropped the end of a passage while the bundle
