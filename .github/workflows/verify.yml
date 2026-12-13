@@ -10,8 +10,9 @@ on:
     - cron: "0 6 * * *"
 
 concurrency:
-  group: verify-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A quick check on main must not interrupt a scheduled or manual full run.
+  group: verify-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify-quick:
@@ -48,20 +49,10 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Restore HuggingFace cache
-        uses: actions/cache/restore@v5
-        with:
-          path: ~/.cache/huggingface
-          key: hf-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            hf-${{ runner.os }}-
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -74,19 +65,16 @@ jobs:
       - name: Set up Nix cache
         uses: DeterminateSystems/magic-nix-cache-action@v13
 
-      - name: Sync dependencies (dev + diarization + full extras)
-        run: nix develop .# --command uv sync --extra full --extra diarization --extra dev
+      - name: Prepare verified model inputs
+        uses: ./.github/actions/test-models
+        with:
+          nix: 'true'
 
       - name: Run verification (full)
-        run: nix develop .# --command uv run python scripts/verify_all.py
-
-      - name: Save HuggingFace cache
-        if: always()
-        continue-on-error: true
-        uses: actions/cache/save@v5
-        with:
-          path: ~/.cache/huggingface
-          key: hf-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+        run: >-
+          nix develop .# --command uv run --locked --extra dev --extra full
+          --extra diarization --extra integrations --extra api
+          python scripts/verify_all.py --skip-sync
 
   verify-api:
     name: Verify (API surface)
@@ -109,8 +97,7 @@ jobs:
       - name: Set up Nix cache
         uses: DeterminateSystems/magic-nix-cache-action@v13
 
-      - name: Sync dependencies (dev + api extras)
-        run: nix develop .# --command uv sync --extra api --extra dev
-
       - name: Run API verification
-        run: nix develop .# --command uv run python scripts/verify_all.py --api
+        run: >-
+          nix develop .# --command uv run --locked --extra dev --extra api
+          python scripts/verify_all.py --api --skip-sync

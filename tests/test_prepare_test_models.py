@@ -50,6 +50,7 @@ def test_workflow_snapshots_and_manifests_agree():
         ("ci", "test-contracts", "Run heavy tests"),
         ("ci-nix", "nix-ci", "Run CI"),
         ("verify", "verify-quick", "Run the contributor gate"),
+        ("verify", "verify-full", "Run verification (full)"),
         ("repository-tests", "test", "Verify full non-heavy repository suite"),
     ],
 )

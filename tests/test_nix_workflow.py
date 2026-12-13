@@ -1,6 +1,7 @@
 """The default Nix job must cover every fast check before the slow checks."""
 
 from pathlib import Path
+from shlex import split
 
 import yaml
 
@@ -43,6 +44,28 @@ def test_quick_verifier_runs_the_contributor_gate():
     assert "pull_request" in job["if"] and "push" in job["if"]
     commands = [step["run"] for step in job["steps"] if "run" in step]
     assert commands == ["nix develop .# --command ./scripts/ci-local.sh fast"]
+
+
+def test_pushes_cannot_cancel_full_verification_on_the_same_branch():
+    workflow = yaml.safe_load((WORKFLOWS / "verify.yml").read_text(encoding="utf-8"))
+    concurrency = workflow["concurrency"]
+    assert "${{ github.event_name }}" in concurrency["group"]
+    assert "${{ github.ref }}" in concurrency["group"]
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    for name in ("verify-full", "verify-api"):
+        condition = workflow["jobs"][name]["if"]
+        assert "schedule" in condition and "workflow_dispatch" in condition
+
+
+def test_nightly_jobs_run_the_locked_verifier_once_per_environment():
+    jobs = yaml.safe_load((WORKFLOWS / "verify.yml").read_text(encoding="utf-8"))["jobs"]
+    for name in ("verify-full", "verify-api"):
+        (command,) = [split(step["run"]) for step in jobs[name]["steps"] if "run" in step]
+        assert command[:7] == ["nix", "develop", ".#", "--command", "uv", "run", "--locked"]
+        assert "dev" in command
+        assert "scripts/verify_all.py" in command
+        assert "--skip-sync" in command
+        assert ("--api" in command) == (name == "verify-api")
 
 
 def test_workflows_do_not_cache_unused_home_directory_paths():
