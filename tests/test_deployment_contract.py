@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
+import urllib.error
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import yaml
 
 from scripts import accept_containers as deploy
+from scripts import container_probe
 from transcription.cli import build_parser
 
 ROOT = deploy.ROOT
@@ -248,6 +252,48 @@ def test_readiness_race_times_out_and_unhealthy_is_terminal(monkeypatch):
         deploy.wait_healthy("container")
     with pytest.raises(RuntimeError, match="starting"):
         deploy.wait_healthy("container", timeout=0)
+
+
+def test_image_probe_closes_failed_readiness_checks_before_retry(monkeypatch):
+    url = container_probe.ORIGIN + "/health/ready"
+    first, last = io.BytesIO(b"starting"), io.BytesIO(b"unavailable")
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 1, 90]
+    monkeypatch.setattr(container_probe, "time", clock)
+    with (
+        urllib.error.HTTPError(url, 503, "Unavailable", {}, first) as retry,
+        urllib.error.HTTPError(url, 503, "Unavailable", {}, last) as terminal,
+    ):
+
+        def respond(request, *, timeout):
+            assert request == url and timeout == 5
+            if not clock.sleep.called:
+                raise retry
+            assert first.closed
+            raise terminal
+
+        monkeypatch.setattr(container_probe.urllib.request, "urlopen", respond)
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            container_probe.check_rest("1.0")
+        assert caught.value is terminal
+        assert last.closed
+        clock.sleep.assert_called_once_with(0.5)
+
+
+def test_image_probe_releases_each_successful_response(tmp_path, monkeypatch):
+    fixture = tmp_path / "meeting.wav"
+    fixture.write_bytes(b"fixture")
+    monkeypatch.setattr(container_probe, "FIXTURE", fixture)
+    responses = [
+        io.BytesIO(b'{"checks":{"runtime":{"ready":true}}}'),
+        io.BytesIO(b'{"version":"1.0"}'),
+        io.BytesIO(b'{"segments":[{"text":"Budget Friday","words":[{"word":"Friday"}]}]}'),
+    ]
+    calls = Mock(side_effect=responses)
+    monkeypatch.setattr(container_probe.urllib.request, "urlopen", calls)
+    assert container_probe.check_rest("1.0") == {"rest_segments": 1}
+    assert [c.kwargs["timeout"] for c in calls.call_args_list] == [5, 5, 90]
+    assert all(response.closed for response in responses)
 
 
 def test_model_snapshot_requires_all_files_and_correct_hashes(tmp_path, monkeypatch):

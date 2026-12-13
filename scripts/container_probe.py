@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import wave
 from importlib import metadata
@@ -66,20 +67,29 @@ def check_batch() -> dict:
     return {"batch_segments": len(report["segments"])}
 
 
+def _request_json(request: str | urllib.request.Request, *, timeout: int) -> dict:
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
+
+
 def check_rest(version: str) -> dict:
     # A fresh container is live only after the service startup hook has completed.
     deadline = time.monotonic() + 90
     while True:
         try:
-            with urllib.request.urlopen(ORIGIN + "/health/ready", timeout=5) as response:
-                assert json.load(response)["checks"]["runtime"]["ready"] is True
+            ready = _request_json(ORIGIN + "/health/ready", timeout=5)
+            assert ready["checks"]["runtime"]["ready"] is True
             break
         except OSError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.5)
-    with urllib.request.urlopen(ORIGIN + "/health/live", timeout=5) as response:
-        assert json.load(response)["version"] == version
+    live = _request_json(ORIGIN + "/health/live", timeout=5)
+    assert live["version"] == version
     request = urllib.request.Request(
         ORIGIN + "/transcribe",
         data=(
@@ -88,8 +98,7 @@ def check_rest(version: str) -> dict:
         ),
         headers={"Content-Type": "multipart/form-data; boundary=boundary"},
     )
-    with urllib.request.urlopen(request, timeout=90) as response:
-        segments = json.load(response)["segments"]
+    segments = _request_json(request, timeout=90)["segments"]
     check_speech([s["text"] for s in segments])
     assert any(s.get("words") for s in segments)
     return {"rest_segments": len(segments)}
