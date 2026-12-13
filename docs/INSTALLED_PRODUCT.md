@@ -69,6 +69,17 @@ documents = SlowerWhisperLoader(source).load()
 nodes = SlowerWhisperReader(source).load_data()
 ```
 
+Both readers accept a single file or a directory of JSON files in filename
+order. They prefer saved chunks. For an empty chunk text they join the
+cited segments in the order given by `segment_ids`. They check every saved
+reference, including on chunks with text. Duplicate segment IDs and missing
+or invalid references raise `ValueError` before a list of documents is
+returned. An edited passage can still have an old copy in a saved chunk.
+Regenerate the chunks after changing the underlying transcript.
+
+Without saved chunks the readers use the supplied `chunking_config` or the
+[default grouping rules](SCHEMA.md#chunks-rag-export-v13).
+
 ## Reproduce the checks
 
 Run these commands in a clean checkout using Python 3.12 or 3.13 and uv. The builder reads the committed revision into a temporary directory, so commit any changes under test first. Allocate space for CPU and CUDA dependencies even on CPU-only hosts. Set `TMPDIR` to a directory on the same filesystem as `UV_CACHE_DIR` and use `UV_LINK_MODE=hardlink` to share cached files. The CPU smoke needs cached or downloadable tiny weights.
