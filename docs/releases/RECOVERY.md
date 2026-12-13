@@ -41,7 +41,8 @@ Inspect failed **and skipped** cases before interpreting the result.
 [Installed Public Surface](../../.github/workflows/artifact-installed-public-surface.yml)
 passes a single pair of distributions and an independent manifest digest to
 its checks. The [installed test runner](../../scripts/check_installed_surface.py)
-lists the cases by profile. Pull request and push workflows can have separate
+uses the [test modules by profile](../../scripts/installed_profiles.py).
+Pull request and push workflows can have separate
 builds. Use the inputs from the **same Release run** to verify a publication.
 
 [CI](../../.github/workflows/ci.yml) runs the shared non-heavy suite once.

@@ -13,24 +13,13 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING or __package__:
     from .check_recording_workflow import check_recording_workflow
+    from .installed_profiles import PROFILES, REAL_CPU_TESTS, TEST_MODULES, TOOLING
     from .qualify_artifacts import PROJECT, ROOT, verify
 else:
     from check_recording_workflow import check_recording_workflow
+    from installed_profiles import PROFILES, REAL_CPU_TESTS, TEST_MODULES, TOOLING
     from qualify_artifacts import PROJECT, ROOT, verify
 
-PROFILES = {
-    "compat": ("base",),
-    "service": (
-        "api",
-        "semantic-openai",
-        "semantic-anthropic",
-        "integrations",
-        "enrich-basic",
-        "enrich-prosody",
-    ),
-    "models": ("semantic-local", "emotion", "diarization", "full", "enrich"),
-}
-TOOLING = {"dev", "docs", "security", "profiling"}
 PROBE = ROOT / "scripts" / "installed_public_capability_probe.py"
 
 
@@ -214,59 +203,8 @@ def exercise(
             document["commit"],
         )
 
-        tests = []
         options = []
         if profile == "base":
-            tests = [
-                "test_semantic_async_bridge.py",
-                "test_semantic_context.py",
-                "test_semantic_responses.py",
-                "test_semantic.py",
-                "test_keyword_matching.py",
-                "test_topic_segmentation.py",
-                "test_topic_statistics.py",
-                "test_compat_contract.py",
-                "test_api.py",
-                "test_redacted_files.py",
-                "test_asr_engine.py",
-                "test_asr_vad_negotiation.py",
-                "test_streaming_pcm.py",
-                "test_audio_health.py",
-                "test_audio_work.py",
-                "test_prosody_extended.py",
-                "test_exporters.py",
-                "test_readable_exports.py",
-                "test_rag_command.py",
-                "test_schema_migration.py",
-                "test_schema_validator.py",
-                "test_diarization_stub.py",
-                "test_validation_roundtrip.py",
-                "test_outcomes.py",
-                "test_outcome_requests.py",
-                "test_outcome_groups.py",
-                "test_store_blank_text.py",
-                "test_store_ingestion.py",
-                "test_store_queries.py",
-                "test_store_exports.py",
-                "test_store_snapshots.py",
-                "test_speaker_registry.py",
-                "test_speaker_lifecycle_cli.py",
-                "test_cli_confirmations.py",
-                "test_cli_commands.py",
-                "test_cli_cache.py",
-                "test_cli_device.py",
-                "test_config_sources.py",
-                "test_config_files.py",
-                "test_device_precedence.py",
-                "test_samples.py",
-                "test_sample_commands.py",
-                "test_dogfood_workflow.py",
-                "test_voice_scores.py",
-                "test_voice_evaluation.py",
-                "test_benchmark_receipts.py",
-                "test_benchmark_inventory.py",
-                "test_benchmark_timing.py",
-            ]
             # The catalog remains a user-staged input, separate from both distributions.
             fixtures = work / "benchmarks"
             for directory in (
@@ -281,77 +219,29 @@ def exercise(
             env["SLOWER_WHISPER_BENCHMARK_FIXTURES"] = str(fixtures)
             env["SLOWER_WHISPER_BENCHMARKS"] = str(work / "external-corpora")
             options = ["-W", "error"]
-            if real:
-                tests.extend(("test_smoke_compat.py", "test_smoke_pcm.py"))
         elif profile == "api":
             install("pytest-asyncio")
             env["SLOWER_WHISPER_INSTALLED_CLI_PARITY"] = "1"
             env["PATH"] = str(isolated.parent) + os.pathsep + env["PATH"]
-            tests = [
-                # Runtime readiness, REST and the public result surfaces.
-                "test_service_lifecycle.py",
-                "test_service_runtime.py",
-                "test_streaming_runtime_asr.py",
-                "test_service_health.py",
-                "test_service_metrics.py",
-                "test_service_runtime_transcribe.py",
-                "test_service_serialization.py",
-                "test_service_transcript_validation.py",
-                "test_service_source_identity.py",
-                "test_sse_batch_contract.py",
-                "test_cli_surface_parity.py",
-                "test_pipeline_surface_parity.py",
-                "test_normalization_recovery.py",
-                "test_cli_dry_run.py",
-                "test_transcript_only.py",
-                "test_provenance_surfaces.py",
-                "test_surface_parity.py",
-                # VAD, one-writer transport, replay, reconnect and the client.
-                "test_incremental_asr.py",
-                "test_streaming_packetization.py",
-                "test_streaming_energy.py",
-                "test_streaming_asr.py",
-                "test_direct_streaming_session.py",
-                "test_streaming_ws.py",
-                "test_public_streaming_real_asr.py",
-                "test_streaming_reconnect.py",
-                "test_streaming_delivery_edges.py",
-                "test_streaming_heartbeat.py",
-                "test_streaming_rest.py",
-                "test_streaming_client.py",
-                "test_streaming_transport.py",
-                "test_websocket_streaming.py",
-                "test_websocket_real_asr_source_policy.py",
-            ]
             if real:
-                tests.append("test_smoke_live_stream.py")
                 audio = Path("benchmarks/data/asr/audio/status_update_clean.wav")
                 (work / audio).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / audio, work / audio)
             options = ["-p", "pytest_asyncio.plugin"]
         elif profile == "integrations":
             install("pytest-asyncio", "httpx")
-            tests = ["test_webhook_delivery.py", "test_webhook_replay.py"]
             options = ["-p", "pytest_asyncio.plugin"]
-        elif profile in ("emotion", "full", "enrich"):
-            tests = ["test_emotion_checkpoints.py"]
-        if profile in ("diarization", "full", "enrich"):
-            tests.append("test_diarization_io.py")
-        if profile in ("enrich-basic", "enrich-prosody", "full", "enrich"):
-            tests.extend(
-                (
-                    "test_prosody_frames.py",
-                    "test_session_observation.py",
-                    "test_enrichment_writes.py",
-                    "test_audio_readers.py",
-                )
-            )
-        if profile in ("enrich-prosody", "full", "enrich"):
-            tests.extend(("test_enrichment_parallel.py", "test_enrichment_cache.py"))
-            tests.append("test_textgrid_roundtrip.py")
+
+        tests = TEST_MODULES[profile]
+        if real:
+            tests += REAL_CPU_TESTS[profile]
         if tests:
-            # Install tooling only after first use. Limit discovery and imports to this clean directory.
-            install("pytest")
+            # The unaided probe has passed. Timing tests need the scorer even
+            # with controlled engines, before any optional tiny-model benchmarks.
+            if profile == "base":
+                install("pytest", "jiwer")
+            else:
+                install("pytest")
             checks = work / "tests"
             checks.mkdir()
             (work / "pytest.ini").write_text(
@@ -382,7 +272,6 @@ def exercise(
         if profile == "base" and real:
             # The fixture is staged like a user's external dataset. Neither artifact
             # ships the source checkout, its benchmarks package or model weights.
-            install("jiwer")
             env.update(
                 SLOWER_WHISPER_MODEL="tiny",
                 SLOWER_WHISPER_DEVICE="cpu",
@@ -482,7 +371,9 @@ def main() -> None:
     parser.add_argument("--python", choices=["3.12", "3.13", "3.14"], required=True)
     parser.add_argument("--group", choices=[*PROFILES, "published"])
     parser.add_argument("--results", type=Path, default=Path("qualification"))
-    parser.add_argument("--real", action="store_true", help="Run real tiny CPU compatibility smoke")
+    parser.add_argument(
+        "--real", action="store_true", help="Run tiny CPU inference in the base and API profiles"
+    )
     args = parser.parse_args()
 
     all_profiles = [profile for group in PROFILES.values() for profile in group]
@@ -513,6 +404,7 @@ def main() -> None:
         check=True,
         stdout=subprocess.DEVNULL,
     )
+    real_profiles = [profile for profile in profiles if args.real and profile in REAL_CPU_TESTS]
     for profile in profiles:
         for filename in sorted(document["artifacts"]):
             exercise(
@@ -521,11 +413,15 @@ def main() -> None:
                 python=args.python,
                 constraints=constraints,
                 results=results,
-                real=args.real,
+                real=profile in real_profiles,
                 document=document,
             )
     summary = dict(
-        document, python=args.python, profiles=profiles, real_cpu=args.real and "base" in profiles
+        document,
+        python=args.python,
+        profiles=profiles,
+        real_cpu=bool(real_profiles),
+        real_cpu_profiles=real_profiles,
     )
     (results / f"{args.group or 'all'}-{args.python}.json").write_text(
         json.dumps(summary, indent=2) + "\n"
