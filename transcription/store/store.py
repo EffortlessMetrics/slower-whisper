@@ -31,7 +31,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from ._actions import actions, legacy_action
+from ._actions import action_number, actions, legacy_action, update_status
 from ._export import write_export
 from ._ingest import insert_document, read_document
 from ._query import select
@@ -420,7 +420,7 @@ class SQLiteConversationStore:
 
         Args:
             transcript_id: Filter by transcript ID.
-            status: Filter by status ('open', 'completed', 'cancelled').
+            status: Filter by status or use 'unknown' to find invalid legacy values.
             limit: Maximum number of results.
             offset: Number of results to skip.
 
@@ -442,21 +442,13 @@ class SQLiteConversationStore:
             status: New status ('open', 'completed', 'cancelled').
 
         Returns:
-            True if action was updated, False if not found.
-        """
-        if self._conn is None:
-            raise StoreError("Store not connected")
+            True if the action has the requested status, False if not found.
 
+        Raises:
+            ValueError: If the requested status is invalid.
+        """
         with self._transaction() as cursor:
-            cursor.execute(
-                """
-                UPDATE action_items
-                SET status = ?, updated_at = datetime('now')
-                WHERE id = ?
-                """,
-                (status, action_id),
-            )
-            return cursor.rowcount > 0
+            return update_status(cursor, action_id, status)
 
     def list_actions(self, status: ActionStatus | None = None, limit: int = 50) -> list[ActionItem]:
         """List action items (legacy API).
@@ -477,15 +469,13 @@ class SQLiteConversationStore:
         """Mark an action item as completed (legacy API).
 
         Args:
-            action_id: ID of the action item to complete
+            action_id: Decimal ID of the action item to complete.
 
         Returns:
-            True if the action was found and updated, False otherwise
+            True if the action is now complete, False for an invalid or missing ID.
         """
-        try:
-            return self.update_action_item_status(int(action_id), "completed")
-        except ValueError:
-            return False
+        number = action_number(action_id)
+        return number is not None and self.update_action_item_status(number, "completed")
 
     # =========================================================================
     # Export

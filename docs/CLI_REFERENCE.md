@@ -431,6 +431,22 @@ integer in the action's array and match a segment of that recording.
 Listing or searching ignores stale IDs and malformed references in older
 stores. It leaves the stored values unchanged.
 
+### Action status
+
+Use the decimal action ID printed by `store actions list` with
+`store actions complete ID`. Repeating the command leaves the original
+completion time unchanged. JSON listings include `completed_at` for
+completed actions with a known update time. The store records times in UTC.
+If a date is missing or unreadable, JSON shows `null` for that date and the
+Python action object uses `None`. The raw row keeps the recorded value.
+
+Filter with `--status open`, `completed`, `cancelled` or `unknown`.
+The last option finds older rows with a missing or invalid status.
+Inspect `metadata.stored_status` before deciding how to handle each row.
+The Python method `get_action_items(status="unknown")` returns the original
+values. Use `update_action_item_status(action_id, status)` with an integer ID
+and one of `open`, `completed` or `cancelled` to correct a record.
+
 ### Export the store
 
 ```bash
