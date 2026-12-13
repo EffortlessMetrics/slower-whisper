@@ -52,13 +52,27 @@ def revisions(workflows):
         "actions/cache",
         "astral-sh/setup-uv",
         "cachix/install-nix-action",
-        "DeterminateSystems/magic-nix-cache-action",
     ],
 )
 def test_build_and_test_actions_use_one_revision_per_repository(revisions, repository):
     assert len(revisions[repository]) == 1
     (revision,) = revisions[repository]
     assert re.fullmatch(r"[a-f0-9]{40}", revision)
+
+
+def test_nix_checks_do_not_wait_for_an_optional_cache_daemon(workflows, revisions):
+    # The daemon can exit before notifying its wrapper and stall the entire job.
+    assert "DeterminateSystems/magic-nix-cache-action" not in revisions
+    for name in ("ci-nix", "verify"):
+        for job in workflows[name]["jobs"].values():
+            steps = iter(job["steps"])
+            assert any(
+                step.get("uses", "").startswith("cachix/install-nix-action@") for step in steps
+            )
+            assert any(
+                step.get("run", "").startswith("nix ") and not step.get("continue-on-error")
+                for step in steps
+            )
 
 
 def test_distribution_and_image_archives_keep_their_directory_layout(workflows):
