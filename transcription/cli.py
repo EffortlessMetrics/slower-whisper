@@ -30,6 +30,7 @@ from .cli_commands.shared import (
     get_cache_size,
     setup_progress_logging,
 )
+from .cli_commands.speakers import build_speakers_parser, handle_speakers_command
 from .cli_commands.transcribe import build_transcribe_parser, config_from_transcribe_args
 from .color_utils import Colors
 from .config import (
@@ -47,7 +48,6 @@ from .exporters import SUPPORTED_EXPORT_FORMATS, export_transcript
 from .integrations.cli import build_integrations_parser, handle_integrations_command
 from .models import Transcript
 from .privacy import build_privacy_parser, handle_privacy_command
-from .speaker_identity import build_speakers_parser, handle_speakers_command
 from .store.cli import build_store_parser, handle_store_command
 from .validation import DEFAULT_SCHEMA_PATH, validate_many
 

@@ -435,3 +435,104 @@ def test_match_cli_does_not_label_a_tie_even_with_top_one(tmp_path, monkeypatch,
     assert run(path, "match", str(source), "--top-k", "1", *opts) == 0
     out = capsys.readouterr().out
     assert "AMBIGUOUS" in out and "MATCH" not in out
+
+
+def test_speaker_command_tables_and_missing_records(tmp_path, capsys):
+    from transcription.cli import main
+
+    path = tmp_path / "private.db"
+
+    def invoke(action, *args):
+        return main(["speakers", action, "--registry", str(path), *args])
+
+    assert invoke("list") == 0
+    assert capsys.readouterr().out == "No speakers registered.\n"
+    for action, message in (("export", "No retained records"), ("delete", "Speaker not found")):
+        assert invoke(action, "absent") == 1
+        output = capsys.readouterr()
+        assert not output.out and message in output.err
+    with SpeakerRegistry(path) as registry:
+        key = registry.register_speaker("Reader", VECTOR, metadata={"note": "private"})
+    assert invoke("list") == 0
+    table = capsys.readouterr().out
+    assert key in table and "Reader" in table and "Samples" in table
+    assert "private" not in table and "embedding" not in table
+    assert invoke("stats") == 0
+    stats = " ".join(capsys.readouterr().out.split())
+    assert "Total speakers: 1" in stats and "Total samples: 1" in stats
+    assert "Oldest registration:" in stats and "Latest update:" in stats
+    assert key not in stats and "Reader" not in stats
+
+
+def test_delete_does_not_report_success_if_another_caller_removed_the_profile(
+    tmp_path, monkeypatch, capsys
+):
+    path = tmp_path / "private.db"
+    with SpeakerRegistry(path) as registry:
+        key = registry.register_speaker("Reader", VECTOR)
+
+    def concurrent_delete(_):
+        with SpeakerRegistry(path) as other:
+            assert other.delete_speaker(key)
+        return "yes"
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", concurrent_delete)
+    assert run(path, "delete", key) == 1
+    output = capsys.readouterr()
+    assert "Deleted" not in output.out and "no longer registered" in output.err
+
+
+@pytest.mark.parametrize(
+    ("failure", "code", "message"),
+    [
+        (ImportError, 1, "Install soundfile"),
+        (KeyboardInterrupt, 130, "Cancelled"),
+    ],
+)
+def test_speaker_audio_failures_preserve_exit_status_and_hide_details(
+    tmp_path, monkeypatch, capsys, failure, code, message
+):
+    source = tmp_path / "clip.wav"
+    source.touch()
+    monkeypatch.setattr(SpeakerEmbedder, "extract_embedding", Mock(side_effect=failure("private")))
+    assert (
+        run(
+            tmp_path / "voices.db",
+            "match",
+            str(source),
+            "--backend",
+            "resemblyzer",
+            "--device",
+            "cpu",
+        )
+        == code
+    )
+    output = capsys.readouterr()
+    assert not output.out and message in output.err and "private" not in output.err
+
+
+def test_speaker_match_validates_inputs_and_can_abstain(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "voices.db"
+    source = tmp_path / "clip.wav"
+    args = ("match", str(source), "--backend", "resemblyzer", "--device", "cpu")
+    extract = Mock(return_value=VECTOR)
+    monkeypatch.setattr(SpeakerEmbedder, "extract_embedding", extract)
+    assert run(path, *args) == 1
+    assert "Check the supplied" in capsys.readouterr().err
+    source.touch()
+    assert run(path, *args, "--top-k", "0") == 1
+    assert "positive --top-k" in capsys.readouterr().err
+    extract.assert_not_called()
+    assert run(path, *args) == 0
+    assert "No enrolled speakers" in capsys.readouterr().out
+    extract.assert_called_once()
+
+
+def test_legacy_speaker_handler_rejects_unrecognized_actions(tmp_path, capsys):
+    args = build_parser().parse_args(
+        ["speakers", "list", "--registry", str(tmp_path / "voices.db")]
+    )
+    args.speakers_action = "unknown"
+    assert handle_speakers_command(args) == 1
+    assert "Unknown speakers action" in capsys.readouterr().err

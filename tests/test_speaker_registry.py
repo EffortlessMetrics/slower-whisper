@@ -363,3 +363,21 @@ def test_exact_top_tie_abstains_without_hiding_candidates(tmp_path):
         assert registry.match_speaker(sample(), threshold=0) is None
         assert registry.delete_speaker(second)
         assert registry.match_speaker(sample(), threshold=1).speaker.id == first
+
+
+def test_speaker_command_migration_reports_legacy_status_and_purges_history(tmp_path, capsys):
+    from transcription.cli import main
+
+    path = tmp_path / "old.sqlite"
+    old = legacy(path)
+    command = ["speakers", "migrate", "--registry", str(path), "--purge-history-vectors"]
+    assert main(command) == 0
+    output = capsys.readouterr()
+    assert "schema 2 ready" in output.out and "re-enrollment" in output.out
+    assert not output.err
+    assert_purged(path, old[:-1])
+    assert main(["speakers", "stats", "--registry", str(path), "--format", "json"]) == 0
+    stats = json.loads(capsys.readouterr().out)
+    assert stats["unverified_legacy_profiles"] == 1
+    with SpeakerRegistry(path) as registry:
+        assert registry.match_speaker(sample(3), threshold=0) is None

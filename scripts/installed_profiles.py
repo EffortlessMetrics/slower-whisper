@@ -54,6 +54,7 @@ _BASE = (
     "test_store_snapshots.py",
     "test_speaker_registry.py",
     "test_speaker_lifecycle_cli.py",
+    "test_cli_model_imports.py",
     "test_cli_confirmations.py",
     "test_cli_commands.py",
     "test_cli_cache.py",

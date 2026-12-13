@@ -84,6 +84,7 @@ Exceptions:
     - ConfigurationError: Raised when configuration is invalid
 """
 
+from importlib import import_module as _import_module
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from typing import TYPE_CHECKING, Any
@@ -226,27 +227,7 @@ from .semantic_adapter import (
     create_adapter,
 )
 from .speaker_id import get_speaker_id, get_speaker_label_or_id
-
-# Speaker identity system for cross-session recognition
-from .speaker_identity import (
-    EmbeddingSpace,
-    MappedTranscript,
-    Speaker,
-    SpeakerEmbedder,
-    SpeakerMatch,
-    SpeakerRegistry,
-    apply_identity_mapping,
-    clear_identity_mapping,
-    get_available_backend,
-    map_diarization_to_identity,
-)
 from .streaming import StreamChunk, StreamConfig, StreamEvent, StreamingSession
-
-# v2.0.0 Streaming ASR adapter for real-time transcription
-from .streaming_asr import (
-    StreamingASRAdapter,
-    StreamingASRConfig,
-)
 
 # v1.9.0 streaming callbacks
 from .streaming_callbacks import StreamCallbacks, StreamingError
@@ -311,7 +292,52 @@ from .validation import validate_transcript_json
 from .writers import add_receipt_to_meta
 
 if TYPE_CHECKING:
+    from .speaker_identity import (
+        EmbeddingSpace,
+        MappedTranscript,
+        Speaker,
+        SpeakerEmbedder,
+        SpeakerMatch,
+        SpeakerRegistry,
+        apply_identity_mapping,
+        clear_identity_mapping,
+        get_available_backend,
+        map_diarization_to_identity,
+    )
+    from .streaming_asr import (
+        StreamingASRAdapter,
+        StreamingASRConfig,
+    )
     from .streaming_enrich import StreamingEnrichmentConfig, StreamingEnrichmentSession
+
+
+# Re-export the original objects on first use. Building a CLI parser or reading a
+# transcript does not need NumPy, the speaker registry or the streaming decoder.
+_LAZY_EXPORTS = {
+    "EmbeddingSpace": "speaker_identity",
+    "MappedTranscript": "speaker_identity",
+    "Speaker": "speaker_identity",
+    "SpeakerEmbedder": "speaker_identity",
+    "SpeakerMatch": "speaker_identity",
+    "SpeakerRegistry": "speaker_identity",
+    "apply_identity_mapping": "speaker_identity",
+    "clear_identity_mapping": "speaker_identity",
+    "get_available_backend": "speaker_identity",
+    "map_diarization_to_identity": "speaker_identity",
+    "StreamingASRAdapter": "streaming_asr",
+    "StreamingASRConfig": "streaming_asr",
+    "StreamingEnrichmentConfig": "streaming_enrich",
+    "StreamingEnrichmentSession": "streaming_enrich",
+}
+# These submodules were also available directly after `import transcription`.
+_LAZY_MODULES = {
+    "asr_output",
+    "speaker_identity",
+    "speaker_registry",
+    "streaming_asr",
+    "streaming_model",
+    "streaming_pcm",
+}
 
 
 def __getattr__(name: str) -> Any:
@@ -320,17 +346,18 @@ def __getattr__(name: str) -> Any:
         from .pipeline import run_pipeline
 
         return run_pipeline
-    if name in {"StreamingEnrichmentConfig", "StreamingEnrichmentSession"}:
-        from . import streaming_enrich
-
-        value = getattr(streaming_enrich, name)
+    if name in _LAZY_MODULES:
+        return _import_module(f".{name}", __name__)
+    module = _LAZY_EXPORTS.get(name)
+    if module is not None:
+        value = getattr(_import_module(f".{module}", __name__), name)
         globals()[name] = value
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()).union(__all__))
+    return sorted(set(globals()).union(__all__, _LAZY_MODULES))
 
 
 __all__ = [
