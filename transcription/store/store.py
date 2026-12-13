@@ -20,7 +20,6 @@ Example:
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import sqlite3
@@ -29,10 +28,10 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
+from ._actions import actions, legacy_action
 from ._export import write_export
 from ._ingest import insert_document, read_document
 from ._query import select
@@ -428,70 +427,8 @@ class SQLiteConversationStore:
         Returns:
             List of ActionItemRow.
         """
-        sql_parts = [
-            """
-            SELECT
-                ai.id as action_id,
-                ai.transcript_id,
-                ai.text,
-                ai.assignee,
-                ai.due,
-                ai.priority,
-                ai.confidence,
-                ai.segment_ids_json,
-                ai.pattern,
-                ai.status,
-                ai.created_at,
-                ai.updated_at,
-                t.file_name
-            FROM action_items ai
-            JOIN transcripts t ON ai.transcript_id = t.transcript_id
-            WHERE 1=1
-            """
-        ]
-        params: list[Any] = []
-
-        if transcript_id:
-            sql_parts.append("AND ai.transcript_id = ?")
-            params.append(transcript_id)
-
-        if status:
-            sql_parts.append("AND ai.status = ?")
-            params.append(status)
-
-        sql_parts.append("ORDER BY ai.created_at DESC LIMIT ? OFFSET ?")
-        params.extend([limit, offset])
-
         with self._access() as connection:
-            rows = connection.execute("\n".join(sql_parts), params).fetchall()
-
-        results: list[ActionItemRow] = []
-        for row in rows:
-            segment_ids = []
-            if row["segment_ids_json"]:
-                try:
-                    segment_ids = json.loads(row["segment_ids_json"])
-                except json.JSONDecodeError:
-                    pass
-
-            item: ActionItemRow = {
-                "action_id": row["action_id"],
-                "transcript_id": row["transcript_id"],
-                "text": row["text"],
-                "assignee": row["assignee"],
-                "due": row["due"],
-                "priority": row["priority"],
-                "confidence": row["confidence"],
-                "segment_ids": segment_ids,
-                "pattern": row["pattern"],
-                "status": row["status"],
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-                "file_name": row["file_name"],
-            }
-            results.append(item)
-
-        return results
+            return actions(connection, transcript_id, status, limit, offset)
 
     def update_action_item_status(
         self,
@@ -534,26 +471,7 @@ class SQLiteConversationStore:
         status_str = status.value if status else None
         rows = self.get_action_items(status=status_str, limit=limit)
 
-        actions = []
-        for row in rows:
-            actions.append(
-                ActionItem(
-                    id=str(row["action_id"]),
-                    text=row["text"],
-                    status=ActionStatus(row["status"]),
-                    source_entry_id=f"{row['transcript_id']}:{row['segment_ids'][0] if row['segment_ids'] else 0}",
-                    source_file=row["file_name"],
-                    created_at=datetime.fromisoformat(row["created_at"])
-                    if row["created_at"]
-                    else datetime.now(),
-                    completed_at=None,
-                    assignee=row["assignee"],
-                    due_date=None,
-                    metadata={},
-                )
-            )
-
-        return actions
+        return [legacy_action(row) for row in rows]
 
     def complete_action(self, action_id: str) -> bool:
         """Mark an action item as completed (legacy API).
