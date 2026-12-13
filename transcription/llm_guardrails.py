@@ -29,11 +29,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
+import threading
 import time
+from asyncio import sleep
+from collections import deque
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import TYPE_CHECKING
 
+from ._llm_usage import token_counts
 from .llm_provider import DEFAULT_ANTHROPIC_MODEL
 
 if TYPE_CHECKING:
@@ -118,12 +124,12 @@ class LLMGuardrails:
     Configurable guardrails for LLM requests.
 
     Attributes:
-        rate_limit_rpm: Maximum requests per minute (default: 60)
-        cost_budget_usd: Maximum spend per session in USD (default: 1.0)
+        rate_limit_rpm: Token bucket capacity and refill per minute (default: 60)
+        cost_budget_usd: Estimated budget per session in USD (default: 1.0)
         pii_warning: Whether to warn if PII is detected (default: True)
         timeout_ms: Per-request timeout in milliseconds (default: 30000)
-        block_on_pii: If True, block requests with PII; if False, just warn (default: False)
-        block_on_budget: If True, raise exception on budget exceeded; if False, just warn
+        block_on_pii: Block a match even if warnings are off (default: False).
+        block_on_budget: Block at the estimated budget (default: True), or only warn.
     """
 
     rate_limit_rpm: int = 60
@@ -137,12 +143,27 @@ class LLMGuardrails:
     _token_bucket: float = field(default=0.0, init=False, repr=False)
     _last_token_refill: float = field(default=0.0, init=False, repr=False)
     _stats: GuardrailStats = field(default_factory=GuardrailStats, init=False, repr=False)
-    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
+    # Add and release the same estimate exactly, even when requests finish
+    # out of order. Checking the total never needs to scan the active calls.
+    _pending: Fraction = field(default_factory=Fraction, init=False, repr=False)
+    _waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = field(
+        default_factory=deque, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         """Initialize token bucket."""
-        self._token_bucket = float(self.rate_limit_rpm)
+        if type(self.cost_budget_usd) not in (int, float) or not self.cost_budget_usd >= 0:
+            raise ValueError("cost_budget_usd must be a nonnegative number")
+        self._token_bucket = self._capacity()
         self._last_token_refill = time.monotonic()
+
+    def _capacity(self) -> float:
+        # These public settings may change during a session.
+        rpm = self.rate_limit_rpm
+        if type(rpm) is not int or rpm < 1:
+            raise ValueError("rate_limit_rpm must be a positive integer")
+        return float(rpm)
 
     @property
     def stats(self) -> GuardrailStats:
@@ -150,13 +171,15 @@ class LLMGuardrails:
         return self._stats
 
     def reset_stats(self) -> None:
-        """Reset all statistics."""
-        self._stats = GuardrailStats()
+        """Reset completed statistics. Pending requests retain their reservations."""
+        with self._lock:
+            self._stats = GuardrailStats()
 
     def reset_budget(self) -> None:
-        """Reset the cost budget tracking."""
-        self._stats.total_cost_usd = 0.0
-        self._stats.budget_exceeded_count = 0
+        """Clear recorded spend while preserving in-flight reservations."""
+        with self._lock:
+            self._stats.total_cost_usd = 0.0
+            self._stats.budget_exceeded_count = 0
 
     async def check_rate_limit(self, block: bool = True) -> float | None:
         """
@@ -171,39 +194,101 @@ class LLMGuardrails:
         Raises:
             RateLimitExceeded: If block=False and no tokens available.
         """
-        async with self._lock:
-            now = time.monotonic()
-            elapsed = now - self._last_token_refill
+        return await self._acquire(block=block)
 
-            # Refill tokens based on elapsed time
-            # Rate is tokens per second = rpm / 60
-            refill_rate = self.rate_limit_rpm / 60.0
-            self._token_bucket = min(
-                float(self.rate_limit_rpm), self._token_bucket + elapsed * refill_rate
-            )
-            self._last_token_refill = now
+    def _slot_delay(self, ahead: int) -> float | None:
+        """Refill under the lock. Only the first caller can use an available token."""
+        now = time.monotonic()
+        elapsed = now - self._last_token_refill
+        capacity = self._capacity()
+        refill_rate = capacity / 60.0
+        self._token_bucket = min(capacity, self._token_bucket + elapsed * refill_rate)
+        self._last_token_refill = now
+        if not ahead and self._token_bucket >= 1.0:
+            return None
+        return max(0.0, (ahead + 1 - self._token_bucket) / refill_rate)
 
-            if self._token_bucket >= 1.0:
-                # Consume token
-                self._token_bucket -= 1.0
-                return None
-
-            # Calculate wait time
-            wait_seconds = (1.0 - self._token_bucket) / refill_rate
-
-            if not block:
+    def _check_sync_caller(self) -> None:
+        """A worker cannot wait behind a task on the loop its caller would pause."""
+        try:
+            caller = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        with self._lock:
+            # No new task on this loop can join the queue before the synchronous
+            # call returns. Other loops can continue to release their waiters.
+            if any(loop is caller for loop, _ in self._waiters):
                 self._stats.rate_limited_count += 1
-                raise RateLimitExceeded(wait_seconds)
+                raise RateLimitExceeded(self._slot_delay(len(self._waiters)) or 0.0)
 
-        # Wait outside the lock
-        self._stats.rate_limited_count += 1
-        await asyncio.sleep(wait_seconds)
+    def _take_slot(self, estimate: Fraction | None, ahead: int) -> float | None:
+        """Under the lock, reserve one slot or return the expected delay."""
+        delay = self._slot_delay(ahead)
+        if estimate is not None and (delay is None or self.block_on_budget):
+            # Another request may have finished while this caller waited.
+            self.check_budget(float(estimate))
+        if delay is not None:
+            return delay
+        if estimate is not None:
+            self._pending += estimate
+        self._token_bucket -= 1.0
+        return None
 
-        # Try again after waiting
-        async with self._lock:
-            self._token_bucket = max(0.0, self._token_bucket - 1.0)
+    async def _acquire(
+        self, *, block: bool = True, estimate: Fraction | None = None
+    ) -> float | None:
+        """Only the first waiter runs a timer. Cancellation hands the turn to its successor."""
+        start = time.monotonic()
+        with self._lock:
+            ahead = len(self._waiters)
+            delay = self._take_slot(estimate, ahead)
+            if delay is None:
+                return None
+            self._stats.rate_limited_count += 1
+            if not block:
+                raise RateLimitExceeded(delay)
+            turn = (asyncio.get_running_loop(), asyncio.Event())
+            self._waiters.append(turn)
 
-        return wait_seconds
+        try:
+            if ahead:
+                await turn[1].wait()
+            else:
+                await sleep(delay)
+            while True:
+                with self._lock:
+                    delay = self._take_slot(estimate, 0)
+                    if delay is None:
+                        return time.monotonic() - start
+                await sleep(delay)
+        finally:
+            # Sync clients may run their coroutines on different event loops.
+            with self._lock:
+                first = self._waiters[0] is turn
+                self._waiters.remove(turn)
+                if first and self._waiters:
+                    loop, event = self._waiters[0]
+                    if loop is turn[0]:
+                        event.set()
+                    else:
+                        loop.call_soon_threadsafe(event.set)
+
+    def _finish(
+        self, estimate: Fraction, model: str, estimated_input: int, response: LLMResponse | None
+    ) -> None:
+        """Release an unsuccessful request or exchange its estimate for the reported usage."""
+        with self._lock:
+            self._pending -= estimate
+            if response is None:
+                return
+            counts = token_counts(response, estimated_input)
+            if counts is None:
+                # A successful completion may omit usage. Retain the original
+                # estimated cost without claiming a reported token count.
+                self._stats.total_cost_usd += float(estimate)
+                self._stats.total_requests += 1
+            else:
+                self.track_cost(model, *counts)
 
     def check_budget(self, additional_cost: float = 0.0) -> bool:
         """
@@ -218,9 +303,12 @@ class LLMGuardrails:
         Raises:
             CostBudgetExceeded: If block_on_budget is True and budget exceeded.
         """
-        projected_cost = self._stats.total_cost_usd + additional_cost
-
-        if projected_cost >= self.cost_budget_usd:
+        with self._lock:
+            projected_cost = math.fsum(
+                (self._stats.total_cost_usd, float(self._pending), additional_cost)
+            )
+            if projected_cost < self.cost_budget_usd:
+                return True
             self._stats.budget_exceeded_count += 1
             if self.block_on_budget:
                 raise CostBudgetExceeded(projected_cost, self.cost_budget_usd)
@@ -228,8 +316,6 @@ class LLMGuardrails:
                 f"Cost budget exceeded: ${projected_cost:.4f} >= ${self.cost_budget_usd:.2f}"
             )
             return False
-
-        return True
 
     def track_cost(self, model: str, input_tokens: int, output_tokens: int) -> float:
         """
@@ -243,13 +329,11 @@ class LLMGuardrails:
         Returns:
             Cost in USD for this request.
         """
-        pricing = MODEL_PRICING.get(model, MODEL_PRICING["_default"])
-        cost = (input_tokens / 1_000_000) * pricing["input"] + (
-            output_tokens / 1_000_000
-        ) * pricing["output"]
-        self._stats.total_cost_usd += cost
-        self._stats.total_tokens_used += input_tokens + output_tokens
-        self._stats.total_requests += 1
+        cost = self.estimate_cost(model, input_tokens, output_tokens)
+        with self._lock:
+            self._stats.total_cost_usd += cost
+            self._stats.total_tokens_used += input_tokens + output_tokens
+            self._stats.total_requests += 1
         return cost
 
     def estimate_cost(self, model: str, input_tokens: int, output_tokens: int) -> float:
@@ -264,6 +348,8 @@ class LLMGuardrails:
         Returns:
             Estimated cost in USD.
         """
+        if any(type(n) is not int or n < 0 for n in (input_tokens, output_tokens)):
+            raise ValueError("Token counts must be nonnegative integers")
         pricing = MODEL_PRICING.get(model, MODEL_PRICING["_default"])
         return (input_tokens / 1_000_000) * pricing["input"] + (
             output_tokens / 1_000_000
@@ -362,23 +448,22 @@ class LLMGuardrails:
         Raises:
             ValueError: If block_on_pii is True and PII is detected.
         """
-        if not self.pii_warning:
+        if not (self.pii_warning or self.block_on_pii):
             return []
 
         matches = self.detect_pii(text)
 
         if matches:
-            self._stats.pii_warnings_count += 1
-            pii_types = {m.type for m in matches}
-            logger.warning(
-                f"PII detected in request: {', '.join(pii_types)} ({len(matches)} instances)"
-            )
+            pii_types = sorted({m.type for m in matches})
+            if self.pii_warning:
+                with self._lock:
+                    self._stats.pii_warnings_count += 1
+                logger.warning(
+                    f"PII detected in request: {', '.join(pii_types)} ({len(matches)} instances)"
+                )
 
             if self.block_on_pii:
-                raise ValueError(
-                    f"PII detected in request: {', '.join(pii_types)}. "
-                    "Set block_on_pii=False to allow with warning."
-                )
+                raise ValueError(f"PII detected in request: {', '.join(pii_types)}")
 
         return matches
 
@@ -425,10 +510,9 @@ class GuardedLLMProvider:
         Send a guarded completion request.
 
         Enforces:
-        1. Rate limiting (waits if necessary)
-        2. PII detection
-        3. Budget checking
-        4. Request timeout
+        1. PII detection in both prompts
+        2. Rate limiting and estimated budget reservation
+        3. Request timeout
 
         Args:
             system: System prompt
@@ -438,8 +522,7 @@ class GuardedLLMProvider:
             LLMResponse from the underlying provider
 
         Raises:
-            RateLimitExceeded: If rate limit exceeded (non-blocking mode)
-            CostBudgetExceeded: If cost budget exceeded
+            CostBudgetExceeded: If the projected cost reaches the configured budget
             ValueError: If PII detected and block_on_pii is True
             RequestTimeout: If request times out
         """
@@ -454,41 +537,21 @@ class GuardedLLMProvider:
         model = self.config.model or (
             DEFAULT_ANTHROPIC_MODEL if self.config.provider == "anthropic" else "gpt-4o"
         )
-        estimated_cost = self.guardrails.estimate_cost(model, estimated_input, estimated_output)
-        self.guardrails.check_budget(estimated_cost)
-
-        # Wait for rate limit
-        await self.guardrails.check_rate_limit(block=True)
-
-        # Execute with timeout
-        timeout_seconds = self.guardrails.timeout_ms / 1000.0
+        estimate = Fraction(self.guardrails.estimate_cost(model, estimated_input, estimated_output))
+        await self.guardrails._acquire(estimate=estimate)
+        response = None
         try:
             response = await asyncio.wait_for(
                 self.provider.complete(system, user),
-                timeout=timeout_seconds,
+                timeout=self.guardrails.timeout_ms / 1000.0,
             )
+            return response
         except TimeoutError:
-            self.guardrails._stats.timeout_count += 1
+            with self.guardrails._lock:
+                self.guardrails._stats.timeout_count += 1
             raise RequestTimeout(self.guardrails.timeout_ms) from None
-
-        # Track actual cost if we have token counts
-        if response.tokens_used is not None:
-            # Estimate input/output split (rough approximation)
-            # We don't have exact split, so estimate based on response length
-            estimated_input = len(combined_text) // 4
-            estimated_output = response.tokens_used - estimated_input
-            if estimated_output < 0:
-                estimated_output = response.tokens_used // 2
-                estimated_input = response.tokens_used - estimated_output
-
-            actual_cost = self.guardrails.track_cost(
-                model,
-                estimated_input,
-                max(0, estimated_output),
-            )
-            logger.debug(f"Request cost: ${actual_cost:.6f}")
-
-        return response
+        finally:
+            self.guardrails._finish(estimate, model, estimated_input, response)
 
     def complete_sync(self, system: str, user: str) -> LLMResponse:
         """Synchronous wrapper for complete()."""
@@ -509,8 +572,8 @@ def create_guarded_provider(
 
     Args:
         provider: The underlying LLM provider
-        rate_limit_rpm: Maximum requests per minute
-        cost_budget_usd: Maximum spend per session in USD
+        rate_limit_rpm: Token bucket capacity and refill per minute
+        cost_budget_usd: Estimated budget per session in USD
         pii_warning: Whether to warn if PII is detected
         timeout_ms: Per-request timeout in milliseconds
         block_on_pii: If True, block requests with PII
