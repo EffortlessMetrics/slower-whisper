@@ -1136,6 +1136,11 @@ source is unknown. For multi-segment chunks, review the whole chunk to
 locate the action. A keyword match includes a singular `segment_id` only
 when the chunk contains exactly one known segment.
 
+If a model returns malformed output, the adapter reports zero confidence
+and `raw_model_output["error_type"] == "malformed"`. Check for an error
+before interpreting an empty list of actions. A valid response can have
+no matches.
+
 ### SemanticAnnotator Protocol
 
 All semantic annotators implement the `SemanticAnnotator` protocol:
