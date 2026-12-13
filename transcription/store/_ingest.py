@@ -249,6 +249,9 @@ def insert_document(
         segments = data["segments"]
         result.segment_count = len(segments)
         result.word_count, duration, speakers = _segment_stats(segments)
+        for speaker in data.get("speakers") or []:
+            if speaker.get("id"):
+                speakers.add(speaker["id"])
         result.speaker_count = len(speakers)
         if exists:
             _clear_details(cursor, transcript_id)

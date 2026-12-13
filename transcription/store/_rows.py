@@ -1,4 +1,4 @@
-"""Map one SQLite row at a time to the two public result shapes."""
+"""Read transcript summaries and map SQLite rows to public result shapes."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from .types import (
     StoreQuery,
     TextQuery,
     TranscriptQuery,
+    TranscriptSummary,
 )
 
 
@@ -97,3 +98,57 @@ def hits(
         if words:
             hit["words"] = json.loads(row["words_json"] or "[]")
         yield hit
+
+
+# Each correlated lookup uses the transcript key. Keep this in one statement
+# so a concurrent replacement cannot mix the old recording with new speakers.
+_SUMMARY = """
+    SELECT t.transcript_id, t.file_name, t.language, t.duration_seconds,
+           t.word_count, t.segment_count, t.ingested_at, t.source_path,
+           (t.annotations_json IS NOT NULL OR EXISTS (
+               SELECT 1 FROM annotations a
+               WHERE a.transcript_id = t.transcript_id AND a.annotation_type <> 'store.tags'
+           )) AS has_annotations,
+           (SELECT COUNT(*) FROM action_items ai
+            WHERE ai.transcript_id = t.transcript_id) AS action_item_count,
+           (SELECT json_group_array(speaker_id) FROM (
+               SELECT speaker_id FROM speakers
+               WHERE transcript_id = t.transcript_id AND speaker_id <> ''
+               UNION
+               SELECT speaker_id FROM segments
+               WHERE transcript_id = t.transcript_id AND speaker_id <> ''
+               ORDER BY speaker_id
+           )) AS speaker_ids
+    FROM transcripts t
+"""
+
+
+def _summary(row: sqlite3.Row) -> TranscriptSummary:
+    speakers = json.loads(row["speaker_ids"])
+    return {
+        "transcript_id": row["transcript_id"],
+        "file_name": row["file_name"],
+        "language": row["language"],
+        "duration_seconds": row["duration_seconds"],
+        "word_count": row["word_count"],
+        "segment_count": row["segment_count"],
+        "speaker_count": len(speakers),
+        "speakers": speakers,
+        "ingested_at": row["ingested_at"],
+        "source_path": row["source_path"],
+        "has_annotations": bool(row["has_annotations"]),
+        "action_item_count": row["action_item_count"],
+    }
+
+
+def summaries(connection: sqlite3.Connection, limit: int, offset: int) -> list[TranscriptSummary]:
+    cursor = connection.execute(
+        _SUMMARY + " ORDER BY t.ingested_at DESC, t.id DESC LIMIT ? OFFSET ?",
+        (limit, offset),
+    )
+    return [_summary(row) for row in cursor]
+
+
+def summary(connection: sqlite3.Connection, transcript_id: str) -> TranscriptSummary | None:
+    row = connection.execute(_SUMMARY + " WHERE t.transcript_id = ?", (transcript_id,)).fetchone()
+    return _summary(row) if row else None
