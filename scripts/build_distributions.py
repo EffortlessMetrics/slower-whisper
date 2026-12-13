@@ -10,11 +10,11 @@ import tempfile
 from pathlib import Path
 
 if __package__:
-    from .qualify_artifacts import PROJECT, ROOT, record, verify
+    from .qualify_artifacts import PROJECT, ROOT, record, staged_packages, verify
     from .release_version import build_identity, prepare_metadata
     from .write_build_info import write_build_info
 else:
-    from qualify_artifacts import PROJECT, ROOT, record, verify
+    from qualify_artifacts import PROJECT, ROOT, record, staged_packages, verify
     from release_version import build_identity, prepare_metadata
     from write_build_info import write_build_info
 
@@ -43,13 +43,14 @@ def build(dist: Path, commit: str, build_id: str) -> str:
         write_build_info(
             src / "transcription/_build_info.py", source_commit=commit, build_id=build_id
         )
+        staged = staged_packages(src)
         subprocess.run(
             ["uv", "build", "--python", "3.12", "--out-dir", dist],
             cwd=src,
             check=True,
             timeout=300,
         )
-    sha = record(dist, commit, build_id)
+    sha = record(dist, commit, build_id, staged=staged)
     document = verify(dist, sha, commit)
     expected = f"slower_whisper-{version}"
     if set(document["artifacts"]) != {f"{expected}-py3-none-any.whl", f"{expected}.tar.gz"}:

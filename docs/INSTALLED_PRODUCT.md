@@ -119,4 +119,6 @@ both. The `real_cpu` flag is true when the list has at least one entry.
 For older service reports, check the individual JUnit results. The old flag
 only tracked the base profile.
 
-The workflow retains the two distributions, `input-receipt.json`, lock-derived constraints, per-group results and JUnit reports. The build job passes the manifest digest independently. A changed artifact, commit, identity, extra list, resource or manifest must fail acceptance. See the [release playbook](releases/RELEASE.md) for how that same pair reaches the public indexes and deployment images.
+The builder takes a snapshot of `transcription/` and `slower_whisper/` from the prepared Git archive after writing the build identity. It excludes the repository-only historian and PR dossier schema and ignores Python bytecode. Both distributions must contain the same package paths and bytes as that snapshot. This catches a file omitted from both when the wheel is built from the source archive.
+
+The workflow retains the two distributions, `input-receipt.json`, lock-derived constraints, per-group results and JUnit reports. The build job passes the manifest digest independently. Later checks use that digest and the recorded package hashes without rebuilding the distributions. A changed artifact, commit, identity, extra list, resource or manifest must fail acceptance. See the [release playbook](releases/RELEASE.md) for how that same pair reaches the public indexes and deployment images.

@@ -9,9 +9,11 @@ import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from scripts import build_distributions
 from scripts import check_installed_surface as installed
 from scripts import qualify_artifacts as qualification
 from scripts.installed_profiles import PROFILES, REAL_CPU_TESTS, TEST_MODULES, TOOLING
@@ -23,7 +25,7 @@ BUILD = "qualification-123-2"
 
 def _build(
     directory: Path, *, change_wheel=None, change_sdist=None, build_id=BUILD, version=None
-) -> None:
+) -> dict[str, bytes]:
     project = qualification.PROJECT
     metadata = f"Name: {project['name']}\nVersion: {version or project['version']}\n"
     metadata += "".join(f"Provides-Extra: {extra}\n" for extra in project["optional-dependencies"])
@@ -41,12 +43,102 @@ def _build(
             item = tarfile.TarInfo("example/" + name)
             item.size = len(data)
             source.addfile(item, io.BytesIO(data))
+    return files
+
+
+def _stage(root: Path, files: dict[str, bytes]) -> None:
+    for name, contents in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+
+
+@pytest.mark.parametrize(
+    ("name", "staged", "packed"),
+    [
+        ("transcription/store/_actions.py", b"source", None),
+        ("transcription/schemas/new.schema.json", b"{}", b"[]"),
+        ("slower_whisper/old.py", None, b"stale"),
+    ],
+)
+def test_matching_archives_must_also_match_the_staged_packages(
+    tmp_path, monkeypatch, name, staged, packed
+):
+    change = {name: packed} if packed is not None else {}
+    files = _build(tmp_path, change_wheel=change, change_sdist=change)
+    if staged is not None:
+        files[name] = staged
+    _stage(tmp_path, files)
+    monkeypatch.setattr(qualification, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="staged") as error:
+        qualification.record(tmp_path, COMMIT, BUILD)
+    assert name in str(error.value)
+    assert not (tmp_path / "input-receipt.json").exists()
+
+
+def test_verify_does_not_need_the_staging_tree_after_recording(tmp_path, monkeypatch):
+    addition = {"transcription/feature.py": b"contents"}
+    files = _build(tmp_path, change_wheel=addition, change_sdist=addition)
+    _stage(
+        tmp_path,
+        files
+        | addition
+        | {
+            "transcription/historian/private.py": b"local tool",
+            "transcription/schemas/pr-dossier-v2.schema.json": b"{}",
+            "slower_whisper/__pycache__/module.pyc": b"cache",
+            "scripts/tool.py": b"local tool",
+        },
+    )
+    monkeypatch.setattr(qualification, "ROOT", tmp_path)
+    digest = qualification.record(tmp_path, COMMIT, BUILD)
+    monkeypatch.setattr(qualification, "ROOT", tmp_path / "empty")
+    assert qualification.verify(tmp_path, digest, COMMIT)["commit"] == COMMIT
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_build_snapshots_packages_after_stamping_and_before_running_the_backend(
+    tmp_path, monkeypatch, rewrite
+):
+    package = "transcription/component.py"
+    source = tmp_path / "source"
+    files = _build(tmp_path)
+    files["transcription/_build_info.py"] = b"unstamped"
+    files["pyproject.toml"] = (qualification.ROOT / "pyproject.toml").read_bytes()
+    files[package] = b"original"
+    _stage(source, files)
+    dist = tmp_path / "dist"
+
+    def run(command, *, cwd, **kwargs):
+        if command[:2] == ["git", "archive"]:
+            with tarfile.open(command[command.index("-o") + 1], "w") as archive:
+                archive.add(source, arcname=".")
+            return
+        assert command[:2] == ["uv", "build"]
+        if rewrite:
+            (cwd / package).write_bytes(b"changed")
+        addition = {package: (cwd / package).read_bytes()}
+        dist.mkdir()
+        _build(dist, change_wheel=addition, change_sdist=addition)
+        stem = "slower_whisper-" + qualification.PROJECT["version"]
+        (dist / "example.whl").rename(dist / f"{stem}-py3-none-any.whl")
+        (dist / "example.tar.gz").rename(dist / f"{stem}.tar.gz")
+
+    monkeypatch.setattr(build_distributions, "checkout_commit", lambda: COMMIT)
+    monkeypatch.setattr(build_distributions, "subprocess", SimpleNamespace(run=run))
+    if rewrite:
+        with pytest.raises(ValueError, match="staged.*component"):
+            build_distributions.build(dist, COMMIT, BUILD)
+        assert not (dist / "input-receipt.json").exists()
+    else:
+        digest = build_distributions.build(dist, COMMIT, BUILD)
+        assert qualification.verify(dist, digest, COMMIT)["build_id"] == BUILD
 
 
 @pytest.mark.parametrize("name", ["example.whl", "example.tar.gz", "input-receipt.json"])
 def test_installed_checks_are_bound_to_both_artifacts_and_the_build(tmp_path, name):
-    _build(tmp_path)
-    digest = qualification.record(tmp_path, COMMIT, BUILD)
+    staged = _build(tmp_path)
+    digest = qualification.record(tmp_path, COMMIT, BUILD, staged=staged)
     result = qualification.verify(tmp_path, digest, COMMIT)
     assert set(result["artifacts"]) == {"example.whl", "example.tar.gz"}
     assert result["build_id"] == BUILD
@@ -83,8 +175,8 @@ def test_reject_wrong_inventory_or_embedded_identity(tmp_path, name, reason, in_
 
 
 def test_reject_regenerated_manifest_without_trusted_hash(tmp_path):
-    _build(tmp_path)
-    digest = qualification.record(tmp_path, COMMIT, BUILD)
+    staged = _build(tmp_path)
+    digest = qualification.record(tmp_path, COMMIT, BUILD, staged=staged)
     path = tmp_path / "input-receipt.json"
     data = json.loads(path.read_text())
     data["version"] = "999.0"
@@ -115,8 +207,8 @@ def test_reject_non_object_manifest_even_when_digest_matches(tmp_path):
 def test_installed_receipt_names_the_profiles_using_tiny(
     tmp_path, monkeypatch, group, real, expected
 ):
-    _build(tmp_path)
-    digest = qualification.record(tmp_path, COMMIT, BUILD)
+    staged = _build(tmp_path)
+    digest = qualification.record(tmp_path, COMMIT, BUILD, staged=staged)
     args = [
         "check_installed_surface.py",
         "--dist",

@@ -20,6 +20,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+PACKAGES = ("transcription/", "slower_whisper/")
 REQUIRED = {
     "transcription/llm_provider.py",
     "transcription/integrations/langchain_loader.py",
@@ -51,6 +52,20 @@ EXCLUDED = (
 def digest(path: Path) -> str:
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def staged_packages(root: Path) -> dict[str, bytes]:
+    """Snapshot the runtime files after stamping the build and before packaging."""
+    files = {}
+    for package in PACKAGES:
+        for path in (root / package).rglob("*"):
+            relative = path.relative_to(root)
+            if "__pycache__" in relative.parts or path.suffix in (".pyc", ".pyo"):
+                continue
+            name = relative.as_posix()
+            if not name.startswith(EXCLUDED) and path.is_file():
+                files[name] = path.read_bytes()
+    return files
 
 
 def _files(path: Path) -> dict[str, bytes]:
@@ -102,23 +117,25 @@ def inventory(
     }
     if fields.get("SOURCE_COMMIT") != commit[:12] or fields.get("BUILD_ID") != build_id:
         raise ValueError("Embedded build identity does not match the requested build")
-    return {
-        name: content
-        for name, content in files.items()
-        if name.startswith(("transcription/", "slower_whisper/"))
-    }
+    return {name: content for name, content in files.items() if name.startswith(PACKAGES)}
 
 
-def receipt(directory: Path, commit: str, build_id: str) -> dict:
+def _compare(left: dict[str, bytes], right: dict[str, bytes], reason: str) -> None:
+    changed = [name for name in left.keys() | right.keys() if left.get(name) != right.get(name)]
+    if changed:
+        raise ValueError(f"{reason} {sorted(changed)}")
+
+
+def receipt(
+    directory: Path, commit: str, build_id: str, *, staged: dict[str, bytes] | None = None
+) -> dict:
     (wheel,) = directory.glob("*.whl")
     (sdist,) = directory.glob("*.tar.gz")
     installed = inventory(_files(wheel), wheel=True, commit=commit, build_id=build_id)
     source = inventory(_files(sdist), wheel=False, commit=commit, build_id=build_id)
-    mismatches = [
-        name for name in installed.keys() | source.keys() if installed.get(name) != source.get(name)
-    ]
-    if mismatches:
-        raise ValueError(f"Wheel and sdist disagree on {sorted(mismatches)}")
+    _compare(installed, source, "Wheel and sdist disagree on")
+    if staged is not None:
+        _compare(installed, staged, "Distributions differ from staged packages on")
     return {
         "commit": commit,
         "build_id": build_id,
@@ -127,9 +144,14 @@ def receipt(directory: Path, commit: str, build_id: str) -> dict:
     }
 
 
-def record(directory: Path, commit: str, build_id: str) -> str:
+def record(
+    directory: Path, commit: str, build_id: str, *, staged: dict[str, bytes] | None = None
+) -> str:
+    """Only issue a manifest for the prepared source, even if both archives omit a file."""
     manifest = directory / "input-receipt.json"
-    document = receipt(directory, commit, build_id)
+    if staged is None:
+        staged = staged_packages(ROOT)
+    document = receipt(directory, commit, build_id, staged=staged)
     manifest.write_text(json.dumps(document, sort_keys=True, indent=2) + "\n")
     return digest(manifest)
 

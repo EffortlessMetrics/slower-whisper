@@ -79,8 +79,8 @@ def pair(tmp_path):
     dist = tmp_path / "accepted"
     dist.mkdir()
     identity = build_identity(BASE, "release", TAG, 123, 1)
-    _build(dist, build_id=identity)
-    sha = record(dist, COMMIT, identity)
+    staged = _build(dist, build_id=identity)
+    sha = record(dist, COMMIT, identity, staged=staged)
     return dist, sha, verify(dist, sha, COMMIT)
 
 
@@ -190,8 +190,8 @@ def test_index_propagation_has_a_deadline(pair, monkeypatch, tmp_path):
 def test_manual_candidate_cannot_enter_final_index(tmp_path, monkeypatch):
     identity = "candidate-100-4"
     version = artifact_version(BASE, identity)
-    _build(tmp_path, build_id=identity, version=version)
-    sha = record(tmp_path, COMMIT, identity)
+    staged = _build(tmp_path, build_id=identity, version=version)
+    sha = record(tmp_path, COMMIT, identity, staged=staged)
     monkeypatch.setattr(publication, "metadata", lambda *_: pytest.fail("Should fail locally"))
     monkeypatch.setattr(
         sys,
