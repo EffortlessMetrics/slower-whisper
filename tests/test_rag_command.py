@@ -16,6 +16,7 @@ from transcription.integrations.rag_export import (
     export_transcript_to_rag,
 )
 from transcription.models import Segment, Transcript
+from transcription.topic_segmentation import TopicSegmenter
 
 
 def fixture():
@@ -242,6 +243,88 @@ def test_topic_fallback_is_visible_and_selected_ranges_retain_names(tmp_path, ca
     assert ids(bundle) == [[4, 6]]
     assert bundle.chunks[0].metadata["topic"] == "Actions"
     assert "requested_chunking_strategy" not in bundle.metadata
+
+
+def test_export_preserves_generated_topic_ids_across_splits(tmp_path):
+    doc = fixture()
+    (topic,) = TopicSegmenter().segment([{"start": 0, "end": 4, "text": "opening discussion"}])
+    doc.annotations = {"topics": [topic.to_dict()]}
+    source = tmp_path / "recording.json"
+    writers.write_json(doc, source)
+    assert cli.main(["rag", str(source), "--strategy", "by_topic", "--max-chunk-tokens", "2"]) == 0
+    bundle = RAGBundle.load(tmp_path / "recording_rag.json")
+    assert ids(bundle) == [[2, 4], [6, 8]]
+    for chunk in bundle.chunks:
+        assert chunk.metadata["topic"] == chunk.metadata["topic_id"] == topic.id
+        assert "summary_text" not in chunk.metadata
+
+
+@pytest.mark.parametrize("scrambled", [False, True])
+def test_overlapping_topics_observe_source_order_and_inclusive_boundaries(scrambled):
+    doc = fixture()
+    doc.segments.append(Segment(17, 4, 4, "instant"))
+    if scrambled:
+        doc.segments.reverse()
+    doc.annotations = {
+        "topics": [
+            {"id": "sales", "name": "Sales", "start": 1, "end": 4},
+            {"label": "Later", "start": 2, "end": 4},
+            {"start": 0, "end": 3},
+            {"name": "outside", "start": 9},
+        ]
+    }
+    bundle = export(doc, "by_topic")
+    expected = [[4, 6, 8, 17], [6, 8, 17], [4, 6]]
+    assert ids(bundle) == [group[::-1] if scrambled else group for group in expected]
+    assert [c.metadata["topic"] for c in bundle.chunks] == ["Sales", "Later", "unknown"]
+    assert bundle.chunks[0].metadata["topic_id"] == "sales"
+    assert "topic_id" not in bundle.chunks[1].metadata
+
+
+def test_disjoint_topics_do_not_rescan_the_entire_ordered_recording():
+    class Recording(list):
+        visits = 0
+
+        def __iter__(self):
+            for item in super().__iter__():
+                self.visits += 1
+                yield item
+
+        def __getitem__(self, index):
+            self.visits += 1
+            return super().__getitem__(index)
+
+    segments = Recording(Segment(i, i, i + 1, "x") for i in range(1000))
+    doc = Transcript("episode.wav", "en", segments)
+    doc.annotations = {"topics": [{"start": i, "end": i + 10} for i in range(0, len(segments), 10)]}
+    bundle = export(doc, "by_topic")
+    assert ids(bundle) == [list(range(i, i + 10)) for i in range(0, len(segments), 10)]
+    assert segments.visits < 15 * len(segments)
+
+
+@pytest.mark.parametrize(
+    "topics",
+    [
+        "a label",
+        {"name": "unexpected"},
+        ["a label"],
+        [None],
+        [{"start": "1"}],
+        [{"end": True}],
+        [{"start": -1}],
+        [{"start": 2, "end": 1}],
+    ],
+)
+def test_invalid_topic_range_keeps_the_existing_bundle(topics, tmp_path, capsys):
+    doc = fixture()
+    doc.annotations = {"topics": topics}
+    source = tmp_path / "recording.json"
+    path = tmp_path / "existing.json"
+    writers.write_json(doc, source)
+    path.write_bytes(b"prior")
+    assert cli.main(["rag", str(source), "--strategy", "by_topic", "-o", str(path)]) == 1
+    assert path.read_bytes() == b"prior"
+    assert "topic" in capsys.readouterr().err.lower()
 
 
 def test_missing_current_and_legacy_audio_measurements():

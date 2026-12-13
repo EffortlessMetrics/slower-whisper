@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from .._file_io import atomic_text
 from ..chunking import _estimate_tokens, _estimate_tokens_for_words
+from ._rag_topics import topic_groups
 
 if TYPE_CHECKING:
     from ..models import Segment, Transcript
@@ -336,14 +337,10 @@ class RAGExporter:
     def _chunk_by_topic(self, transcript: Transcript) -> list[RAGChunk]:
         """Group segments contained in each annotated topic."""
         chunks: list[RAGChunk] = []
-        duration = transcript.duration
-        for topic in (transcript.annotations or {}).get("topics") or []:
-            start = topic.get("start", 0.0)
-            end = topic.get("end", duration)
-            segments = (s for s in transcript.segments if s.start >= start and s.end <= end)
+        for metadata, segments in topic_groups(transcript):
             for batch, tokens in self._split_group(segments):
                 chunk = self._make_chunk(transcript.file_name, len(chunks), batch, tokens)
-                chunk.metadata["topic"] = topic.get("name", "unknown")
+                chunk.metadata.update(metadata)
                 chunks.append(chunk)
         return chunks
 
