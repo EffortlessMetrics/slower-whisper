@@ -24,6 +24,7 @@ from transcription.llm_guardrails import (
     RequestTimeout,
     create_guarded_provider,
 )
+from transcription.llm_provider import LLMConfig, LLMResponse
 
 
 class TestPIIDetection:
@@ -297,8 +298,6 @@ class TestGuardedLLMProvider:
 
     def _create_mock_provider(self, tokens_used: int = 100):
         """Create a mock LLM provider."""
-        from transcription.historian.llm_client import LLMConfig, LLMResponse
-
         mock_provider = MagicMock()
         mock_provider.config = LLMConfig(provider="mock", model="gpt-4o")
 
@@ -346,8 +345,6 @@ class TestGuardedLLMProvider:
     @pytest.mark.asyncio
     async def test_guarded_timeout(self) -> None:
         """Test that guarded provider handles timeouts."""
-        from transcription.historian.llm_client import LLMConfig
-
         mock_provider = MagicMock()
         mock_provider.config = LLMConfig(provider="mock", model="gpt-4o")
 
@@ -379,8 +376,6 @@ class TestGuardedLLMProvider:
 
     @pytest.mark.asyncio
     async def test_unspecified_anthropic_model_uses_sonnet_rates(self) -> None:
-        from transcription.llm_provider import LLMConfig
-
         provider = self._create_mock_provider(tokens_used=10)
         provider.config = LLMConfig(provider="anthropic", max_tokens=2000)
         # One estimated input token and 1,000 output tokens fit a $0.012
@@ -422,8 +417,6 @@ class TestCreateGuardedProvider:
 
     def test_create_guarded_provider_default_options(self) -> None:
         """Test creating guarded provider with defaults."""
-        from transcription.historian.llm_client import LLMConfig
-
         mock_provider = MagicMock()
         mock_provider.config = LLMConfig(provider="mock")
 
@@ -437,8 +430,6 @@ class TestCreateGuardedProvider:
 
     def test_create_guarded_provider_custom_options(self) -> None:
         """Test creating guarded provider with custom options."""
-        from transcription.historian.llm_client import LLMConfig
-
         mock_provider = MagicMock()
         mock_provider.config = LLMConfig(provider="mock")
 
