@@ -76,7 +76,9 @@ Use `fast` locally for shorter feedback. For a hosted run, open
 
 ### Verify workflow split
 
-- Pull requests and pushes to `main` run [quick verification](../.github/workflows/verify.yml) via `nix run .#verify -- --quick`.
+- Pull requests and pushes to `main` run the [contributor gate](../scripts/ci-local.sh) in the [Verify workflow](../.github/workflows/verify.yml). To reproduce it, use `./scripts/ci-local.sh fast` or `nix develop .# --command ./scripts/ci-local.sh fast`.
+- The gate checks dependencies, docs, formatting, pre-commit hooks, lint and types, then runs the unit selection with coverage once. The final `--contracts --skip-sync` step uses that same dev environment for schema, diarization and both BDD suites. Real ASR and emotion tests need cached weights or network access.
+- For the standalone verifier, `nix run .#verify -- --quick` retains its own dependency, lint, type and unit checks. Use the contributor gate to include pre-commit and check generated requirements.
 - The nightly and manual runs use `nix develop` with the full and diarization extras for `scripts/verify_all.py` and run the API verifier in a separate job.
 - Both quick/full verify invoke `benchmarks/check_diarization_stub.py` to run a fresh stub-mode diarization eval on committed smoke fixtures (no HF_TOKEN required).
 - The flake provides the same uv version to the apps and development shell.

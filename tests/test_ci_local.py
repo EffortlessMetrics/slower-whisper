@@ -106,9 +106,15 @@ def test_gate_keeps_unit_and_real_smoke_phases_separate(gate_runner, mode: str):
         smoke = tests[1]
         assert smoke["args"][smoke["args"].index("-m") + 1] == "smoke"
         assert smoke["real"] == "1"
-    assert any(
-        row["args"] == ["run", "python", "scripts/verify_all.py", "--quick"] for row in calls
-    )
+    assert "--cov=transcription" in unit["args"]
+    checks = [row["args"] for row in calls]
+    assert ["run", "pre-commit", "run", "--all-files"] in checks
+    assert ["run", "ruff", "check", "transcription/", "tests/"] in checks
+    (types,) = [args for args in checks if "mypy" in args]
+    assert {"transcription/", "slower_whisper/"}.issubset(types)
+    (contracts,) = [args for args in checks if "scripts/verify_all.py" in args]
+    assert contracts == ["run", "python", "scripts/verify_all.py", "--contracts", "--skip-sync"]
+    assert checks.index(contracts) > checks.index(tests[-1]["args"])
 
 
 def test_gate_stops_on_unit_failure_before_smoke_or_verification(gate_runner):

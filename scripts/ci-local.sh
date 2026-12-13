@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ci-local.sh - Canonical local CI gate for slower-whisper
 #
-# This script runs the same checks that CI would run.
-# If this passes locally, you're safe to merge.
+# The hosted quick verifier runs this script in fast mode. Installed-package
+# and deployment qualification have their own workflows.
 #
 # Usage:
 #   ./scripts/ci-local.sh        # Full suite
@@ -218,9 +218,12 @@ run_check "Docs sanity" docs_sanity_check
 run_check "Formatting (ruff)" \
     uv run ruff format . --check
 
-# Check 2: Pre-commit hooks (includes ruff lint + format)
+# Check 2: Pre-commit hooks and the verifier's lint selection
 run_check "Pre-commit hooks" \
     uv run pre-commit run --all-files
+
+run_check "Lint (ruff)" \
+    uv run ruff check transcription/ tests/
 
 # Check 3: Type-check (typed surface)
 run_check "Type-check (mypy)" \
@@ -235,7 +238,8 @@ run_check "Type-check (mypy)" \
 # Check 4: Unit/fast phase, matching the declared test tiers. Real-model smoke
 # runs separately below; BDD verification still requires its real ASR assets.
 run_check "Fast tests (excluding slow, heavy, smoke and e2e)" \
-    uv run pytest -q -m "not slow and not heavy and not smoke and not e2e"
+    uv run pytest -q -m "not slow and not heavy and not smoke and not e2e" \
+        --cov=transcription --cov-report=term-missing
 
 # Check 4b: Smoke tests (real tiny model) - only in full mode
 if [ "$MODE" != "fast" ]; then
@@ -243,9 +247,10 @@ if [ "$MODE" != "fast" ]; then
         env SLOWER_WHISPER_TEST_REAL=1 uv run pytest -m smoke -v --tb=short -x --timeout=120
 fi
 
-# Check 5: Quick verification
-run_check "Verification suite" \
-    uv run python scripts/verify_all.py --quick
+# Check 5: The dev profile already includes full, integrations and API.
+# Keep the independent BDD runs without repeating mypy and the unit suite.
+run_check "Schema, diarization and BDD contracts" \
+    uv run python scripts/verify_all.py --contracts --skip-sync
 
 # Stop here if mode=fast
 if [ "$MODE" = "fast" ]; then
