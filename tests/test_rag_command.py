@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import numpy as np
@@ -46,6 +47,32 @@ def export(transcript, strategy, window=30.0):
 
 def ids(bundle):
     return [chunk.metadata["segment_ids"] for chunk in bundle.chunks]
+
+
+@pytest.mark.parametrize("strategy", list(ChunkingStrategy))
+@pytest.mark.parametrize("bad", [0, 8, -1, False, 4.0])
+def test_citation_ids_are_checked_before_embedding(strategy, bad, monkeypatch):
+    doc = fixture()
+    for segment, key in zip(doc.segments, [0, 8, 1, bad], strict=True):
+        segment.id = key
+    exporter = RAGExporter(RAGExporterConfig(chunking_strategy=strategy, include_embeddings=True))
+    monkeypatch.setattr(exporter, "_generate_embeddings", lambda _: pytest.fail("unexpected batch"))
+    with pytest.raises(ValueError, match="segment"):
+        exporter.export(doc)
+
+
+def test_cli_preserves_previous_index_on_ambiguous_ids(tmp_path, capsys):
+    path = save(tmp_path)
+    data = json.loads(path.read_bytes())
+    data["segments"][1]["id"] = data["segments"][0]["id"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    out = tmp_path / "bundle.json"
+    out.write_bytes(b"old index")
+    assert cli.main(["rag", str(path), "--strategy", "by_segment", "-o", str(out)]) == 1
+    diagnostics = capsys.readouterr()
+    assert "duplicate" in diagnostics.err.lower() and "Traceback" not in diagnostics.err
+    assert "Café" not in diagnostics.err
+    assert out.read_bytes() == b"old index"
 
 
 def test_rag_default_budget_counts_joined_words_once():

@@ -16,6 +16,17 @@ from transcription.service import app  # noqa: E402
 from transcription.service_validation import validate_transcript_json  # noqa: E402
 
 INVALID_TRANSCRIPTS = [
+    pytest.param(
+        b'{"file":"a","segments":[{"id":-1,"start":0,"end":1,"text":"x"}]}',
+        "segment",
+        id="negative-id",
+    ),
+    pytest.param(
+        b'{"file":"a","segments":[{"id":5,"start":0,"end":1,"text":"x"},'
+        b'{"id":5,"start":1,"end":2,"text":"y"}]}',
+        "segment",
+        id="duplicate-id",
+    ),
     pytest.param(b'{"file":"a","segments":[null]}', "segment at index", id="null-segment"),
     pytest.param(b'{"file":"a","segments":[{}]}', "segment at index", id="missing-fields"),
     pytest.param(

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._file_io import atomic_text
+from ._segment_ids import validate_segment_ids
 from .generation_receipt import ensure_generation_receipt
 from .models import SCHEMA_VERSION, Chunk, Segment, Transcript, Word
 
@@ -63,6 +64,7 @@ def _to_dict(obj: object) -> dict[str, Any] | object:
 
 def transcript_to_dict(transcript: Transcript) -> dict[str, Any]:
     """Build the schema v2 document without writing a file or changing the caller."""
+    validate_segment_ids(segment.id for segment in transcript.segments)
     raw_meta: Any = transcript.meta
     if raw_meta is None:
         meta_out: dict[str, Any] = {}

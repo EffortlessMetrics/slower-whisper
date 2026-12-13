@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ._json_io import loads_finite
+from ._segment_ids import SegmentIdError, validate_segment_ids
 from .exceptions import ConfigurationError
 
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "transcript-v2.schema.json"
@@ -69,7 +70,8 @@ def schema_validator(schema: object, *, check_schema: bool = True) -> Any:
 
 def validation_rule(schema: object, *, path: Path) -> ValidationRule:
     """Report schema problems even when a conditional reference is evaluated late."""
-    validator = schema_validator(schema, check_schema=path.resolve() != DEFAULT_SCHEMA_PATH)
+    bundled_transcript = path.resolve() == DEFAULT_SCHEMA_PATH
+    validator = schema_validator(schema, check_schema=not bundled_transcript)
     # jsonschema loads referencing. Keep both off the CLI startup path.
     from referencing.exceptions import Unresolvable
 
@@ -81,7 +83,26 @@ def validation_rule(schema: object, *, path: Path) -> ValidationRule:
         except RecursionError as exc:
             raise ConfigurationError("JSON schema validation exceeded the recursion limit") from exc
 
-    return errors
+    if not bundled_transcript:
+        return errors
+
+    def transcript_errors(document: Any) -> Iterator[Any]:
+        # JSON Schema's uniqueItems compares whole objects, not their ID fields.
+        valid = True
+        for error in errors(document):
+            valid = False
+            yield error
+        if not valid:
+            return
+        try:
+            validate_segment_ids(row["id"] for row in document["segments"])
+        except SegmentIdError as exc:
+            jsonschema = _require_jsonschema()
+            yield jsonschema.exceptions.ValidationError(
+                str(exc), validator="segmentId", path=["segments", exc.index, "id"]
+            )
+
+    return transcript_errors
 
 
 def _file_validator(schema_path: Path | None) -> ValidationRule:

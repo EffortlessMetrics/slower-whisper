@@ -105,6 +105,8 @@ slower-whisper validate enriched.json
 
 `enable_prosody` and `enable_emotion` default to true. `enable_categorical_emotion` defaults to false. The default emotion device is `cpu`. Install the `emotion` extra and cache the selected checkpoints to use those estimates. Inspect individual segment results for missing features. Emotion and pitch estimates alone cannot establish a speaker's intentions or state of mind.
 
+Give each segment a distinct nonnegative integer ID. An invalid or repeated
+ID returns HTTP 400 before feature extraction.
 Enrichment preserves supplied word timestamps, probabilities and speaker labels.
 Each word needs text, a nonnegative start and an end at or after the start.
 For a known word speaker, use `spk_` followed by ASCII digits, such as

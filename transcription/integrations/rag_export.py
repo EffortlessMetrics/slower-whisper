@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .._file_io import atomic_text
+from .._segment_ids import validate_segment_ids
 from ..chunking import _estimate_tokens, _estimate_tokens_for_words
 from ._rag_topics import topic_groups, topic_ranges
 
@@ -410,6 +411,7 @@ class RAGExporter:
         limit = self.config.max_chunk_tokens
         if type(limit) is not int or limit < 1:
             raise ValueError("max_chunk_tokens must be a positive integer")
+        validate_segment_ids(segment.id for segment in transcript.segments)
         requested = ChunkingStrategy(self.config.chunking_strategy)
         strategy = requested
         topics = topic_ranges(transcript) if requested == ChunkingStrategy.BY_TOPIC else []

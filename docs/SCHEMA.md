@@ -115,7 +115,7 @@ Segments are the atomic units of transcription. Each represents a contiguous spa
 
 | Key | Type | Required | Description |
 |-----|------|----------|-------------|
-| `id` | `integer` | Yes | Unique segment index (0-based, sequential) |
+| `id` | `integer` | Yes | Unique nonnegative integer within this transcript. Gaps and out-of-order IDs are allowed. |
 | `start` | `number` | Yes | Start time in seconds |
 | `end` | `number` | Yes | End time in seconds |
 | `text` | `string` | Yes | Transcribed text |
@@ -758,6 +758,11 @@ transcript = load_transcript("migrated.json", strict=True)
 ```
 
 Strict loading constructs the transcript from the same JSON it validated.
+The bundled validator also checks that each segment ID identifies one passage.
+JSON Schema alone cannot check uniqueness by a single field. Use integer IDs
+such as `3`. The values `3.0` and `true` are invalid. Preserve IDs when editing
+so that existing citations still refer to the same passages.
+
 Validation rejects `NaN`, infinities and exponents outside the finite float
 range. Saving a transcript with a nonfinite number leaves any previous
 file intact. Ordinary loading still accepts older files without validation.

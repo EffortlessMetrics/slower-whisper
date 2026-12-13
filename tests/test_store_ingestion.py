@@ -201,6 +201,18 @@ def test_malformed_rows_cannot_replace_searchable_data(tmp_path, invalid):
         assert rows(store, "SELECT COUNT(*) FROM receipts") == [(1,)]
 
 
+@pytest.mark.parametrize("key", [1, -1, True, 3.0])
+def test_invalid_ids_report_ingest_error_without_changing_the_store(tmp_path, key):
+    doc = example("new")
+    doc.segments.append(Segment(key, 1, 2, "second"))
+    with ConversationStore(tmp_path / "store.db") as store:
+        store.ingest_transcript(example())
+        with pytest.raises(IngestError, match="segment at index 1"):
+            store.ingest_transcript(doc)
+        assert [hit["text"] for hit in store.search(StoreQuery())] == ["previous"]
+        assert rows(store, "SELECT COUNT(*) FROM receipts") == [(1,)]
+
+
 def test_invalid_times_rejected_for_in_memory_ingestion(tmp_path):
     doc = example()
     doc.segments[0].start = float("nan")

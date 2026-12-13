@@ -14,6 +14,7 @@ from transcription import load_transcript, save_transcript, validate_transcript_
 from transcription.cli import main
 from transcription.exceptions import ConfigurationError, TranscriptionError
 from transcription.models import Transcript
+from transcription.schema import SchemaValidator, validate_data
 from transcription.validation import DEFAULT_SCHEMA_PATH, validate_many
 
 
@@ -138,3 +139,62 @@ def test_strict_load_summarizes_additional_errors(tmp_path):
     path.write_text("{}", encoding="utf-8")
     with pytest.raises(TranscriptionError, match="and 1 more"):
         load_transcript(path, strict=True)
+
+
+@pytest.mark.parametrize("bad", [7, 7.5, 3.0, False, -2])
+def test_transcript_ids_must_name_one_passage_across_public_entry_points(tmp_path, bad):
+    passage = {"id": 7, "start": 0, "end": 1, "text": "first"}
+    data = {**document(), "segments": [passage, {**passage, "id": bad, "text": "second"}]}
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    original = path.read_bytes()
+
+    ok, errors = validate_transcript_json(path)
+    assert not ok and "$.segments[1].id" in errors[0]
+    assert validate_many([path]) == [f"{path}: {item}" for item in errors]
+    assert not validate_data(data, "transcript-v2", raise_on_error=False)
+    diagnostics = SchemaValidator().validate_and_get_errors(data, "transcript-v2")
+    assert diagnostics[0]["path"] == "segments -> 1 -> id"
+    with pytest.raises(TranscriptionError, match="validation failed"):
+        load_transcript(path, strict=True)
+
+    # Permissive loading lets a caller inspect a legacy document before repairing it.
+    source = load_transcript(path)
+    with pytest.raises(TranscriptionError, match="segment"):
+        save_transcript(source, path)
+    assert path.read_bytes() == original
+
+
+def test_editing_preserves_sparse_ids_in_source_order(tmp_path):
+    order = [0, 5, 1, 3, 2, 4, 6, 10**10]
+    data = document()
+    data["segments"] = [
+        {"id": key, "start": i, "end": i + 1, "text": "same words"} for i, key in enumerate(order)
+    ]
+    source = tmp_path / "edited.json"
+    source.write_text(json.dumps(data), encoding="utf-8")
+    assert validate_data(data, "transcript-v2")
+    save_transcript(load_transcript(source, strict=True), source)
+    assert [row["id"] for row in json.loads(source.read_bytes())["segments"]] == order
+
+
+@pytest.mark.parametrize("key", [1, 7, 2**128, 2**128 + 1])
+def test_repeated_ids_after_filling_a_gap(tmp_path, key):
+    order = [2**128, 1, 0, 7, 2, 4, 3, 6, 5, 2**128 + 1, key]
+    data = document()
+    data["segments"] = [
+        {"id": i, "start": j, "end": j + 1, "text": "line"} for j, i in enumerate(order)
+    ]
+    path = tmp_path / "edited.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    ok, errors = validate_transcript_json(path)
+    assert not ok and "$.segments[10].id" in errors[0]
+    assert "duplicate segment ID" in errors[0]
+
+
+def test_custom_schema_does_not_inherit_transcript_constraints(tmp_path):
+    spec = tmp_path / "transcript-v2.schema.json"
+    spec.write_text('{"type": "object"}', encoding="utf-8")
+    path = tmp_path / "document.json"
+    path.write_text('{"segments":[{"id":0},{"id":0}]}', encoding="utf-8")
+    assert validate_transcript_json(path, spec) == (True, [])
