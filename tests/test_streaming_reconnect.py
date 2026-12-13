@@ -301,6 +301,7 @@ async def test_real_client_lifecycle_ping_and_silence():
             observer = asyncio.create_task(collect(client))
             pong = await client.ping()
             assert pong.type == "PONG" and "server_timestamp" in pong.payload
+            assert client.last_event_id == 0
             started = await client.start_session()
             assert started.type == "SESSION_STARTED" and client.stream_id == started.stream_id
             assert client.attach_token and "attach_token" not in started.payload
@@ -401,6 +402,93 @@ async def test_real_client_manual_handoff_preserves_replay_for_public_observer()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delayed", [False, True])
+async def test_ping_before_reattachment_preserves_the_session_cursor(monkeypatch, delayed):
+    async with live_service(application()) as (url, base), httpx.AsyncClient(base_url=base) as http:
+        client = StreamingClient(StreamingConfig(url=url, ping_interval=0))
+        async with client:
+            session = (await client.start_session()).stream_id
+            await client.send_audio(pcm(4000, 800))
+            assert (await client.ping()).payload["last_audio_sequence"] == 1
+            token, cursor = client.attach_token, client.last_event_id
+        while (await http.get(f"/stream/sessions/{session}", headers=authorization(token))).json()[
+            "status"
+        ] != "disconnected":
+            await asyncio.sleep(0.01)
+
+        if delayed:
+            received, resuming = asyncio.Event(), asyncio.Event()
+            original = WebSocket.send_json
+
+            async def hold_pong(self, event, *args, **kwargs):
+                if event["type"] == "PONG" and "last_audio_sequence" not in event["payload"]:
+                    received.set()
+                    await resuming.wait()
+                await original(self, event, *args, **kwargs)
+
+            async def resume():
+                await received.wait()
+                resuming.set()
+                return await client.resume_session(session)
+
+            monkeypatch.setattr(WebSocket, "send_json", hold_pong)
+
+        async with client:
+            if delayed:
+                pong, replay = await asyncio.gather(client.ping(), resume())
+            else:
+                pong = await client.ping()
+                assert (client.stream_id, client.attach_token, client.last_event_id) == (
+                    session,
+                    token,
+                    cursor,
+                )
+                replay = await client.resume_session(session)
+            assert pong.stream_id != session and "last_audio_sequence" not in pong.payload
+            assert replay == [] and client.stats.replayed_events == 0
+            assert client.attachment_epoch == 2
+            await client.send_audio(pcm(4000, 800))
+            assert (await client.ping()).payload["last_audio_sequence"] == 2
+            final = await client.end_session()
+            assert final[-1].payload["stats"]["chunks_received"] == 2
+            events = await collect(client)
+            assert events[0] == pong
+            assert all(
+                event.stream_id == session and event.event_id > cursor for event in events[1:]
+            )
+    assert DeterministicEngine.calls == [8000]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [False, True])
+async def test_foreign_pong_cannot_acknowledge_a_session(monkeypatch, active):
+    original = WebSocket.send_json
+
+    async def foreign_pong(self, event, *args, **kwargs):
+        if event["type"] == "PONG":
+            event["stream_id"] = "str-other"
+            if active:
+                event["payload"].pop("last_audio_sequence")
+            else:
+                event["payload"]["last_audio_sequence"] = 0
+        await original(self, event, *args, **kwargs)
+
+    monkeypatch.setattr(WebSocket, "send_json", foreign_pong)
+    async with live_service(application()) as (url, _):
+        client = StreamingClient(StreamingConfig(url=url, ping_interval=0))
+        async with client:
+            session = (await client.start_session()).stream_id
+            cursor = client.last_event_id
+            if not active:
+                await client.close()
+                await client.connect()
+            with pytest.raises(ProtocolError, match="different stream"):
+                await client.ping()
+            assert client.stream_id == session and client.last_event_id == cursor
+            assert client.stats.pong_count == 0
+
+
+@pytest.mark.asyncio
 async def test_cancelling_a_control_does_not_stop_the_reader(monkeypatch):
     async with live_service(application()) as (url, _):
         async with StreamingClient(StreamingConfig(url=url, ping_interval=0)) as client:
@@ -463,10 +551,47 @@ async def test_pressure_is_explicit_and_never_acknowledges_a_dropped_event():
             with pytest.raises(ProtocolError, match="backlog"):
                 await client.ping()
             assert client.last_event_id == accepted.event_id
+            assert client.stats.events_received == 1 and client.stats.pong_count == 0
             events = client.events()
             assert await anext(events) == accepted
             with pytest.raises(ProtocolError, match="backlog"):
                 await anext(events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize("full", ["observer", "result"])
+async def test_rejected_delivery_leaves_control_result_and_cursor_intact(replay, full):
+    client = StreamingClient(StreamingConfig(max_pending_events=1))
+    client._stream_id = "str-example"
+    final = StreamEvent(
+        event_id=6, stream_id="str-example", type="FINALIZED", ts_server=1, payload={}
+    )
+    ended = StreamEvent(
+        event_id=7, stream_id="str-example", type="SESSION_ENDED", ts_server=2, payload={}
+    )
+    events = client.events()
+    if full == "observer":
+        # This event predates the request, filling only the public queue.
+        await client._handle_event(final)
+    results = []
+    if replay:
+        client._resuming = True
+        client._replay = results
+    else:
+        client._final = results
+    if full == "result":
+        await client._handle_event(final)
+        assert await anext(events) == final
+
+    with pytest.raises(ProtocolError, match="backlog"):
+        await client._handle_event(ended)
+    assert results == ([final] if full == "result" else [])
+    assert client.last_event_id == final.event_id
+    assert client.stats.events_received == 1
+    assert client.stats.replayed_events == int(replay and full == "result")
+    await client.close()
+    assert [event async for event in events] == ([final] if full == "observer" else [])
 
 
 def test_failed_first_delivery_is_not_in_replay_history_and_is_recovered_once(monkeypatch):
