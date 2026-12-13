@@ -310,6 +310,8 @@ def exercise(
             options = ["-p", "pytest_asyncio.plugin"]
         elif profile in ("emotion", "full", "enrich"):
             tests = ["test_emotion_checkpoints.py"]
+        if profile in ("diarization", "full", "enrich"):
+            tests.append("test_diarization_io.py")
         if profile in ("enrich-basic", "enrich-prosody", "full", "enrich"):
             tests.extend(
                 (

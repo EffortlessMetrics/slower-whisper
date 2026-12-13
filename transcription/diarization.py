@@ -53,9 +53,13 @@ def _torchcodec_available() -> bool:
 def _load_waveform_input(audio_path: Path) -> dict[str, Any]:
     """Load audio as in-memory waveform for pyannote when torchcodec is missing."""
     import soundfile as sf
-    import torch
 
     data, sample_rate = sf.read(str(audio_path), always_2d=True, dtype="float32")
+    if not data.size:
+        raise ValueError("The recording contains no samples")
+
+    import torch
+
     waveform = torch.from_numpy(data.T).contiguous()
     return {"waveform": waveform, "sample_rate": int(sample_rate), "uri": audio_path.stem}
 
@@ -164,8 +168,7 @@ class Diarizer:
 
     **Implementation**:
     - Uses pyannote/speaker-diarization-3.1 (https://github.com/pyannote/pyannote-audio)
-    - GPU acceleration when available
-    - Fallback to CPU (slower but functional)
+    - Explicit CPU or CUDA placement, or the pipeline default for auto
     - Lazy pipeline initialization (only loads model on first run() call)
 
     **Usage**:
@@ -320,21 +323,23 @@ class Diarizer:
             RuntimeError: If diarization fails (missing HF token, model error, etc.).
         """
         audio_path = Path(audio_path)
-        if not audio_path.exists():
+        if not audio_path.is_file():
             raise FileNotFoundError(f"Audio file not found: {audio_path}")
 
         # Load pipeline (lazy initialization)
         pipeline = self._ensure_pipeline()
 
-        # torchcodec is flaky on some platforms; pre-load waveform to bypass it when missing.
+        # The path reader in pyannote.audio 4 needs TorchCodec. If preloading
+        # fails, preserve that error rather than invoking an unavailable reader.
         use_waveform_input = not self._pipeline_is_stub and not _torchcodec_available()
         file_input: Any = str(audio_path)
         if use_waveform_input:
             try:
                 file_input = _load_waveform_input(audio_path)
             except Exception as exc:  # noqa: BLE001
-                logger.debug("Falling back to file path for pyannote input: %s", exc)
-                file_input = str(audio_path)
+                raise RuntimeError(
+                    f"Cannot preload {audio_path.name} for diarization without TorchCodec: {exc}"
+                ) from exc
 
         # Run diarization
         # pyannote returns different output types depending on version:

@@ -19,7 +19,7 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | `enrich-basic` | Read a time-bounded waveform segment and check centered energy and pause measurements without a pitch or resampling library. |
 | `enrich-prosody` | Check energy and pause measurements and measure pitch on a 220 Hz tone. Compare serial and concurrent results, then exercise opt-in cache reuse, bypass and invalidation. |
 | `emotion` | Preprocess 8 and 16 kHz PCM and floats. Load two small local checkpoints through Transformers and verify scores against known projections. |
-| `diarization` | Import the pyannote backend, then apply deterministic fixture turns to transcript segments. Real pyannote inference needs model access and a Hugging Face token. |
+| `diarization` | Read a preloaded WAV with pyannote, compare 16,000 PCM samples and apply fixture turns to transcript segments. Real pyannote inference needs model access and a Hugging Face token. |
 | `full` and its alias `enrich` | Audio enrichment, including prosody, emotion and diarization together. Install API, semantic providers and integrations separately. |
 | `semantic-local` | Load dependencies and construct the local adapter. Model downloads and generation are separate. |
 | `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, invoke its SDK boundary with a mocked response and normalize the result. Actual cloud calls send text to the provider and require credentials. |
