@@ -116,6 +116,21 @@ def test_reuse_survives_rename_and_new_context_recomputes_levels(store, tmp_path
     assert states(absolute) == states(run(renamed, compute_baseline=False, use_cache=False))
 
 
+def test_emotion_algorithm_change_keeps_only_unaffected_cache_entries(monkeypatch):
+    from transcription._emotion_source import Checkpoint, EmotionSources
+
+    checkpoint = Checkpoint("local", None, "example")
+    acoustic = enrichment_cache._Profile(True, None)
+    dim = enrichment_cache._Profile(False, EmotionSources("cpu", checkpoint, None))
+    both = enrichment_cache._Profile(True, EmotionSources("cpu", checkpoint, checkpoint))
+    monkeypatch.setattr(enrichment_cache, "version", lambda _: "constant")
+    original = [profile.fingerprint() for profile in (acoustic, dim, both)]
+    monkeypatch.setattr(enrichment_cache, "_EMOTION_VERSION", 1)
+    assert acoustic.fingerprint() == original[0]
+    assert dim.fingerprint() != original[1]
+    assert both.fingerprint() != original[2]
+
+
 def test_text_audio_backend_and_algorithm_invalidation(store, tmp_path, monkeypatch):
     path = write_audio(tmp_path / "call.wav")
     run(path)

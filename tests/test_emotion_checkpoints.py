@@ -112,6 +112,53 @@ def test_incomplete_classifier_fails_closed(tmp_path, dimensional):
         load_checkpoint(str(tmp_path), dimensional=dimensional, cache_dir=str(tmp_path))
 
 
+def set_logits(path, *, dimensional, values):
+    """Set a known output at the last projection of a local checkpoint."""
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    write_checkpoint(path, dimensional=dimensional)
+    file = path / "model.safetensors"
+    weights = load_file(file)
+    head = "classifier.out_proj" if dimensional else "classifier.output"
+    weights[f"{head}.weight"] = torch.zeros_like(weights[f"{head}.weight"])
+    weights[f"{head}.bias"] = torch.tensor(values, dtype=torch.float32)
+    save_file(weights, file, metadata={"format": "pt"})
+
+
+@pytest.mark.parametrize(
+    ("logits", "ranking", "confidence"),
+    [
+        ([0.0, 0.0003, -3.0], ("happy", "calm"), (0.488, 0.488)),
+        ([0.0, 0.0, 0.0], ("calm", "happy"), (0.333, 0.333)),
+        ([200.0, -0.1, 0.1], ("calm", "sad"), (1.0, 0.0)),
+    ],
+)
+def test_categorical_ranks_before_rounding(tmp_path, logits, ranking, confidence):
+    set_logits(tmp_path, dimensional=False, values=logits)
+    recognizer = emotion.EmotionRecognizer(device="cpu", categorical_model_name=str(tmp_path))
+    result = recognizer.extract_emotion_categorical(np.zeros(16000), 16000)["categorical"]
+    assert (result["primary"], result["secondary"]) == ranking
+    assert (result["confidence"], result["secondary_confidence"]) == confidence
+    assert tuple(result["all_scores"][label] for label in ranking) == confidence
+
+
+@pytest.mark.parametrize("dimensional", [True, False])
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_invalid_logits_fail_without_a_measurement(tmp_path, dimensional, bad):
+    set_logits(tmp_path, dimensional=dimensional, values=[0.4, bad, 0.8])
+    recognize = emotion.EmotionRecognizer(
+        device="cpu", dimensional_model_name=str(tmp_path), categorical_model_name=str(tmp_path)
+    )
+    extract = (
+        recognize.extract_emotion_dimensional
+        if dimensional
+        else recognize.extract_emotion_categorical
+    )
+    with pytest.raises(ValueError, match="finite"):
+        extract(np.zeros(16000), 16000)
+
+
 def test_recognizer_cache_is_scoped_by_model_and_device(monkeypatch):
     monkeypatch.setenv("SLOWER_WHISPER_ENRICH_DIMENSIONAL_MODEL_NAME", "one")
     first = emotion.get_emotion_recognizer(device="cpu")
@@ -211,13 +258,23 @@ def test_segment_cache_reuses_inference_and_invalidates_replaced_weights(tmp_pat
     assert run(categorical=True)[1]["hits"] == 1
 
 
-def test_segment_cache_does_not_keep_a_partial_emotion_result(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["incomplete", "categorical", "dimensional"])
+def test_segment_cache_does_not_keep_a_partial_emotion_result(tmp_path, monkeypatch, failure):
+    import json
+
     from transcription import audio_enrichment as audio
+    from transcription.writers import write_json
 
     monkeypatch.setenv("SLOWER_WHISPER_CACHE_ROOT", str(tmp_path / "cache"))
     dim, cat = tmp_path / "dim", tmp_path / "cat"
-    write_checkpoint(dim, dimensional=True)
-    write_checkpoint(cat, dimensional=False, incomplete=True)
+    if failure == "dimensional":
+        set_logits(dim, dimensional=True, values=[0.2, np.inf, 0.7])
+    else:
+        write_checkpoint(dim, dimensional=True)
+    if failure == "categorical":
+        set_logits(cat, dimensional=False, values=[0.2, np.nan, 0.7])
+    else:
+        write_checkpoint(cat, dimensional=False, incomplete=failure == "incomplete")
     path = tmp_path / "example.wav"
     with wave.open(str(path), "wb") as wav:
         wav.setparams((1, 2, 16000, 0, "NONE", "NONE"))
@@ -236,3 +293,16 @@ def test_segment_cache_does_not_keep_a_partial_emotion_result(tmp_path, monkeypa
         info = result.meta["audio_enrichment"]
         assert info["partial_count"] == 1
         assert info["cache"] == {"misses": 1, "writes": 0, "hits": 0, "errors": 0}
+        target = tmp_path / "result.json"
+        write_json(result, target)
+        state = json.loads(target.read_bytes())["segments"][0]["audio_state"]
+        json.dumps(state, allow_nan=False)
+        status = state["extraction_status"]
+        if failure == "dimensional":
+            assert status["emotion_dimensional"] == "failed"
+            assert status["emotion_categorical"] == "success"
+            assert set(state["emotion"]) == {"categorical"}
+        else:
+            assert status["emotion_categorical"] == "failed"
+            assert status["emotion_dimensional"] == "success"
+            assert set(state["emotion"]) == {"arousal", "dominance", "valence"}

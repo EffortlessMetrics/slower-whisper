@@ -227,6 +227,12 @@ class EmotionRecognizer:
         Returns:
             Tuple of (processed_audio, is_valid)
         """
+        if isinstance(sr, bool) or not isinstance(sr, (int, np.integer)) or sr <= 0:
+            raise ValueError("Expected a positive integer sample rate")
+        audio = np.asarray(audio)
+        if audio.ndim != 1 or not audio.size or audio.dtype.kind not in "iuf":
+            raise ValueError("Expected nonempty, mono audio samples")
+
         # Check if audio is too short
         duration = len(audio) / sr
         if duration < self.MIN_SEGMENT_LENGTH:
@@ -235,20 +241,47 @@ class EmotionRecognizer:
                 f"minimum ({self.MIN_SEGMENT_LENGTH}s). Results may be unreliable."
             )
 
-        # Resample if needed
+        with np.errstate(over="ignore"):
+            audio = audio.astype(np.float32, copy=False)
         if sr != self.TARGET_SAMPLE_RATE:
-            logger.debug(f"Resampling from {sr}Hz to {self.TARGET_SAMPLE_RATE}Hz")
+            if not np.isfinite(audio).all():
+                raise ValueError("Expected finite audio samples")
             audio = self._simple_resample(audio, sr, self.TARGET_SAMPLE_RATE)
 
-        # Ensure audio is float32 and normalized
-        if audio.dtype != np.float32:
-            audio = audio.astype(np.float32)
-
-        # Normalize to [-1, 1] range if needed
-        if np.abs(audio).max() > 1.0:
-            audio = audio / np.abs(audio).max()
-
+        peak = np.abs(audio).max(initial=0.0)
+        if not audio.size or not np.isfinite(peak):
+            raise ValueError("Expected finite audio samples after preprocessing")
+        if peak > 1.0:
+            audio = audio / peak
         return audio, True
+
+    def _predict(self, audio: np.ndarray, sr: int, *, dimensional: bool) -> Any:
+        """Return one finite CPU logit vector. Torch is an optional dependency."""
+        audio, _ = self._validate_audio(audio, sr)
+        if dimensional:
+            self._load_dimensional_model()
+            extractor, model = self._dimensional_feature_extractor, self._dimensional_model
+        else:
+            self._load_categorical_model()
+            extractor, model = self._categorical_feature_extractor, self._categorical_model
+        assert extractor is not None and model is not None
+        autocast_ctx = (
+            torch.autocast(device_type="cuda", dtype=torch.float16)
+            if self._device == "cuda" and os.getenv("SLOWER_WHISPER_EMOTION_AUTOMIXED", "1") == "1"
+            else nullcontext()
+        )
+        with torch.inference_mode(), autocast_ctx:
+            inputs = extractor(
+                audio, sampling_rate=self.TARGET_SAMPLE_RATE, return_tensors="pt", padding=True
+            )
+            inputs = {k: v.to(self._device) for k, v in inputs.items()}
+            logits = model(**inputs).logits.float().cpu()
+
+        expected = 3 if dimensional else len(model.config.id2label)
+        values = logits.numpy()
+        if values.shape != (1, expected) or not np.isfinite(values).all():
+            raise ValueError(f"Expected one vector of {expected} finite emotion scores")
+        return logits[0]
 
     def _simple_resample(
         self, audio: np.ndarray, orig_sr: int, target_sr: int
@@ -340,31 +373,9 @@ class EmotionRecognizer:
             }
 
         Raises:
-            ValueError: If audio validation fails
+            ValueError: If the input audio or model scores are invalid.
         """
-        self._load_dimensional_model()
-
-        # Validate and preprocess
-        audio, is_valid = self._validate_audio(audio, sr)
-        if not is_valid:
-            raise ValueError("Audio validation failed")
-
-        # Process audio through model
-        assert self._dimensional_feature_extractor is not None
-        assert self._dimensional_model is not None
-        autocast_ctx = (
-            torch.autocast(device_type="cuda", dtype=torch.float16)
-            if self._device == "cuda" and os.getenv("SLOWER_WHISPER_EMOTION_AUTOMIXED", "1") == "1"
-            else nullcontext()
-        )
-        with torch.inference_mode(), autocast_ctx:
-            inputs = self._dimensional_feature_extractor(
-                audio, sampling_rate=self.TARGET_SAMPLE_RATE, return_tensors="pt", padding=True
-            )
-            inputs = {k: v.to(self._device) for k, v in inputs.items()}
-
-            outputs = self._dimensional_model(**inputs)
-            predictions = outputs.logits[0].float().cpu().numpy()
+        predictions = self._predict(audio, sr, dimensional=True).numpy()
 
         # MSP-Dim model outputs: [arousal, dominance, valence]
         # Raw scores may slightly exceed [0, 1] range; clamp for schema compliance
@@ -419,54 +430,27 @@ class EmotionRecognizer:
             }
 
         Raises:
-            ValueError: If audio validation fails
+            ValueError: If the input audio or model scores are invalid.
         """
-        self._load_categorical_model()
-
-        # Validate and preprocess
-        audio, is_valid = self._validate_audio(audio, sr)
-        if not is_valid:
-            raise ValueError("Audio validation failed")
-
-        # Process audio through model
-        assert self._categorical_feature_extractor is not None
+        logits = self._predict(audio, sr, dimensional=False)
         assert self._categorical_model is not None
-        autocast_ctx = (
-            torch.autocast(device_type="cuda", dtype=torch.float16)
-            if self._device == "cuda" and os.getenv("SLOWER_WHISPER_EMOTION_AUTOMIXED", "1") == "1"
-            else nullcontext()
-        )
-        with torch.inference_mode(), autocast_ctx:
-            inputs = self._categorical_feature_extractor(
-                audio, sampling_rate=self.TARGET_SAMPLE_RATE, return_tensors="pt", padding=True
-            )
-            inputs = {k: v.to(self._device) for k, v in inputs.items()}
+        labels = self._categorical_model.config.id2label
+        probs = torch.nn.functional.softmax(logits, dim=-1).numpy()
 
-            outputs = self._categorical_model(**inputs)
-            probs = torch.nn.functional.softmax(outputs.logits, dim=-1)[0]
-
-        probs_cpu = probs.float().cpu().numpy()
-
-        # Get label names from model config
-        id2label = self._categorical_model.config.id2label
-
-        # Create scores dictionary
-        all_scores = {id2label[i]: round(float(probs_cpu[i]), 3) for i in range(len(probs_cpu))}
-
-        # Sort by confidence
-        sorted_emotions = sorted(all_scores.items(), key=lambda x: x[1], reverse=True)
-
-        primary_emotion, primary_conf = sorted_emotions[0]
-        secondary_emotion, secondary_conf = (
-            sorted_emotions[1] if len(sorted_emotions) > 1 else (None, 0.0)
-        )
+        # Rounded confidences can tie even when the classifier has a unique winner.
+        # Exact ties retain label order, including for the runner-up.
+        scores = logits.numpy()
+        ranked = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)
+        primary_emotion, secondary_emotion = (labels[i] for i in ranked[:2])
+        all_scores = {labels[i]: round(float(value), 3) for i, value in enumerate(probs)}
+        primary_conf = all_scores[primary_emotion]
 
         result = {
             "categorical": {
                 "primary": primary_emotion,
-                "confidence": round(primary_conf, 3),
+                "confidence": primary_conf,
                 "secondary": secondary_emotion,
-                "secondary_confidence": round(secondary_conf, 3),
+                "secondary_confidence": all_scores[secondary_emotion],
                 "all_scores": all_scores,
             }
         }

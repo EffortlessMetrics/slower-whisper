@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 # Bump when changing measurement semantics within the same package version.
 _CACHE_VERSION = 1
+_EMOTION_VERSION = 2
 _MAX_ENTRIES = 10_000
 _MAX_PAYLOAD = 32 * 1024
 
@@ -40,10 +41,13 @@ class _Profile:
             components.append("praat-parselmouth")
         if self.sources:
             components.extend(("torch", "transformers"))
+        # Only invalidate measurements that used a changed algorithm. In
+        # particular, keep acoustic-only entries when emotion ranking changes.
+        algorithm: object = (_CACHE_VERSION, "centered-rms-v1") if self.prosody else _CACHE_VERSION
+        if self.sources:
+            algorithm = (algorithm, _EMOTION_VERSION)
         settings = (
-            # An older NumPy fallback measured unframed energy. Keep existing
-            # emotion-only entries valid when changing the acoustic algorithm.
-            (_CACHE_VERSION, "centered-rms-v1") if self.prosody else _CACHE_VERSION,
+            algorithm,
             AUDIO_STATE_VERSION,
             __version__,
             asdict(self),
