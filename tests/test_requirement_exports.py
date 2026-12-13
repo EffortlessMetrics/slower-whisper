@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.tags import cpython_tags, mac_platforms
+from packaging.utils import parse_wheel_filename
 
 from scripts import sync_requirements as exports
 
@@ -23,6 +28,42 @@ def project(tmp_path, monkeypatch):
 
 def snapshot(root):
     return {path.name: path.read_bytes() for path in root.iterdir() if path.is_file()}
+
+
+@pytest.mark.parametrize(
+    ("python_minor", "macos", "arch"),
+    [(minor, 13, arch) for minor in (12, 13) for arch in ("x86_64", "arm64")] + [(14, 14, "arm64")],
+)
+def test_exports_select_an_available_onnx_macos_wheel(python_minor, macos, arch):
+    """Each pip snapshot must select one pin with a matching locked wheel."""
+    version = f"3.{python_minor}"
+    env = {
+        "python_version": version,
+        "python_full_version": f"{version}.0",
+        "sys_platform": "darwin",
+        "platform_system": "Darwin",
+        "platform_machine": arch,
+    }
+    platforms = mac_platforms((macos, 0), arch)
+    supported = set(
+        cpython_tags((3, python_minor), abis=[f"cp3{python_minor}"], platforms=platforms)
+    )
+    packages = tomllib.loads((exports.ROOT / "uv.lock").read_text())["package"]
+    for name in exports.PROFILES:
+        lines = (exports.ROOT / name).read_text().splitlines()
+        pins = [
+            Requirement(line.removesuffix("\\").strip())
+            for line in lines
+            if line.startswith("onnxruntime==")
+        ]
+        (pin,) = [p for p in pins if p.marker is None or p.marker.evaluate(env)]
+        (package,) = [
+            p for p in packages if p["name"] == pin.name and p["version"] in pin.specifier
+        ]
+        assert any(
+            parse_wheel_filename(Path(urlparse(wheel["url"]).path).name)[3] & supported
+            for wheel in package["wheels"]
+        ), (name, pin, arch, version)
 
 
 def test_actual_exports_detect_mismatched_and_missing_snapshots(project):

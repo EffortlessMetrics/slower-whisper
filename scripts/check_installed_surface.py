@@ -441,8 +441,9 @@ def exercise(
             if len(selections) != 1:
                 raise RuntimeError("Installed benchmark tracks used different smoke inputs")
 
-            # Add the optional columnar writer only after testing the unmodified base path.
-            install("pyarrow==21.0.0")
+        if profile == "base":
+            # Test this optional writer after the base checks, even without a real ASR model.
+            install("pyarrow==22.0.0" if python == "3.14" else "pyarrow==21.0.0")
             arrow = shutil.copy(ROOT / "tests/test_store_parquet.py", work)
             run(
                 isolated,
@@ -464,7 +465,7 @@ def main() -> None:
     parser.add_argument("--dist", type=Path, default=Path("dist"))
     parser.add_argument("--sha256", required=True, help="Input receipt hash from the build job")
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--python", choices=["3.12", "3.13"], required=True)
+    parser.add_argument("--python", choices=["3.12", "3.13", "3.14"], required=True)
     parser.add_argument("--group", choices=[*PROFILES, "published"])
     parser.add_argument("--results", type=Path, default=Path("qualification"))
     parser.add_argument("--real", action="store_true", help="Run real tiny CPU compatibility smoke")

@@ -70,7 +70,9 @@ def _check_speechbrain_available() -> bool:
         from speechbrain.inference.classifiers import EncoderClassifier  # noqa: F401
 
         return True
-    except (ImportError, OSError, RuntimeError):
+    except (AttributeError, ImportError, OSError, RuntimeError):
+        # SpeechBrain 1.0.3 probes list_audio_backends on import. Torchaudio
+        # 2.9 removed it. Auto selection can still use another installed backend.
         return False
 
 

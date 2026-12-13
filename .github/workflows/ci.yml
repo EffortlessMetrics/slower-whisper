@@ -68,6 +68,23 @@ jobs:
       - name: Run ruff check
         run: uvx ruff@0.14.9 check transcription/ tests/ examples/ benchmarks/
 
+      - name: Test the Python 3.14 base and check optional wheel availability
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/python314
+        run: |
+          uv python install 3.14
+          uv sync --locked --python 3.14 --no-dev --no-editable
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I - <<'PY'
+          import numpy as np
+          from faster_whisper.vad import get_speech_timestamps
+
+          import transcription
+
+          print(transcription.__version__)
+          assert get_speech_timestamps(np.zeros(16000, dtype=np.float32)) == []
+          PY
+          uv sync --locked --python 3.14 --all-extras --dry-run
+
   format:
     name: Format check (ruff format)
     runs-on: ubuntu-latest
