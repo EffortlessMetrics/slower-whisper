@@ -246,6 +246,7 @@ def test_online_analysis_requires_explicit_choice_and_handles_failure(tmp_path, 
 
 
 def test_packaged_provider_uses_rendered_text_and_never_invents_roles(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
     target = tmp_path / "private_filename.json"
     write(target)
     assert summary.main([str(target)]) == 1
@@ -263,11 +264,14 @@ def test_packaged_provider_uses_rendered_text_and_never_invents_roles(tmp_path, 
         SimpleNamespace(type="text", text="Second"),
     ]
     assert summary.analyze_conversation(str(target)) == "First\nSecond"
+    assert send.call_args.kwargs["model"] == "claude-sonnet-4-6"
     session.__exit__.assert_called_once_with(None, None, None)
     content = send.call_args.kwargs["messages"][0]["content"]
     assert "Discuss the agenda" in content
     assert all(label not in content for label in ("private_filename", "Agent", "Customer"))
+    monkeypatch.setenv("ANTHROPIC_MODEL", "review-model")
     assert summary.main(["--no-audio-cues", str(target)]) == 0
+    assert send.call_args.kwargs["model"] == "review-model"
     for reason in (None, "max_tokens", "refusal"):
         send.return_value.stop_reason = reason
         assert summary.main([str(target)]) == 1
