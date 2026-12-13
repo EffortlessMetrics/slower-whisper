@@ -141,6 +141,24 @@ def _normalize_turns(turns: Iterable[Any]) -> list[dict[str, Any]]:
     return normalized
 
 
+def _chunk_units(transcript: Transcript) -> list[dict[str, Any]]:
+    """Use turns only when their citations cover the ordered transcript exactly."""
+    if not transcript.turns:
+        return _segment_units(transcript)
+
+    units = _normalize_turns(transcript.turns)
+    segments = transcript.segments
+    offset = 0
+    for unit in units:
+        for key in unit["segment_ids"]:
+            # Diarization can leave unlabelled speech between two members of
+            # the same turn. Fall back to the original passages in that case.
+            if type(key) is not int or offset >= len(segments) or segments[offset].id != key:
+                return _segment_units(transcript)
+            offset += 1
+    return units if offset == len(segments) else _segment_units(transcript)
+
+
 def _detect_overlapping_speech(units: list[dict[str, Any]]) -> bool:
     """Detect if any units have overlapping time ranges.
 
@@ -394,8 +412,7 @@ def build_chunks(transcript: Transcript, config: ChunkingConfig) -> list[Chunk]:
         except Exception:
             transcript.turns = transcript.turns or []
 
-    turn_units = _normalize_turns(transcript.turns or []) if transcript.turns else []
-    units = turn_units if turn_units else _segment_units(transcript)
+    units = _chunk_units(transcript)
 
     if not units:
         transcript.chunks = []

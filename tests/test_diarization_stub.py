@@ -44,11 +44,40 @@ def test_intervals_use_the_actual_wav_even_without_soundfile(recording, monkeypa
     assert right.end == frames / 16_000
 
 
+def test_simulation_uses_the_first_audio_stream_for_flac(recording, monkeypatch):
+    import av
+    import numpy as np
+
+    path = recording.with_suffix(".flac")
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("flac", rate=8000)
+        stream.layout = "mono"
+        frame = av.AudioFrame.from_ndarray(np.zeros((1, 17013), dtype=np.int16), layout="mono")
+        frame.sample_rate = 8000
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+
+    monkeypatch.setitem(sys.modules, "soundfile", None)
+    first, second = Diarizer().run(path)
+    assert first.start == 0
+    assert first.end == second.start == 17013 / 16000
+    assert second.end == 17013 / 8000
+
+
 def test_broken_audio_does_not_get_default_turns(recording):
     recording.write_bytes(b"invalid recording")
     result = assign(recording, [Segment(4, 0, 1, "example")])
     assert result.meta["diarization"]["status"] == "error"
     assert result.speakers is result.turns is None
+
+
+def test_empty_wave_has_no_simulated_duration(recording):
+    with wave.open(str(recording), "wb") as out:
+        out.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+    with pytest.raises(RuntimeError, match="nonempty audio"):
+        Diarizer().run(recording)
 
 
 def test_stub_uses_only_aligned_segments_and_preserves_unassigned_segments(recording):
@@ -97,3 +126,14 @@ def test_voice_in_only_one_half_does_not_imply_two_speakers(recording):
     assert result.meta["diarization"]["num_speakers"] == 1
     assert result.turns[0]["segment_ids"] == [45]
     assert result.turns[0]["speaker_id"] == result.segments[0].speaker["id"]
+
+
+def test_retrieval_keeps_speech_beyond_the_last_assignment(recording):
+    from transcription.chunking import ChunkingConfig, build_chunks
+
+    result = assign(recording, [Segment(1, 0, 1, "first"), Segment(2, 4, 5, "last")])
+    (chunk,) = build_chunks(result, ChunkingConfig())
+    assert chunk.segment_ids == [1, 2]
+    assert chunk.text == "first last"
+    assert result.turns[0]["segment_ids"] == [1]
+    assert result.segments[1].speaker is None

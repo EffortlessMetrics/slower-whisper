@@ -24,11 +24,19 @@ With `auto` and `--enable-diarization`, resuming a saved simulation requests
 new labels without repeating ASR. A failed replacement leaves the previous
 JSON intact. Successful replacement clears speaker statistics, identity
 links and chunks based on the old labels. Use `--enable-chunking` to
-rebuild chunks in that pass. Regenerate other speaker-derived data before
-use. Older versions could label simulations as `pyannote.audio`. If you ran
+rebuild chunks in that pass. When turns cover only part of the speech,
+the builder groups the original segments in order. Unassigned passages
+keep their text without acquiring a speaker. Regenerate other
+speaker-derived data before use.
+
+Older versions could label simulations as `pyannote.audio`. If you ran
 those versions in test mode, reprocess the original in a clean project.
 
 ### Reading audio
+
+The simulation uses the PCM WAV header or the benchmark decoder for
+formats such as FLAC in a prepared LibriCSS split. It requires a positive
+duration and reports failure if it cannot measure one.
 
 The installed diarization extra uses `pyannote.audio` 4. When TorchCodec
 is available the pipeline receives the file path. Otherwise SoundFile loads

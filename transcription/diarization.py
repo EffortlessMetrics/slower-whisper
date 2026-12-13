@@ -69,12 +69,25 @@ def _load_waveform_input(audio_path: Path) -> dict[str, Any]:
     return {"waveform": waveform, "sample_rate": int(sample_rate), "uri": audio_path.stem}
 
 
-def _make_stub_pyannote_pipeline():
-    """
-    Split a normalized PCM WAV in half for explicitly simulated tests.
-    """
-
+def _simulation_duration(path: Path) -> float:
+    """Use the PCM header when possible and the benchmark decoder for other formats."""
     from .transcription_helpers import _get_wav_duration_seconds
+
+    duration = _get_wav_duration_seconds(path) if path.suffix.lower() == ".wav" else 0.0
+    if duration <= 0:
+        from .benchmark.timing import duration_seconds
+
+        try:
+            duration = duration_seconds(path)
+        except (OSError, ValueError, IndexError, ImportError) as exc:
+            raise RuntimeError("Cannot read audio duration for simulated diarization") from exc
+    if not 0 < duration < float("inf"):
+        raise RuntimeError("Simulated diarization requires nonempty audio")
+    return duration
+
+
+def _make_stub_pyannote_pipeline():
+    """Split a recording in half for explicitly simulated tests."""
 
     class _StubSegment:
         def __init__(self, start: float, end: float):
@@ -100,9 +113,7 @@ def _make_stub_pyannote_pipeline():
             return self
 
         def __call__(self, audio_path, **_kwargs):
-            duration = _get_wav_duration_seconds(Path(audio_path))
-            if duration <= 0:
-                raise RuntimeError("Simulated diarization requires a nonempty PCM WAV file")
+            duration = _simulation_duration(Path(audio_path))
             midpoint = duration / 2
             segments = [
                 (_StubSegment(0.0, midpoint), "SPEAKER_00"),

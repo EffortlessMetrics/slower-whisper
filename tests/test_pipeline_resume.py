@@ -242,6 +242,41 @@ def test_resume_replaces_a_simulation_only_after_real_labels_are_ready(
     engine.transcribe_file.assert_not_called()
 
 
+def test_resumed_chunks_keep_unassigned_speech_inside_a_turn(resume_project, monkeypatch):
+    from transcription.diarization import SpeakerTurn
+    from transcription.models import Segment
+
+    cfg, engine = resume_project
+    add_normalized_audio(cfg.paths, "demo")
+    path = cfg.paths.json_dir / "demo.json"
+    original = Transcript(
+        "demo.wav",
+        "en",
+        [
+            Segment(7, 0, 0.003, "one"),
+            Segment(2, 0.003, 0.006, "two"),
+            Segment(8, 0.006, 0.01, "three"),
+        ],
+    )
+    writers.write_json(original, path)
+    request = TranscriptionConfig(
+        enable_diarization=True, diarization_device="cpu", enable_chunking=True
+    )
+    monkeypatch.setenv("SLOWER_WHISPER_PYANNOTE_MODE", "stub")
+    assert pipeline.run_pipeline(cfg, request).diarized_only == 1
+    monkeypatch.setenv("SLOWER_WHISPER_PYANNOTE_MODE", "auto")
+    monkeypatch.setattr(
+        "transcription.diarization.Diarizer.run",
+        lambda *_: [SpeakerTurn(0, 0.003, "A"), SpeakerTurn(0.006, 0.01, "A")],
+    )
+    assert pipeline.run_pipeline(cfg, request).diarized_only == 1
+    saved = writers.load_transcript_from_json(path)
+    assert [t["segment_ids"] for t in saved.turns] == [[7, 8]]
+    assert saved.segments[1].speaker is None
+    assert [(c.segment_ids, c.text) for c in saved.chunks] == [([7, 2, 8], "one two three")]
+    engine.transcribe_file.assert_not_called()
+
+
 def test_cli_resume_returns_failure_for_interrupted_json(
     resume_project: tuple[AppConfig, MagicMock],
     capsys: pytest.CaptureFixture[str],

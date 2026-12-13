@@ -529,6 +529,26 @@ def test_shared_selector_enforces_track_and_manifest(staging, monkeypatch):
         get_benchmark_runner("diarization", "callhome").get_samples()
 
 
+def test_simulated_libricss_benchmark_scores_flac(staging, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+
+    pytest.importorskip("pyannote.metrics.diarization")
+    monkeypatch.setenv("SLOWER_WHISPER_PYANNOTE_MODE", "stub")
+    root = staging / "libricss"
+    (root / "audio").mkdir(parents=True)
+    sf.write(root / "audio" / "clip.flac", np.zeros(16000), 16000)
+    write(root / "splits/test.txt", "clip.flac\n")
+    write(
+        root / "rttm/clip.rttm",
+        "SPEAKER clip 1 0.00 0.50 <NA> <NA> left <NA> <NA>\n"
+        "SPEAKER clip 1 0.50 0.50 <NA> <NA> right <NA> <NA>\n",
+    )
+    result = get_benchmark_runner("diarization", "libricss").run()
+    assert result.receipt.measurement == "simulated"
+    assert {row.name: row.value for row in result.metrics}["der"] == 0
+
+
 def test_selected_files_win_without_guessing_the_format(staging):
     root = staging / "libricss"
     for name in ("A.wav", "A.flac"):
