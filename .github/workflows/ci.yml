@@ -449,7 +449,7 @@ jobs:
       - name: Check heavy test collection
         run: uv run pytest --collect-only -q -m "heavy" --strict-markers --strict-config
 
-      - name: Verify both experimental speaker models on CPU when identity changes
+      - name: Check affected speaker and embedding models on CPU
         env:
           PUSH_BASE: ${{ github.event.before }}
           OMP_NUM_THREADS: "2"
@@ -458,13 +458,20 @@ jobs:
           # PR checkouts use the merge's first parent. A push can contain several commits.
           base="$PUSH_BASE"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then base=HEAD^; fi
-          if [[ -n "$base" ]] && git cat-file -e "$base^{commit}" 2>/dev/null &&
-             git diff --quiet "$base" HEAD -- 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py \
-               'transcription/benchmark/voice*.py' transcription/cli_commands/voice_evaluation.py \
-               'tests/test_voice*.py' benchmarks/generate_voice_smoke.py scripts/check_speaker_models.sh; then
-            exit 0
+          affected() {
+            [[ -z "$base" ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null ||
+              ! git diff --quiet "$base" HEAD -- "$@"
+          }
+          if affected 'transcription/*speaker*' tests/test_speaker_{identity,registry,lifecycle_cli}.py \
+            'transcription/benchmark/voice*.py' transcription/cli_commands/voice_evaluation.py \
+            'tests/test_voice*.py' benchmarks/generate_voice_smoke.py scripts/check_speaker_models.sh; then
+            bash scripts/check_speaker_models.sh
           fi
-          bash scripts/check_speaker_models.sh
+          if affected transcription/integrations/{rag_export,cli,_embedding_window,_rag_topics}.py \
+            transcription/chunking.py tests/test_{integrations,embedding_models,rag_command}.py \
+            scripts/{check_embedding_models.py,prepare_benchmark_model.py,minilm.sha256} pyproject.toml uv.lock; then
+            uv run --locked --extra dev --with 'sentence-transformers==5.5.1' python -m scripts.check_embedding_models
+          fi
 
       - name: Prepare verified model inputs
         uses: ./.github/actions/test-models
