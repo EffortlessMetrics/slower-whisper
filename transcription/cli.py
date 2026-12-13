@@ -10,7 +10,7 @@ import argparse
 import logging
 import shlex
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -18,7 +18,9 @@ from . import __version__
 from . import api as api_module
 from ._file_io import require_distinct_output
 from .benchmark_cli import build_benchmark_parser, handle_benchmark_command
-from .cli_commands.cache import CACHE_NAMES, handle_cache_command
+from .cli_commands.cache import CACHE_NAMES as CACHE_NAMES
+from .cli_commands.cache import build_cache_parser, handle_cache_command
+from .cli_commands.enrich import build_enrich_parser, config_from_enrich_args
 from .cli_commands.outcomes import build_outcomes_parser, handle_outcomes_command
 from .cli_commands.samples import build_samples_parser, handle_samples_command
 from .cli_commands.shared import (
@@ -28,6 +30,7 @@ from .cli_commands.shared import (
     get_cache_size,
     setup_progress_logging,
 )
+from .cli_commands.transcribe import build_transcribe_parser, config_from_transcribe_args
 from .color_utils import Colors
 from .config import (
     EnrichmentConfig,
@@ -88,317 +91,26 @@ def build_parser() -> CommandParser:
         dest="command", required=True, parser_class=argparse.ArgumentParser
     )
 
-    # ============================================================================
-    # transcribe subcommand
-    # ============================================================================
-    p_trans = subparsers.add_parser(
-        "transcribe",
-        help="Transcribe audio under a project root (Stage 1).",
-    )
-
-    p_trans.add_argument(
-        "--root",
-        type=Path,
-        default=Path("."),
-        help="Project root (contains raw_audio/, input_audio/, whisper_json/, transcripts/).",
-    )
-    p_trans.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview input files, planned work and estimated audio duration without writing files or loading models.",
-    )
-    p_trans.add_argument(
-        "--config",
-        type=Path,
-        default=None,
-        help="Path to a JSON or YAML TranscriptionConfig file. CLI flags override file and environment.",
-    )
-    p_trans.add_argument(
-        "--model",
-        default=None,
-        help="Whisper model name (default: large-v3).",
-    )
-    p_trans.add_argument(
-        "--device",
-        default=None,
-        choices=["auto", "cuda", "cpu"],
-        help="Device for ASR (Whisper) inference. 'auto' detects CUDA availability (default: auto).",
-    )
-    p_trans.add_argument(
-        "--compute-type",
-        default=None,
-        help="faster-whisper compute type: float16, float32, int8, int8_float16, etc. "
-        "(default: auto-selected based on device).",
-    )
-    p_trans.add_argument(
-        "--language",
-        default=None,
-        help="Force language (e.g. en). Leave empty for auto-detect.",
-    )
-    p_trans.add_argument(
-        "--task",
-        default=None,
-        choices=["transcribe", "translate"],
-        help="Whisper task (default: transcribe).",
-    )
-    p_trans.add_argument(
-        "--vad-min-silence-ms",
-        type=int,
-        default=None,
-        help="Minimum silence duration in ms to split segments (default: 500).",
-    )
-    p_trans.add_argument(
-        "--beam-size",
-        type=int,
-        default=None,
-        help="Beam size for decoding (default: 5).",
-    )
-    p_trans.add_argument(
-        "--word-timestamps",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Extract word-level timestamps (v1.8+, default: False).",
-    )
-    # Skip existing transcripts flag - aliased for consistency with enrich command
-    skip_existing_group = p_trans.add_mutually_exclusive_group()
-    skip_existing_group.add_argument(
-        "--skip-existing-json",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        dest="skip_existing_json",
-        help="Skip files with existing JSON in whisper_json/ (default: True).",
-    )
-    skip_existing_group.add_argument(
-        "--skip-existing",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        dest="skip_existing_json",
-        help="Alias for --skip-existing-json (for consistency with enrich command).",
-    )
-    p_trans.add_argument(
-        "--progress",
-        action="store_true",
-        default=False,
-        help="Show progress indicator during transcription (file counter).",
-    )
-    p_trans.add_argument(
-        "--enable-chunking",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Emit turn-aware chunks for RAG/export (default: False).",
-    )
-    p_trans.add_argument(
-        "--chunk-target-duration-s",
-        type=float,
-        default=None,
-        help="Soft target chunk duration in seconds (default: 30).",
-    )
-    p_trans.add_argument(
-        "--chunk-max-duration-s",
-        type=float,
-        default=None,
-        help="Hard max chunk duration in seconds (default: 45).",
-    )
-    p_trans.add_argument(
-        "--chunk-target-tokens",
-        type=int,
-        default=None,
-        help="Approximate max tokens per chunk before splitting (default: 400).",
-    )
-    p_trans.add_argument(
-        "--chunk-pause-split-threshold-s",
-        type=float,
-        default=None,
-        help="Split on pauses >= this length when near target size (default: 1.5).",
-    )
-    p_trans.add_argument(
-        "--enable-diarization",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable speaker diarization (experimental, default: False). See docs/SPEAKER_DIARIZATION.md for setup.",
-    )
-    p_trans.add_argument(
-        "--diarization-device",
-        choices=["auto", "cuda", "cpu"],
-        default=None,
-        help="Device for diarization. 'auto' selects cuda if available, else cpu (default: auto).",
-    )
-    p_trans.add_argument(
-        "--min-speakers",
-        type=int,
-        default=None,
-        help="Minimum number of speakers expected (diarization hint, optional).",
-    )
-    p_trans.add_argument(
-        "--max-speakers",
-        type=int,
-        default=None,
-        help="Maximum number of speakers expected (diarization hint, optional).",
-    )
-    p_trans.add_argument(
-        "--overlap-threshold",
-        type=float,
-        default=None,
-        help="Minimum overlap ratio (0.0-1.0) required to assign a speaker to a segment (default: 0.3).",
-    )
-    p_trans.add_argument(
-        "--telemetry",
-        action="store_true",
-        default=False,
-        help="Include timing telemetry in output summary.",
-    )
-
-    # ============================================================================
-    # enrich subcommand
-    # ============================================================================
-    p_enrich = subparsers.add_parser(
-        "enrich",
-        help="Enrich existing transcripts with audio-derived features (Stage 2).",
-    )
-
-    p_enrich.add_argument(
-        "--root",
-        type=Path,
-        default=Path("."),
-        help="Project root.",
-    )
-    p_enrich.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview input files, planned work and estimated audio duration without writing files or loading models.",
-    )
-    p_enrich.add_argument(
-        "--config",
-        type=Path,
-        default=None,
-        dest="enrich_config",
-        help="Path to a JSON or YAML EnrichmentConfig file. CLI flags override file and environment.",
-    )
-    p_enrich.add_argument(
-        "--cache",
-        dest="use_cache",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Keep derived segment measurements on disk for reuse (default off). Use --no-skip-existing to revisit complete transcripts.",
-    )
-    p_enrich.add_argument(
-        "--max-workers",
-        type=int,
-        default=None,
-        help="Concurrent audio reads and prosody calculations (1 to 32, default 1). Emotion inference stays serial.",
-    )
-    p_enrich.add_argument(
-        "--skip-existing",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Reuse existing audio features and fill missing requested metadata (default: True).",
-    )
-    p_enrich.add_argument(
-        "--progress",
-        action="store_true",
-        default=False,
-        help="Show progress indicator during enrichment (file counter).",
-    )
-    p_enrich.add_argument(
-        "--enable-prosody",
-        dest="enable_prosody",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable prosody extraction (default: True).",
-    )
-    p_enrich.add_argument(
-        "--enable-emotion",
-        dest="enable_emotion",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable dimensional emotion extraction (default: True).",
-    )
-    p_enrich.add_argument(
-        "--enable-categorical-emotion",
-        dest="enable_categorical_emotion",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable categorical emotion (slower, default: False).",
-    )
-    p_enrich.add_argument(
-        "--enable-turn-metadata",
-        dest="enable_turn_metadata",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Populate turn metadata (questions, pauses, disfluency) (default: True).",
-    )
-    p_enrich.add_argument(
-        "--enable-speaker-stats",
-        dest="enable_speaker_stats",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Compute per-speaker aggregates (default: True).",
-    )
-    p_enrich.add_argument(
-        "--enable-semantics",
-        dest="enable_semantic_annotator",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Run keyword-based semantic annotation, writing to annotations.semantic (default: False).",
-    )
-    p_enrich.add_argument(
-        "--enable-speaker-analytics",
-        dest="enable_speaker_analytics",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Convenience flag: overrides both --enable-turn-metadata and --enable-speaker-stats. "
-        "Omit to control each feature individually.",
-    )
-    p_enrich.add_argument(
-        "--device",
-        default=None,
-        choices=["auto", "cpu", "cuda"],
-        help="Device for emotion model inference. 'auto' detects CUDA availability (default: cpu).",
-    )
-    p_enrich.add_argument(
-        "--pause-threshold",
-        type=float,
-        default=None,
-        help="Minimum pause duration (seconds) to split turns for same speaker. "
-        "If not set, only speaker changes trigger turn splits. "
-        "Example: --pause-threshold 2.0 splits turns on pauses >= 2 seconds.",
-    )
-
-    # ============================================================================
-    # cache subcommand
-    # ============================================================================
-    p_cache = subparsers.add_parser(
-        "cache",
-        help="Inspect or clear model and enrichment caches.",
-    )
-
-    cache_group = p_cache.add_mutually_exclusive_group(required=True)
-    cache_group.add_argument(
-        "--show",
-        action="store_true",
-        help="Show cache locations and sizes.",
-    )
-    cache_group.add_argument(
-        "--clear",
-        choices=("all", *CACHE_NAMES),
-        help="Clear selected cache.",
-    )
-    p_cache.add_argument(
-        "--force",
-        "-f",
-        "-y",
-        action="store_true",
-        help="Skip confirmation prompt when clearing cache (aliases: -f, -y).",
-    )
-
-    # ============================================================================
-    # samples subcommand
-    # ============================================================================
+    build_transcribe_parser(subparsers)
+    build_enrich_parser(subparsers)
+    build_cache_parser(subparsers)
     build_samples_parser(subparsers)
+    _build_export_parser(subparsers)
+    _build_validate_parser(subparsers)
+    build_benchmark_parser(subparsers)
+    build_store_parser(subparsers)
+    build_outcomes_parser(subparsers)
+    _build_doctor_parser(subparsers)
+    build_privacy_parser(subparsers)
+    build_speakers_parser(subparsers)
+    build_integrations_parser(subparsers)
+    parser.commands = tuple(subparsers.choices)
+    return parser
 
-    # ============================================================================
-    # export subcommand
-    # ============================================================================
+
+def _build_export_parser(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_export = subparsers.add_parser(
         "export",
         help="Export a transcript JSON into CSV/HTML/VTT/TextGrid.",
@@ -427,9 +139,10 @@ def build_parser() -> CommandParser:
         help="Row unit to export (default: segments).",
     )
 
-    # ============================================================================
-    # validate subcommand
-    # ============================================================================
+
+def _build_validate_parser(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_validate = subparsers.add_parser(
         "validate",
         help="Validate transcript JSON against the v2 schema.",
@@ -447,24 +160,10 @@ def build_parser() -> CommandParser:
         help=f"Override schema path (default: {DEFAULT_SCHEMA_PATH})",
     )
 
-    # ============================================================================
-    # benchmark subcommand
-    # ============================================================================
-    build_benchmark_parser(subparsers)
 
-    # ============================================================================
-    # store subcommand
-    # ============================================================================
-    build_store_parser(subparsers)
-
-    # ============================================================================
-    # outcomes subcommand
-    # ============================================================================
-    build_outcomes_parser(subparsers)
-
-    # ============================================================================
-    # doctor subcommand
-    # ============================================================================
+def _build_doctor_parser(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     p_doctor = subparsers.add_parser(
         "doctor",
         help="Run system diagnostics and check environment.",
@@ -475,127 +174,13 @@ def build_parser() -> CommandParser:
         help="Output diagnostics as JSON (machine-readable).",
     )
 
-    # ============================================================================
-    # privacy subcommand
-    # ============================================================================
-    build_privacy_parser(subparsers)
-
-    # ============================================================================
-    # speakers subcommand
-    # ============================================================================
-    build_speakers_parser(subparsers)
-
-    # ============================================================================
-    # integrations subcommands (rag, webhook)
-    # ============================================================================
-    build_integrations_parser(subparsers)
-
-    parser.commands = tuple(subparsers.choices)
-    return parser
-
 
 def _config_from_transcribe_args(args: argparse.Namespace) -> TranscriptionConfig:
-    """
-    Build TranscriptionConfig from CLI arguments with proper precedence.
-
-    Precedence order (highest to lowest):
-    1. Explicit CLI flags
-    2. Config file (if --config provided)
-    3. Environment variables
-    4. Defaults
-
-    Args:
-        args: Parsed command-line arguments from argparse.
-
-    Returns:
-        TranscriptionConfig with merged settings from all sources.
-    """
-    # Extract CLI overrides (only non-None values)
-    # from_sources() handles filtering and validation
-    config = TranscriptionConfig.from_sources(
-        config_file=args.config,
-        # Core ASR settings
-        model=args.model,
-        device=args.device,
-        compute_type=args.compute_type,
-        language=args.language,
-        task=args.task,
-        vad_min_silence_ms=args.vad_min_silence_ms,
-        beam_size=args.beam_size,
-        skip_existing_json=args.skip_existing_json,
-        # Word-level alignment (v1.8+)
-        word_timestamps=getattr(args, "word_timestamps", None),
-        # Chunking settings (with getattr for backward compatibility)
-        enable_chunking=getattr(args, "enable_chunking", None),
-        chunk_target_duration_s=getattr(args, "chunk_target_duration_s", None),
-        chunk_max_duration_s=getattr(args, "chunk_max_duration_s", None),
-        chunk_target_tokens=getattr(args, "chunk_target_tokens", None),
-        chunk_pause_split_threshold_s=getattr(args, "chunk_pause_split_threshold_s", None),
-        # Diarization settings (with getattr for backward compatibility)
-        enable_diarization=getattr(args, "enable_diarization", None),
-        diarization_device=getattr(args, "diarization_device", None),
-        min_speakers=getattr(args, "min_speakers", None),
-        max_speakers=getattr(args, "max_speakers", None),
-        overlap_threshold=getattr(args, "overlap_threshold", None),
-    )
-
-    return config
+    return config_from_transcribe_args(args)
 
 
 def _config_from_enrich_args(args: argparse.Namespace) -> EnrichmentConfig:
-    """
-    Build EnrichmentConfig from CLI arguments with proper precedence.
-
-    Precedence order (highest to lowest):
-    1. Explicit CLI flags
-    2. Config file (if --config provided)
-    3. Environment variables
-    4. Defaults
-
-    Args:
-        args: Parsed command-line arguments from argparse.
-
-    Returns:
-        EnrichmentConfig with merged settings from all sources.
-    """
-    # Extract CLI overrides into a dict (only non-None values)
-    cli_overrides = {}
-
-    if args.use_cache is not None:
-        cli_overrides["use_cache"] = args.use_cache
-    if args.max_workers is not None:
-        cli_overrides["max_workers"] = args.max_workers
-    if args.skip_existing is not None:
-        cli_overrides["skip_existing"] = args.skip_existing
-    if args.enable_prosody is not None:
-        cli_overrides["enable_prosody"] = args.enable_prosody
-    if args.enable_emotion is not None:
-        cli_overrides["enable_emotion"] = args.enable_emotion
-    if args.enable_categorical_emotion is not None:
-        cli_overrides["enable_categorical_emotion"] = args.enable_categorical_emotion
-    if args.enable_semantic_annotator is not None:
-        cli_overrides["enable_semantic_annotator"] = args.enable_semantic_annotator
-    if args.enable_turn_metadata is not None:
-        cli_overrides["enable_turn_metadata"] = args.enable_turn_metadata
-    if args.enable_speaker_stats is not None:
-        cli_overrides["enable_speaker_stats"] = args.enable_speaker_stats
-    if args.device is not None:
-        cli_overrides["device"] = args.device
-    if getattr(args, "pause_threshold", None) is not None:
-        cli_overrides["pause_threshold"] = args.pause_threshold
-
-    # Use from_sources to handle the full config chain
-    config = EnrichmentConfig.from_sources(
-        config_file=args.enrich_config,
-        **cli_overrides,
-    )
-
-    # Convenience flag overrides granular analytics flags if provided
-    if args.enable_speaker_analytics is not None:
-        config.enable_turn_metadata = args.enable_speaker_analytics
-        config.enable_speaker_stats = args.enable_speaker_analytics
-
-    return config
+    return config_from_enrich_args(args)
 
 
 def _get_cache_size(path: Path) -> int:
@@ -901,6 +486,25 @@ def _handle_doctor_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
+    return {
+        "transcribe": _handle_transcribe_command,
+        "enrich": _handle_enrich_command,
+        "cache": _handle_cache_command,
+        "samples": _handle_samples_command,
+        "export": _handle_export_command,
+        "validate": _handle_validate_command,
+        "benchmark": handle_benchmark_command,
+        "store": handle_store_command,
+        "outcomes": handle_outcomes_command,
+        "doctor": _handle_doctor_command,
+        "privacy": handle_privacy_command,
+        "speakers": handle_speakers_command,
+        "rag": handle_integrations_command,
+        "webhook": handle_integrations_command,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """
     Main CLI entry point.
@@ -920,47 +524,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.insert(1, "run")
         args = parser.parse_command(arguments)
 
-        if args.command == "transcribe":
-            return _handle_transcribe_command(args)
-
-        elif args.command == "enrich":
-            return _handle_enrich_command(args)
-
-        elif args.command == "cache":
-            return _handle_cache_command(args)
-
-        elif args.command == "samples":
-            return _handle_samples_command(args)
-
-        elif args.command == "export":
-            return _handle_export_command(args)
-
-        elif args.command == "validate":
-            return _handle_validate_command(args)
-
-        elif args.command == "benchmark":
-            return handle_benchmark_command(args)
-
-        elif args.command == "store":
-            return handle_store_command(args)
-
-        elif args.command == "outcomes":
-            return handle_outcomes_command(args)
-
-        elif args.command == "doctor":
-            return _handle_doctor_command(args)
-
-        elif args.command == "privacy":
-            return handle_privacy_command(args)
-
-        elif args.command == "speakers":
-            return handle_speakers_command(args)
-
-        elif args.command in ("rag", "webhook"):
-            return handle_integrations_command(args)
-
-        else:
+        handler = _command_handlers().get(args.command)
+        if handler is None:
             parser.error(f"Unknown command: {args.command}")
+        return handler(args)
 
     except SlowerWhisperError as e:
         print(f"Error: {e}", file=sys.stderr)
