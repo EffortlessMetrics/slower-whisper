@@ -31,7 +31,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
-from .._file_io import atomic_text
+from ._webhook_queue import DeadLetterEntry, DeliveryQueue, WebhookQueueError
 
 _T = TypeVar("_T")
 
@@ -108,47 +108,6 @@ class RetryPolicy:
         """Calculate delay for the given retry attempt."""
         delay = self.base_delay * (2**attempt)
         return float(min(delay, self.max_delay))
-
-
-@dataclass
-class DeadLetterEntry:
-    """
-    Entry in the dead letter queue for failed webhook deliveries.
-
-    Attributes:
-        event: The event that failed to send.
-        error: Error message describing the failure.
-        attempts: Number of delivery attempts made.
-        last_attempt: Unix timestamp of last delivery attempt.
-        url: Target webhook URL.
-    """
-
-    event: dict[str, Any]
-    error: str
-    attempts: int
-    last_attempt: float
-    url: str
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to JSON-serializable dictionary."""
-        return {
-            "event": self.event,
-            "error": self.error,
-            "attempts": self.attempts,
-            "last_attempt": self.last_attempt,
-            "url": self.url,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> DeadLetterEntry:
-        """Create from dictionary."""
-        return cls(
-            event=data["event"],
-            error=data["error"],
-            attempts=data["attempts"],
-            last_attempt=data["last_attempt"],
-            url=data["url"],
-        )
 
 
 @dataclass
@@ -267,17 +226,13 @@ class WebhookSink:
         """
         self.config = config
         self._http_client = http_client
-        self._dead_letter_queue: list[DeadLetterEntry] = []
+        self._queue = DeliveryQueue(config.dead_letter_path, config.url)
         self._pending_tasks: set[asyncio.Task[Any]] = set()
         self._requests = asyncio.Semaphore(config.max_concurrency)
         self._retry_lock = asyncio.Lock()
         self._close_task: asyncio.Task[None] | None = None
         self._default_client: httpx.AsyncClient | None = None
         self._closed = False
-
-        # Load existing dead letter entries if path exists
-        if config.dead_letter_path and config.dead_letter_path.exists():
-            self._load_dead_letter_queue()
 
     async def _post(self, payload: str, headers: dict[str, str]) -> HttpResponse:
         """Send exactly the bytes covered by the signature, including on retries."""
@@ -387,12 +342,15 @@ class WebhookSink:
         async def worker() -> None:
             for index, event in remaining:
                 try:
-                    results[index] = await self._send_with_retry(event)
+                    results[index] = await self._send_with_retry(event, persist=False)
                 except Exception as exc:
                     logger.error("Webhook batch item %d failed (%s)", index, type(exc).__name__)
 
         count = min(self.config.max_concurrency, len(events))
-        await asyncio.gather(*(worker() for _ in range(count)))
+        try:
+            await asyncio.gather(*(worker() for _ in range(count)))
+        finally:
+            self._queue.flush()
         return results
 
     async def send_transcript(
@@ -439,7 +397,9 @@ class WebhookSink:
         event = create_outcome_event(outcomes, source)
         return await self.send_event(event, blocking=blocking)
 
-    async def _send_with_retry(self, event: IntegrationEvent, *, persist: bool = True) -> bool:
+    async def _send_with_retry(
+        self, event: IntegrationEvent, *, persist: bool = True, previous_attempts: int = 0
+    ) -> bool:
         """Send event with retry logic."""
         if self._http_client is None and self._default_client is None:
             try:
@@ -449,7 +409,9 @@ class WebhookSink:
                     "Webhook delivery requires httpx. Install with pip install httpx."
                 ) from exc
             self._default_client = httpx.AsyncClient()
-        payload = json.dumps(event.to_dict(), ensure_ascii=False, separators=(",", ":"))
+        payload = json.dumps(
+            event.to_dict(), ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
         headers = self._build_headers(payload)
 
         last_error = ""
@@ -459,7 +421,7 @@ class WebhookSink:
                 async with self._requests:
                     response = await self._post(payload, headers)
 
-                if response.status_code < 300:
+                if 200 <= response.status_code < 300:
                     logger.debug(
                         "Webhook delivered: event_id=%s, status=%d",
                         event.event_id,
@@ -507,9 +469,9 @@ class WebhookSink:
             event.event_id,
             last_error,
         )
-        self._add_to_dead_letter_queue(event, last_error, attempt + 1)
+        self._add_to_dead_letter_queue(event, last_error, previous_attempts + attempt + 1)
         if persist:
-            self._save_dead_letter_queue()
+            self._queue.flush()
         return False
 
     def _add_to_dead_letter_queue(self, event: IntegrationEvent, error: str, attempts: int) -> None:
@@ -521,43 +483,15 @@ class WebhookSink:
             last_attempt=time.time(),
             url=self.config.url,
         )
-        self._dead_letter_queue.append(entry)
-
-    def _save_dead_letter_queue(self) -> None:
-        """Save dead letter queue to disk."""
-        if not self.config.dead_letter_path:
-            return
-
-        try:
-            self.config.dead_letter_path.parent.mkdir(parents=True, exist_ok=True)
-            data = [e.to_dict() for e in self._dead_letter_queue]
-            with atomic_text(self.config.dead_letter_path) as stream:
-                json.dump(data, stream, indent=2)
-        except Exception as e:
-            logger.warning("Failed to save dead letter queue: %s", e)
-
-    def _load_dead_letter_queue(self) -> None:
-        """Load dead letter queue from disk."""
-        if not self.config.dead_letter_path or not self.config.dead_letter_path.exists():
-            return
-
-        try:
-            data = json.loads(self.config.dead_letter_path.read_text())
-            self._dead_letter_queue = [DeadLetterEntry.from_dict(e) for e in data]
-            logger.info("Loaded %d entries from dead letter queue", len(self._dead_letter_queue))
-        except Exception as e:
-            logger.warning("Failed to load dead letter queue: %s", e)
+        self._queue.append(entry)
 
     def get_dead_letter_queue(self) -> list[DeadLetterEntry]:
-        """Get current dead letter queue entries."""
-        return list(self._dead_letter_queue)
+        """Get the pending events in delivery order."""
+        return list(self._queue.items)
 
     def clear_dead_letter_queue(self) -> int:
-        """Clear dead letter queue and return count of cleared entries."""
-        count = len(self._dead_letter_queue)
-        self._dead_letter_queue.clear()
-        self._save_dead_letter_queue()
-        return count
+        """Clear the configured queue and return the previous count."""
+        return self._queue.clear()
 
     async def retry_dead_letters(self) -> tuple[int, int]:
         """
@@ -572,22 +506,23 @@ class WebhookSink:
         from .events import IntegrationEvent
 
         async with self._retry_lock:
-            entries = list(self._dead_letter_queue)
+            entries = self.get_dead_letter_queue()
+            if any(entry.url != self.config.url for entry in entries):
+                raise WebhookQueueError("Use the original webhook URL for this queue")
             successful = 0
             retired: set[int] = set()
             try:
                 for entry in entries:
                     event = IntegrationEvent.from_dict(entry.event)
-                    delivered = await self._send_with_retry(event, persist=False)
+                    delivered = await self._send_with_retry(
+                        event, persist=False, previous_attempts=entry.attempts
+                    )
                     # Only retire an entry after delivery or queuing its replacement.
                     retired.add(id(entry))
                     successful += delivered
             finally:
                 # Keep concurrent failures and any entries interrupted by cancellation.
-                self._dead_letter_queue = [
-                    item for item in self._dead_letter_queue if id(item) not in retired
-                ]
-                self._save_dead_letter_queue()
+                self._queue.retire(retired)
             return successful, len(entries) - successful
 
     async def close(self) -> None:
@@ -606,7 +541,7 @@ class WebhookSink:
             if self._http_client is not None and hasattr(self._http_client, "close"):
                 await self._http_client.close()
         finally:
-            self._save_dead_letter_queue()
+            self._queue.flush()
 
 
 def verify_webhook_signature(

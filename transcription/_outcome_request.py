@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
-import math
 from typing import TYPE_CHECKING, Any
 
+from ._json_io import loads_finite
 from .exceptions import OutcomeExtractionError
 
 if TYPE_CHECKING:
@@ -103,13 +102,6 @@ def _response_text(adapter: SemanticAdapter, segments: list[Segment]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _finite_float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("Nonfinite number in outcome response")
-    return number
-
-
 def request_outcomes(adapter: SemanticAdapter, segments: list[Segment]) -> list[dict[str, Any]]:
     """Return validated rows or fail the entire request, including partial batches."""
     try:
@@ -127,7 +119,7 @@ def request_outcomes(adapter: SemanticAdapter, segments: list[Segment]) -> list[
     if text.startswith("```") and text.endswith("```"):
         text = text[3:-3].removeprefix("json").strip()
     try:
-        data = json.loads(text, parse_constant=_finite_float, parse_float=_finite_float)
+        data = loads_finite(text)
     except ValueError as exc:
         raise OutcomeExtractionError("Expected valid JSON from the outcome provider") from exc
     if not isinstance(data, dict) or not isinstance(data.get("outcomes"), list):

@@ -318,6 +318,10 @@ def exercise(
                 (work / audio).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / audio, work / audio)
             options = ["-p", "pytest_asyncio.plugin"]
+        elif profile == "integrations":
+            install("pytest-asyncio", "httpx")
+            tests = ["test_webhook_delivery.py", "test_webhook_replay.py"]
+            options = ["-p", "pytest_asyncio.plugin"]
         elif profile in ("emotion", "full", "enrich"):
             tests = ["test_emotion_checkpoints.py"]
         if profile in ("diarization", "full", "enrich"):

@@ -43,6 +43,7 @@ from .webhooks import (
     DeadLetterEntry,
     RetryPolicy,
     WebhookConfig,
+    WebhookQueueError,
     WebhookSink,
     verify_webhook_signature,
 )
@@ -62,6 +63,7 @@ __all__ = [
     "DeadLetterEntry",
     "RetryPolicy",
     "WebhookConfig",
+    "WebhookQueueError",
     "WebhookSink",
     "verify_webhook_signature",
     # RAG Export

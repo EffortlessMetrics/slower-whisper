@@ -404,6 +404,33 @@ or `include_audio_state` to request the other nested fields. CSV and Parquet
 use flat columns. A legacy call to `export()` still returns a list in memory.
 All of these exports contain the original text. Keep them private.
 
+## Command: `slower-whisper webhook`
+
+Sending a transcript transfers its text to an external receiver. Install
+`httpx`, get permission to send the content and review the exact file first.
+The commands below only print help.
+
+```bash
+slower-whisper webhook test --help
+slower-whisper webhook send --help
+slower-whisper webhook retry --help
+```
+
+- Use `--dead-letter-path` on `test` or `send` to keep failed events.
+  Without a path, pending events live only in memory. Use a separate private
+  file for each destination and allow just one writer per file.
+- Retry with the same `--url` and `--dead-letter-path`. A different URL or
+  an unreadable queue stops the command before delivery. The entire file
+  must parse, including finite numbers in nested payloads. Keep the original
+  for recovery. The queue contains the event payloads and destination URL.
+- A successful retry retires the event. A failed retry retains the event ID
+  and counts the additional attempts. Receivers should deduplicate by that
+  ID because a request can succeed before the sender saves its result.
+- The Python sink publishes failures after each single delivery or at the
+  end of a batch. Await `close()` to finish accepted work and flush remaining
+  changes. `WebhookQueueError` reports an unreadable or unwritable queue.
+  A process exit during a batch can leave its latest failures unsaved.
+
 ## Command: `slower-whisper cache`
 
 Inspect [model, sample and enrichment caches](MODEL_CACHE.md) before clearing them.
