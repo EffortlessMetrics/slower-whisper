@@ -65,3 +65,37 @@ def test_all_behavior_suites_are_required_and_produce_downloadable_reports():
     for artifact in uploads.values():
         assert artifact["path"].endswith(".xml")
         assert artifact["if-no-files-found"] == "error"
+
+
+def test_reported_suites_require_verified_inputs():
+    steps = workflow("ci.yml")["jobs"]["test-contracts"]["steps"]
+    prepare = next(s for s in steps if s.get("uses") == "./.github/actions/test-models")
+    assert prepare["id"] == "models"
+    for step in steps:
+        if "--junitxml" in step.get("run", "") or "actions/upload-artifact@" in step.get(
+            "uses", ""
+        ):
+            assert steps.index(prepare) < steps.index(step)
+            assert "!cancelled() && steps.models.outcome == 'success'" in step["if"]
+
+
+def test_optional_cpu_checks_run_independently_after_the_reports():
+    steps = workflow("ci.yml")["jobs"]["test-contracts"]["steps"]
+    selection = next(s for s in steps if s.get("id") == "affected")
+    assert "transcription/cli.py" in selection["run"]
+    assert steps.index(selection) > max(
+        i for i, step in enumerate(steps) if "actions/upload-artifact@" in step.get("uses", "")
+    )
+    for output, command in (
+        ("speakers", "scripts/check_speaker_models.sh"),
+        ("embeddings", "scripts.check_embedding_models"),
+    ):
+        assert f"{output}=true" in selection["run"]
+        (step,) = [s for s in steps if command in s.get("run", "") and s is not selection]
+        assert steps.index(step) > steps.index(selection)
+        assert f"!cancelled() && steps.affected.outputs.{output} == 'true'" in step["if"]
+        assert "continue-on-error" not in step
+        assert step["env"]["HF_HUB_OFFLINE"] == "0"
+        if output == "embeddings":
+            assert "--isolated" in step["run"] and "--extra semantic-local" in step["run"]
+            assert "--extra dev" not in step["run"]

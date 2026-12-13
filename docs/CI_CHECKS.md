@@ -92,13 +92,18 @@ on the same recordings. Gated models have their own evaluation.
 
 ### Optional retrieval model
 
-Changes to the retrieval exporter, command, embedding tests, model preparation
+Changes to the retrieval exporter, CLI routing, embedding tests, model preparation
 or dependency files run the [CPU embedding checks](../scripts/check_embedding_models.py).
-Manual CI runs also exercise them. The optional dependency stays out of the
-base environment. To run all five cases on a development machine with Python 3.12, use
+Manual CI runs exercise both the speaker and embedding checks in separate steps
+after the regular suites. A failure in either check fails the job. The text
+check uses an isolated environment because the development extra pulls in
+TorchCodec 0.7, which cannot load FFmpeg 8 on current Ubuntu runners.
+To run all five cases with the same locked PyTorch and Transformers, use
 
 ```bash
-uv run --locked --extra dev --with 'sentence-transformers==5.5.1' python -m scripts.check_embedding_models
+uv run --locked --isolated --python 3.12 --extra semantic-local \
+  --with 'sentence-transformers==5.5.1' --with 'pytest==9.2.0' --with 'pytest-asyncio==1.5.0' \
+  python -m scripts.check_embedding_models
 ```
 
 The first run needs about 92 MB for the public [MiniLM snapshot](../scripts/minilm.sha256).

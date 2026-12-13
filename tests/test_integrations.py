@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -550,10 +551,16 @@ class TestRAGExporterWithEmbeddings:
     """Tests for RAGExporter with embeddings (requires sentence-transformers)."""
 
     @pytest.fixture
-    def encoder_library(self):
+    def encoder_library(self, monkeypatch):
         if os.environ.get("SLOWER_WHISPER_TEST_EMBEDDINGS") == "1":
             import sentence_transformers
 
+            # The CLI reloads the encoder. Force CPU there too, even on hosts with MPS.
+            monkeypatch.setattr(
+                sentence_transformers,
+                "SentenceTransformer",
+                partial(sentence_transformers.SentenceTransformer, device="cpu"),
+            )
             return sentence_transformers
         return pytest.importorskip("sentence_transformers")
 
@@ -691,6 +698,8 @@ class TestRAGExporterWithEmbeddings:
             "local.wav", "en", [Segment(0, 0, 1, prefix), Segment(1, 1, 2, "goodbye")]
         )
         chunks = exporter.export(source).chunks
+        if os.environ.get("SLOWER_WHISPER_TEST_EMBEDDINGS") == "1":
+            assert exporter._get_embedding_model().device.type == "cpu"
         assert [chunk.metadata["segment_ids"] for chunk in chunks] == [[0], [1]]
         assert [chunk.text for chunk in chunks] == [prefix, "goodbye"]
         for chunk in chunks:
