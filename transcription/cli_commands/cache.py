@@ -12,6 +12,34 @@ from .shared import confirm_action, format_size, get_cache_size
 CACHE_NAMES = ("whisper", "emotion", "diarization", "hf", "torch", "samples", "enrichment")
 
 
+def build_cache_parser(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    p_cache = subparsers.add_parser(
+        "cache",
+        help="Inspect or clear model and enrichment caches.",
+    )
+
+    cache_group = p_cache.add_mutually_exclusive_group(required=True)
+    cache_group.add_argument(
+        "--show",
+        action="store_true",
+        help="Show cache locations and sizes.",
+    )
+    cache_group.add_argument(
+        "--clear",
+        choices=("all", *CACHE_NAMES),
+        help="Clear selected cache.",
+    )
+    p_cache.add_argument(
+        "--force",
+        "-f",
+        "-y",
+        action="store_true",
+        help="Skip confirmation prompt when clearing cache (aliases: -f, -y).",
+    )
+
+
 def _measurement_paths(root: Path) -> tuple[Path, ...]:
     from ..cache import ENRICHMENT_DATABASE
 

@@ -242,6 +242,8 @@ def exercise(
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
                 "test_cli_confirmations.py",
+                "test_cli_commands.py",
+                "test_cli_cache.py",
                 "test_cli_device.py",
                 "test_config_sources.py",
                 "test_config_files.py",
