@@ -311,6 +311,7 @@ def exercise(
                 "test_public_streaming_real_asr.py",
                 "test_streaming_reconnect.py",
                 "test_streaming_delivery_edges.py",
+                "test_streaming_heartbeat.py",
                 "test_streaming_rest.py",
                 "test_streaming_client.py",
                 "test_streaming_transport.py",

@@ -74,7 +74,9 @@ Use `POST /stream/sessions?partial_results=false` to reserve a session with this
 
 The shipped [schema catalog](../transcription/schemas/stream_event.schema.json) defines `#StableWebSocketEvent` for this route and `#StableWebSocketConfig` for the `START_SESSION` config. The root schema also describes Python component events outside the mounted service. Check `GET /stream/config` for the supported subset.
 
-Every server frame carries `type`, `event_id`, `stream_id`, `ts_server` (Unix milliseconds), `schema_version` and `payload`. Audio revisions add `segment_id`, `ts_audio_start` and `ts_audio_end` in seconds. This is a representative finalized utterance.
+Every server frame carries `type`, `event_id`, `stream_id`, `ts_server` (nonnegative integer Unix milliseconds), `schema_version` and `payload`. Audio revisions add `segment_id`, `ts_audio_start` and `ts_audio_end` in seconds. Audio times must be finite and nonnegative, with the end at or after the start. The Python client raises `ProtocolError` before delivering a frame with invalid times or a nonfinite JSON number anywhere in its payload.
+
+This is a representative finalized utterance.
 
 ```json
 {
@@ -178,6 +180,8 @@ asyncio.run(transcribe("speech.pcm"))
 ```
 
 For final results only, pass `partial_results=False` to `StreamingConfig` or `await client.start_session(partial_results=False)`. This option controls inference. `callback_only` independently controls delivery to the Python application.
+
+During an active session the client sends an application `PING` every 30 seconds by default. If the matching `PONG` fails to arrive within 10 seconds, the client closes that socket and tries to resume the same session. Adjust `ping_interval` and `ping_timeout` in seconds for your service latency. A zero interval disables automatic heartbeats. The client still requests acknowledgements when its pending audio buffer fills.
 
 For a reservation or manual handoff, connect and call `await client.resume_session(session_id, cursor, attach_token=token)` in place of `start_session()`. Replayed events are both returned and observable. Apply them to your transcript only once. A new client needs the prior token and cursor. Inspect `client.attachment_epoch`, `client.last_event_id` and `client.stats.to_dict()` for receipt data.
 
