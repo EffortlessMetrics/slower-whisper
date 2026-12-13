@@ -380,6 +380,30 @@ within one semantic field and combines different fields with AND.
 In Python, `SpeakerQuery(speaker_ids=["A"], exclude=True)` drops segments
 attributed to A and retains matching segments with no speaker ID.
 
+### Export the store
+
+```bash
+slower-whisper store export --store project.db --format csv --output reports/review.csv
+slower-whisper store export --store project.db --query "planning" --output reports/notes.jsonl
+slower-whisper store export --store project.db --format parquet --output reports/entries.parquet
+```
+
+The CLI streams all matching entries, including matches beyond the first
+10,000. JSON Lines and CSV also work on standard output. Parquet requires
+an output file and a separate `pyarrow` install. It writes batches of at
+most 1,024 rows with the same schema for empty and populated tables.
+Each file replaces its destination only after the writer finishes. Choose
+a different path from the database, its journals and your original transcripts.
+
+In Python, `export_jsonl` and `export_parquet` export all rows by default.
+An explicit `StoreQuery` still selects a page using `limit` and `offset`.
+`export(options=ExportOptions(...))` also works without a query. Explicit
+options include stored transcript annotations in JSON and JSON Lines hits
+by default. Set `include_annotations=False` to omit them. Use `include_words`
+or `include_audio_state` to request the other nested fields. CSV and Parquet
+use flat columns. A legacy call to `export()` still returns a list in memory.
+All of these exports contain the original text. Keep them private.
+
 ## Command: `slower-whisper cache`
 
 Inspect [model, sample and enrichment caches](MODEL_CACHE.md) before clearing them.

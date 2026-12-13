@@ -316,14 +316,19 @@ jobs:
           sudo apt-get install -y ffmpeg libsndfile1
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        run: uv sync --locked --extra dev
+
+      - name: Include Parquet in the coverage report
+        if: matrix.python-version == '3.12'
+        run: |
+          uv pip install --python .venv/bin/python --only-binary :all: pyarrow==21.0.0
 
       - name: Prepare verified model inputs
         uses: ./.github/actions/test-models
 
       - name: Run tests with coverage
         run: |
-          uv run pytest \
+          uv run --no-sync pytest \
             --cov=transcription \
             --cov-report=xml \
             --cov-report=term-missing \

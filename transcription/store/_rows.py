@@ -60,16 +60,24 @@ def entries(
 
 
 def hits(
-    connection: sqlite3.Connection, query: StoreQuery, *, unlimited: bool = False
+    connection: sqlite3.Connection,
+    selection: Selection,
+    *,
+    unlimited: bool = False,
+    annotations: bool = False,
+    words: bool = False,
+    audio: bool = True,
 ) -> Iterator[SegmentHit]:
-    for row in select(query).rows(connection, unlimited=unlimited):
+    for row in selection.rows(
+        connection, unlimited=unlimited, annotations=annotations, words=words, audio=audio
+    ):
         state = None
-        if row["audio_state_json"]:
+        if audio and row["audio_state_json"]:
             try:
                 state = json.loads(row["audio_state_json"])
             except json.JSONDecodeError:
                 pass
-        yield {
+        hit: SegmentHit = {
             "segment_id": row["segment_id"],
             "transcript_id": row["transcript_id"],
             "segment_index": row["segment_index"],
@@ -84,3 +92,8 @@ def hits(
             "snippet": row["snippet"],
             "audio_state": state,
         }
+        if annotations and row["annotations_json"]:
+            hit["annotations"] = json.loads(row["annotations_json"])
+        if words:
+            hit["words"] = json.loads(row["words_json"] or "[]")
+        yield hit

@@ -239,6 +239,7 @@ def exercise(
                 "test_store_blank_text.py",
                 "test_store_ingestion.py",
                 "test_store_queries.py",
+                "test_store_exports.py",
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",
                 "test_cli_confirmations.py",
@@ -430,6 +431,23 @@ def exercise(
             )
             if len(selections) != 1:
                 raise RuntimeError("Installed benchmark tracks used different smoke inputs")
+
+            # Add the optional columnar writer only after testing the unmodified base path.
+            install("pyarrow==21.0.0")
+            arrow = shutil.copy(ROOT / "tests/test_store_parquet.py", work)
+            run(
+                isolated,
+                "-I",
+                "-m",
+                "pytest",
+                "-q",
+                "--tb=short",
+                "-p",
+                "no:cacheprovider",
+                "--junitxml",
+                results / f"{label}-parquet.xml",
+                arrow,
+            )
 
 
 def main() -> None:
