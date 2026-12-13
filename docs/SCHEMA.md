@@ -301,6 +301,20 @@ as silence while another member is still active. Member IDs and text retain thei
 input order. A single indivisible unit may exceed the configured hard duration
 limit; it is kept in its own chunk.
 
+When generating chunks, `build_chunks` uses turns that cover every segment
+exactly once in transcript order. If a turn has no text, the builder joins
+its cited passages before estimating its size. A partial set of speaker
+labels can leave speech outside those turns. For incomplete or out-of-order
+turn references the builder uses the original segments for the whole
+recording. It leaves the saved turn descriptions alone. Segment IDs must
+be unique nonnegative integers.
+
+The token estimate counts whitespace-separated words across the candidate
+chunk, multiplies by 1.3 and rounds down once. A single turn or segment can
+exceed the target. The builder keeps that unit intact. A pause threshold of
+zero lets the builder split at the target without waiting for a gap. Rebuild
+saved chunks and any downstream index together if you change the grouping.
+
 ### Chunk Shape
 
 ```json
