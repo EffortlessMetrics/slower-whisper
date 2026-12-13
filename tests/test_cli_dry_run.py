@@ -182,6 +182,23 @@ def test_compressed_media_duration_from_ffprobe(paths, capsys):
     assert not paths.json_dir.exists() and not paths.norm_dir.exists()
 
 
+@pytest.mark.parametrize("preview_only", [False, True])
+def test_bad_file_selection_never_processes_the_directory(paths, capsys, preview_only):
+    good = _json(paths, "meeting")
+    outside = paths.root / good.name
+    outside.write_bytes(good.read_bytes())
+    linked = good.with_name("linked.json")
+    linked.symlink_to(outside)
+    before = _snapshot(paths.root)
+    for choice in ("missing.json", "meeting.txt", str(outside), str(linked), "../meeting.json"):
+        command = ["enrich", "--root", str(paths.root), "--file", choice]
+        if preview_only:
+            command.append("--dry-run")
+        assert cli.main(command) == 1
+        assert "--file" in capsys.readouterr().err
+        assert _snapshot(paths.root) == before
+
+
 def test_enrich_distinguishes_new_audio_skips_and_metadata_updates(paths, capsys):
     for name in ("new", "old"):
         _wav(paths.norm_dir / f"{name}.wav", 1.5)

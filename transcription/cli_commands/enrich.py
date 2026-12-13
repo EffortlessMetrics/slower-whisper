@@ -23,6 +23,13 @@ def build_enrich_parser(
         help="Project root.",
     )
     p_enrich.add_argument(
+        "--file",
+        dest="enrich_file",
+        type=Path,
+        metavar="JSON",
+        help="Enrich one transcript in the project's whisper_json directory.",
+    )
+    p_enrich.add_argument(
         "--dry-run",
         action="store_true",
         help="Preview input files, planned work and estimated audio duration without writing files or loading models.",

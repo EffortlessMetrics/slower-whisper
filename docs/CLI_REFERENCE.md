@@ -134,6 +134,11 @@ slower-whisper transcribe --config config/transcribe.json --language en
 
 Use transcripts from `whisper_json/`. A matching WAV in `input_audio/` is required for new audio measurements. You can add text annotations or reuse existing audio measurements after removing the WAV.
 
+To update one transcript in place, pass its filename, its `whisper_json/` path
+relative to the project, or its full path inside that directory. A missing
+file, a symlink or a path outside the directory stops the command. The usual
+skip rules apply. Use `--no-skip-existing` to recalculate existing features.
+
 ```bash
 slower-whisper enrich --help
 ```
@@ -143,6 +148,7 @@ slower-whisper enrich --help
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--root PATH` | `.` | Project root |
+| `--file JSON` | All project transcripts | Preview or enrich just the selected transcript |
 | `--dry-run` | Off | List planned work, skips, failures and estimated audio duration without writing outputs |
 | `--config FILE` | `None` | Enrichment [configuration](CONFIGURATION.md#configuration-file-formats) as JSON or YAML |
 | `--cache / --no-cache` | Off | [Reuse derived measurements](CONFIGURATION.md#reuse-segment-measurements) on disk. To revisit complete transcripts also pass `--no-skip-existing` |
@@ -175,6 +181,9 @@ slower-whisper enrich
 
 # Prosody only
 slower-whisper enrich --no-enable-emotion
+
+# Preview one recording in a different project
+slower-whisper enrich --root project --file whisper_json/test.json --no-enable-emotion --dry-run
 
 # Categorical emotion on GPU
 slower-whisper enrich --enable-categorical-emotion --device cuda

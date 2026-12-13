@@ -292,7 +292,7 @@ Interpretation: Sarcastic or frustrated
 slower-whisper enrich --device cuda
 ```
 
-**2. Disable emotion (prosody-only is 10x faster):**
+**2. Disable emotion to skip emotion model inference**
 ```bash
 slower-whisper enrich --no-enable-emotion
 ```
@@ -449,10 +449,8 @@ slower-whisper transcribe
 
 ### Transcription is very slow on CPU
 
-**Expected:**
-- CPU is 5-10x slower than GPU
-- Large models are slowest
-- This is normal behavior
+Performance depends on the processor, model size and compute type.
+Compare the same recording and settings when measuring a change.
 
 **Solutions:**
 
@@ -587,10 +585,9 @@ with open('whisper_json/file.json') as f:
 - Look for error messages during enrichment
 - Check if features were disabled
 
-**3. Re-run enrichment with overwrite:**
+**3. Recalculate existing features in one transcript**
 ```bash
-slower-whisper enrich --file whisper_json/file.json
-# (overwrites by default unless --skip-existing used)
+slower-whisper enrich --file whisper_json/file.json --no-skip-existing
 ```
 
 ---
