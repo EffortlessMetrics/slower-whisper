@@ -21,20 +21,21 @@ Example:
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import logging
 import os
 import sqlite3
+import threading
 import time
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ._ingest import insert_document, read_document
 from .schema import CHECK_SCHEMA_VERSION_SQL, SCHEMA_V1, SCHEMA_VERSION
 from .types import (
     ActionItem,
@@ -120,9 +121,14 @@ class SQLiteConversationStore:
         """
         self._path = Path(db_path) if db_path else get_default_store_path()
         self._conn: sqlite3.Connection | None = None
-        # Auto-connect for backward compatibility
-        self._connect()
-        self._init_schema()
+        self._write_lock = threading.RLock()
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._connect()
+            self._init_schema()
+        except BaseException:
+            self.close()
+            raise
 
     @classmethod
     def open(cls, path: str | Path, create: bool = True) -> SQLiteConversationStore:
@@ -205,16 +211,19 @@ class SQLiteConversationStore:
         if self._conn is None:
             raise StoreError("Store not connected")
 
-        cursor = self._conn.cursor()
-        try:
-            cursor.execute("BEGIN")
-            yield cursor
-            cursor.execute("COMMIT")
-        except Exception:
-            cursor.execute("ROLLBACK")
-            raise
-        finally:
-            cursor.close()
+        with self._write_lock:
+            cursor = self._conn.cursor()
+            try:
+                cursor.execute("BEGIN IMMEDIATE")
+                try:
+                    yield cursor
+                    cursor.execute("COMMIT")
+                except BaseException:
+                    if self._conn.in_transaction:
+                        cursor.execute("ROLLBACK")
+                    raise
+            finally:
+                cursor.close()
 
     @property
     def path(self) -> Path:
@@ -249,282 +258,15 @@ class SQLiteConversationStore:
         transcript_json: Path | str,
         options: IngestOptions | None = None,
     ) -> IngestResult:
-        """Ingest a transcript JSON file into the store.
-
-        Parses the transcript JSON and inserts all segments, speakers,
-        turns, and annotations into the database. Creates a provenance
-        receipt for tracking.
-
-        Args:
-            transcript_json: Path to transcript JSON file.
-            options: Ingestion options (defaults to IngestOptions()).
-
-        Returns:
-            IngestResult with operation summary.
-
-        Raises:
-            FileNotFoundError: If transcript file doesn't exist.
-            DuplicateError: If transcript already exists and skip_duplicates=False.
-            IngestError: If transcript format is invalid.
-        """
-        start_time = time.perf_counter_ns()
+        """Import a JSON transcript with optional deterministic duplicate handling."""
+        start_ns = time.perf_counter_ns()
+        path = Path(transcript_json)
         options = options or IngestOptions()
-        transcript_path = Path(transcript_json)
-
-        if not transcript_path.exists():
-            raise FileNotFoundError(f"Transcript not found: {transcript_path}")
-
-        # Generate receipt ID
-        receipt_id = str(uuid.uuid4())
-
-        # Load transcript JSON
-        try:
-            with open(transcript_path, encoding="utf-8") as f:
-                data = json.load(f)
-        except json.JSONDecodeError as e:
-            raise IngestError(f"Invalid JSON in {transcript_path}: {e}") from e
-
-        # Generate or derive transcript ID
-        if options.generate_transcript_id:
-            transcript_id = str(uuid.uuid4())
-        else:
-            # Hash the file name for deterministic ID
-            file_name = data.get("file", data.get("file_name", str(transcript_path)))
-            transcript_id = hashlib.sha256(file_name.encode()).hexdigest()[:16]
-
-        # Check for duplicates
-        if self._transcript_exists(transcript_id):
-            if options.skip_duplicates:
-                duration_ms = (time.perf_counter_ns() - start_time) // 1_000_000
-                return IngestResult(
-                    transcript_id=transcript_id,
-                    status="skipped",
-                    receipt_id=receipt_id,
-                    duration_ms=duration_ms,
-                )
-            else:
-                raise DuplicateError(transcript_id)
-
-        # Extract data from JSON
-        file_name = data.get("file", data.get("file_name", ""))
-        language = data.get("language", "")
-        segments = data.get("segments", [])
-        speakers = data.get("speakers", [])
-        turns = data.get("turns", [])
-        annotations = data.get("annotations", {})
-        meta = data.get("meta", {})
-        schema_version = data.get("schema_version", 1)
-
-        # Calculate summary stats
-        word_count = sum(len(s.get("text", "").split()) for s in segments)
-        duration_seconds = max((s.get("end", 0) for s in segments), default=0)
-        speaker_ids = set()
-        for seg in segments:
-            speaker = seg.get("speaker")
-            if isinstance(speaker, dict):
-                sid = speaker.get("id")
-                if sid:
-                    speaker_ids.add(sid)
-            elif speaker:
-                speaker_ids.add(speaker)
-
-        try:
-            with self._transaction() as cursor:
-                # Insert transcript record
-                cursor.execute(
-                    """
-                    INSERT INTO transcripts (
-                        transcript_id, file_name, language, duration_seconds,
-                        word_count, segment_count, speaker_count,
-                        meta_json, annotations_json, source_path, source_schema_version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        transcript_id,
-                        file_name,
-                        language,
-                        duration_seconds,
-                        word_count,
-                        len(segments),
-                        len(speaker_ids),
-                        json.dumps(meta) if meta else None,
-                        json.dumps(annotations) if annotations else None,
-                        options.source_path or str(transcript_path),
-                        schema_version,
-                    ),
-                )
-
-                # Insert segments
-                for seg in segments:
-                    speaker = seg.get("speaker")
-                    speaker_id = None
-                    speaker_confidence = None
-                    if isinstance(speaker, dict):
-                        speaker_id = speaker.get("id")
-                        speaker_confidence = speaker.get("confidence")
-                    elif speaker:
-                        speaker_id = speaker
-
-                    audio_state = seg.get("audio_state")
-                    audio_state_json = (
-                        json.dumps(audio_state)
-                        if audio_state and options.store_audio_state
-                        else None
-                    )
-
-                    cursor.execute(
-                        """
-                        INSERT INTO segments (
-                            transcript_id, segment_index, start_time, end_time,
-                            text, speaker_id, speaker_confidence, tone, audio_state_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            transcript_id,
-                            seg.get("id", 0),
-                            seg.get("start", 0.0),
-                            seg.get("end", 0.0),
-                            seg.get("text", ""),
-                            speaker_id,
-                            speaker_confidence,
-                            seg.get("tone"),
-                            audio_state_json,
-                        ),
-                    )
-
-                    segment_db_id = cursor.lastrowid
-
-                    # Insert words if present and requested
-                    if options.store_words:
-                        words = seg.get("words", [])
-                        for word_idx, word in enumerate(words):
-                            cursor.execute(
-                                """
-                                INSERT INTO words (
-                                    segment_id, word_index, word, start_time, end_time,
-                                    probability, speaker_id
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                                """,
-                                (
-                                    segment_db_id,
-                                    word_idx,
-                                    word.get("word", ""),
-                                    word.get("start", 0.0),
-                                    word.get("end", 0.0),
-                                    word.get("probability"),
-                                    word.get("speaker"),
-                                ),
-                            )
-
-                # Insert speakers
-                for speaker in speakers:
-                    cursor.execute(
-                        """
-                        INSERT INTO speakers (
-                            transcript_id, speaker_id, label, total_speech_time, num_segments
-                        ) VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (
-                            transcript_id,
-                            speaker.get("id", ""),
-                            speaker.get("label"),
-                            speaker.get("total_speech_time"),
-                            speaker.get("num_segments"),
-                        ),
-                    )
-
-                # Insert turns
-                for turn in turns:
-                    cursor.execute(
-                        """
-                        INSERT INTO turns (
-                            transcript_id, turn_id, speaker_id, start_time, end_time,
-                            text, segment_ids_json, metadata_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            transcript_id,
-                            turn.get("id", ""),
-                            turn.get("speaker_id", turn.get("speaker", "")),
-                            turn.get("start", 0.0),
-                            turn.get("end", 0.0),
-                            turn.get("text", ""),
-                            json.dumps(turn.get("segment_ids", [])),
-                            json.dumps(turn.get("metadata", {})),
-                        ),
-                    )
-
-                # Extract and insert action items from annotations
-                action_item_count = 0
-                if options.extract_annotations and annotations:
-                    semantic = annotations.get("semantic", {})
-                    actions = semantic.get("actions", [])
-                    for action in actions:
-                        cursor.execute(
-                            """
-                            INSERT INTO action_items (
-                                transcript_id, text, assignee, priority, confidence,
-                                segment_ids_json, pattern
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                transcript_id,
-                                action.get("text", ""),
-                                action.get("speaker_id"),
-                                action.get("priority"),
-                                action.get("confidence", 1.0),
-                                json.dumps(action.get("segment_ids", [])),
-                                action.get("pattern"),
-                            ),
-                        )
-                        action_item_count += 1
-
-                # Create receipt
-                duration_ms = (time.perf_counter_ns() - start_time) // 1_000_000
-                cursor.execute(
-                    """
-                    INSERT INTO receipts (
-                        receipt_id, transcript_id, operation, status, source,
-                        options_json, result_json, duration_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        receipt_id,
-                        transcript_id,
-                        "ingest",
-                        "success",
-                        str(transcript_path),
-                        json.dumps(
-                            {
-                                "skip_duplicates": options.skip_duplicates,
-                                "store_words": options.store_words,
-                                "store_audio_state": options.store_audio_state,
-                            }
-                        ),
-                        json.dumps(
-                            {
-                                "segment_count": len(segments),
-                                "word_count": word_count,
-                                "speaker_count": len(speaker_ids),
-                                "action_item_count": action_item_count,
-                            }
-                        ),
-                        duration_ms,
-                    ),
-                )
-
-        except sqlite3.Error as e:
-            raise IngestError(f"Database error during ingest: {e}") from e
-
-        return IngestResult(
-            transcript_id=transcript_id,
-            status="success",
-            receipt_id=receipt_id,
-            segment_count=len(segments),
-            word_count=word_count,
-            speaker_count=len(speaker_ids),
-            action_item_count=action_item_count,
-            duration_ms=duration_ms,
+        return self._insert(
+            read_document(path),
+            str(path),
+            replace(options, source_path=options.source_path or str(path)),
+            start_ns,
         )
 
     def ingest_transcript(
@@ -532,229 +274,15 @@ class SQLiteConversationStore:
         transcript: Transcript,
         options: IngestOptions | None = None,
     ) -> IngestResult:
-        """Ingest a Transcript object directly into the store.
+        """Import an in-memory transcript without mutating it or writing a temporary file."""
+        from ..writers import transcript_to_dict
 
-        Alternative to ingest() that accepts an in-memory Transcript
-        object instead of reading from a JSON file.
-
-        Args:
-            transcript: Transcript object to ingest.
-            options: Ingestion options.
-
-        Returns:
-            IngestResult with operation summary.
-        """
-        start_time = time.perf_counter_ns()
-        options = options or IngestOptions()
-        receipt_id = str(uuid.uuid4())
-
-        # Generate or derive transcript ID
-        if options.generate_transcript_id:
-            transcript_id = str(uuid.uuid4())
-        else:
-            transcript_id = hashlib.sha256(transcript.file_name.encode()).hexdigest()[:16]
-
-        # Check for duplicates
-        if self._transcript_exists(transcript_id):
-            if options.skip_duplicates:
-                duration_ms = (time.perf_counter_ns() - start_time) // 1_000_000
-                return IngestResult(
-                    transcript_id=transcript_id,
-                    status="skipped",
-                    receipt_id=receipt_id,
-                    duration_ms=duration_ms,
-                )
-            else:
-                raise DuplicateError(transcript_id)
-
-        # Calculate summary stats
-        word_count = transcript.word_count()
-        speaker_ids = set(transcript.speaker_ids())
-
-        try:
-            with self._transaction() as cursor:
-                # Insert transcript record
-                cursor.execute(
-                    """
-                    INSERT INTO transcripts (
-                        transcript_id, file_name, language, duration_seconds,
-                        word_count, segment_count, speaker_count,
-                        meta_json, annotations_json, source_path, source_schema_version
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        transcript_id,
-                        transcript.file_name,
-                        transcript.language,
-                        transcript.duration,
-                        word_count,
-                        len(transcript.segments),
-                        len(speaker_ids),
-                        json.dumps(transcript.meta) if transcript.meta else None,
-                        json.dumps(transcript.annotations) if transcript.annotations else None,
-                        options.source_path,
-                        2,  # Transcript objects are schema v2
-                    ),
-                )
-
-                # Insert segments
-                for seg in transcript.segments:
-                    speaker_id = None
-                    speaker_confidence = None
-                    if seg.speaker is not None:
-                        speaker_id = seg.speaker.get("id")
-                        speaker_confidence = seg.speaker.get("confidence")
-
-                    audio_state_json = (
-                        json.dumps(seg.audio_state)
-                        if seg.audio_state and options.store_audio_state
-                        else None
-                    )
-
-                    cursor.execute(
-                        """
-                        INSERT INTO segments (
-                            transcript_id, segment_index, start_time, end_time,
-                            text, speaker_id, speaker_confidence, tone, audio_state_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            transcript_id,
-                            seg.id,
-                            seg.start,
-                            seg.end,
-                            seg.text,
-                            speaker_id,
-                            speaker_confidence,
-                            seg.tone,
-                            audio_state_json,
-                        ),
-                    )
-
-                    segment_db_id = cursor.lastrowid
-
-                    # Insert words if present
-                    if options.store_words and seg.words:
-                        for word_idx, word in enumerate(seg.words):
-                            cursor.execute(
-                                """
-                                INSERT INTO words (
-                                    segment_id, word_index, word, start_time, end_time,
-                                    probability, speaker_id
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                                """,
-                                (
-                                    segment_db_id,
-                                    word_idx,
-                                    word.word,
-                                    word.start,
-                                    word.end,
-                                    word.probability,
-                                    word.speaker,
-                                ),
-                            )
-
-                # Insert speakers
-                if transcript.speakers:
-                    for speaker in transcript.speakers:
-                        cursor.execute(
-                            """
-                            INSERT INTO speakers (
-                                transcript_id, speaker_id, label, total_speech_time, num_segments
-                            ) VALUES (?, ?, ?, ?, ?)
-                            """,
-                            (
-                                transcript_id,
-                                speaker.get("id", ""),
-                                speaker.get("label"),
-                                speaker.get("total_speech_time"),
-                                speaker.get("num_segments"),
-                            ),
-                        )
-
-                # Insert turns
-                if transcript.turns:
-                    for turn in transcript.turns:
-                        if hasattr(turn, "to_dict"):
-                            turn_dict = turn.to_dict()
-                        else:
-                            turn_dict = turn
-
-                        cursor.execute(
-                            """
-                            INSERT INTO turns (
-                                transcript_id, turn_id, speaker_id, start_time, end_time,
-                                text, segment_ids_json, metadata_json
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                transcript_id,
-                                turn_dict.get("id", ""),
-                                turn_dict.get("speaker_id", ""),
-                                turn_dict.get("start", 0.0),
-                                turn_dict.get("end", 0.0),
-                                turn_dict.get("text", ""),
-                                json.dumps(turn_dict.get("segment_ids", [])),
-                                json.dumps(turn_dict.get("metadata", {})),
-                            ),
-                        )
-
-                # Extract action items from annotations
-                action_item_count = 0
-                if options.extract_annotations and transcript.annotations:
-                    semantic = transcript.annotations.get("semantic", {})
-                    actions = semantic.get("actions", [])
-                    for action in actions:
-                        cursor.execute(
-                            """
-                            INSERT INTO action_items (
-                                transcript_id, text, assignee, priority, confidence,
-                                segment_ids_json, pattern
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                transcript_id,
-                                action.get("text", ""),
-                                action.get("speaker_id"),
-                                action.get("priority"),
-                                action.get("confidence", 1.0),
-                                json.dumps(action.get("segment_ids", [])),
-                                action.get("pattern"),
-                            ),
-                        )
-                        action_item_count += 1
-
-                # Create receipt
-                duration_ms = (time.perf_counter_ns() - start_time) // 1_000_000
-                cursor.execute(
-                    """
-                    INSERT INTO receipts (
-                        receipt_id, transcript_id, operation, status, source,
-                        duration_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        receipt_id,
-                        transcript_id,
-                        "ingest",
-                        "success",
-                        transcript.file_name,
-                        duration_ms,
-                    ),
-                )
-
-        except sqlite3.Error as e:
-            raise IngestError(f"Database error during ingest: {e}") from e
-
-        return IngestResult(
-            transcript_id=transcript_id,
-            status="success",
-            receipt_id=receipt_id,
-            segment_count=len(transcript.segments),
-            word_count=word_count,
-            speaker_count=len(speaker_ids),
-            action_item_count=action_item_count,
-            duration_ms=duration_ms,
+        start_ns = time.perf_counter_ns()
+        return self._insert(
+            transcript_to_dict(transcript),
+            transcript.file_name,
+            options or IngestOptions(),
+            start_ns,
         )
 
     def ingest_file(
@@ -763,46 +291,50 @@ class SQLiteConversationStore:
         tags: list[str] | None = None,
         on_duplicate: DuplicateHandling = DuplicateHandling.SKIP,
     ) -> int:
-        """Ingest a transcript JSON file into the store (legacy API).
+        """Import by recording name and return the number of inserted segments.
 
-        This is the legacy ingestion method for backward compatibility.
-        New code should use ingest() instead.
-
-        Args:
-            json_path: Path to the transcript JSON file
-            tags: Optional tags to apply (not used in new schema)
-            on_duplicate: How to handle duplicate entries
-
-        Returns:
-            Number of segments ingested
-
-        Raises:
-            FileNotFoundError: If the JSON file doesn't exist
-            ValueError: If on_duplicate is ERROR and duplicates exist
+        Replacing refreshes the recording's segments, actions, tags and related
+        rows together. Failed imports leave the previous recording intact.
         """
+        start_ns = time.perf_counter_ns()
+        policy = DuplicateHandling(on_duplicate)
         options = IngestOptions(
-            skip_duplicates=(on_duplicate == DuplicateHandling.SKIP),
-            generate_transcript_id=False,  # Use deterministic IDs for legacy
+            skip_duplicates=policy == DuplicateHandling.SKIP,
+            generate_transcript_id=False,
+            source_path=str(json_path),
         )
-
         try:
-            result = self.ingest(json_path, options)
-            return result.segment_count
-        except DuplicateError as e:
-            if on_duplicate == DuplicateHandling.ERROR:
-                raise ValueError(f"Entries already exist for source file: {json_path.name}") from e
-            return 0
+            result = self._insert(
+                read_document(Path(json_path)),
+                str(json_path),
+                options,
+                start_ns,
+                replace_existing=policy == DuplicateHandling.REPLACE,
+                tags=tags,
+            )
+        except DuplicateError as exc:
+            raise ValueError(f"Entries already exist for source file: {json_path.name}") from exc
+        return result.segment_count
 
-    def _transcript_exists(self, transcript_id: str) -> bool:
-        """Check if a transcript exists in the store."""
-        if self._conn is None:
-            raise StoreError("Store not connected")
-
-        cursor = self._conn.execute(
-            "SELECT 1 FROM transcripts WHERE transcript_id = ?",
-            (transcript_id,),
-        )
-        return cursor.fetchone() is not None
+    def _insert(
+        self,
+        data: dict[str, Any],
+        source: str,
+        options: IngestOptions,
+        start_ns: int,
+        *,
+        replace_existing: bool = False,
+        tags: list[str] | None = None,
+    ) -> IngestResult:
+        try:
+            with self._transaction() as cursor:
+                return insert_document(
+                    cursor, data, source, options, start_ns, replace=replace_existing, tags=tags
+                )
+        except sqlite3.Error as exc:
+            raise IngestError(f"Database error during ingest: {exc}") from exc
+        except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+            raise IngestError(f"Invalid transcript data in {source}: {exc}") from exc
 
     # =========================================================================
     # Search
@@ -1594,7 +1126,10 @@ class SQLiteConversationStore:
                 (SELECT COUNT(*) FROM transcripts) as transcript_count,
                 (SELECT COUNT(*) FROM segments) as segment_count,
                 (SELECT COALESCE(SUM(word_count), 0) FROM transcripts) as word_count,
-                (SELECT COUNT(DISTINCT speaker_id) FROM speakers) as speaker_count,
+                (SELECT COUNT(*) FROM (
+                    SELECT speaker_id FROM speakers
+                    UNION SELECT speaker_id FROM segments WHERE speaker_id IS NOT NULL
+                )) as speaker_count,
                 (SELECT COUNT(*) FROM action_items) as action_item_count,
                 (SELECT COUNT(*) FROM action_items WHERE status = 'open') as open_action_items,
                 (SELECT COUNT(*) FROM action_items WHERE status = 'completed') as completed_action_items,

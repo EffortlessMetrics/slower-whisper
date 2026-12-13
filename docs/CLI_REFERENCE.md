@@ -321,6 +321,32 @@ Use `--embed` only with `sentence-transformers` installed. The selected
 embedding model may need a download. The default command requires neither
 embeddings nor a provider. Keep the output private like the input transcript.
 
+## Command: `slower-whisper store`
+
+Keep a searchable SQLite copy of local transcripts. Use a separate database
+for a new project. A store, its journal files and its exports contain private
+transcript data. They are unencrypted.
+
+```bash
+slower-whisper store ingest whisper_json/call.json --store project.db --tags planning,review
+slower-whisper store stats --store project.db --format json
+```
+
+The CLI identifies a recording by the file name **inside** its transcript.
+The default `--on-duplicate skip` preserves the earlier entry. Use `error`
+to fail on duplicates. Use `replace` only to refresh that recording, its
+words, tags, turns and actions. This resets the completion state of the
+previous actions. The update and its import receipt commit together. A
+failed import leaves the previous recording searchable. Segment IDs must
+be nonnegative integers. Segment and word times must be finite, nonnegative
+and ordered within each interval. Legacy entries without timestamps use
+zero, and missing segment IDs default to their position in the file.
+
+Use the original private transcripts for indexing. Redacted exports use
+the same generic recording name. In Python, `ingest` and `ingest_transcript`
+generate separate IDs by default. Pass
+`IngestOptions(generate_transcript_id=False)` to match the CLI identity rule.
+
 ## Command: `slower-whisper cache`
 
 Inspect model, sample and enrichment caches. Stop active jobs before clearing their caches. Clearing a cache leaves transcript outputs in place.
