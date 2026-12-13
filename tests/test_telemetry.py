@@ -301,8 +301,7 @@ class TestRunDoctor:
             None,
         )
         assert python_check is not None
-        # We're running on Python 3.10+, so should pass
-        assert python_check.status in (CheckStatus.PASS, CheckStatus.WARN)
+        assert python_check.status == CheckStatus.PASS
 
     def test_run_doctor_checks_platform(self) -> None:
         """run_doctor should include platform info."""

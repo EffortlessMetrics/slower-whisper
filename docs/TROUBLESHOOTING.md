@@ -18,6 +18,19 @@ Common issues and solutions for slower-whisper transcription and audio enrichmen
 
 ## Installation Issues
 
+Run `slower-whisper doctor` in the environment that runs the CLI. Use
+`slower-whisper doctor --json` for individual results. The package requires
+Python 3.12 through 3.14. The NumPy range applies to audio enrichment.
+
+The cache check looks for nonempty files together in a single snapshot.
+It counts each Whisper or emotion repository once. A warning on a fresh
+installation is normal until Whisper downloads a model. Use
+`slower-whisper cache --show` to locate the files. The check does not fetch,
+hash or load weights. A private model directory outside the managed cache
+will not appear in the count. The separate Hub and diarization counts describe
+repositories with weight files. To confirm a model works, transcribe a short
+recording with that model.
+
 ### "Command 'ffmpeg' not found"
 
 **Problem:** ffmpeg is not installed or not on PATH
