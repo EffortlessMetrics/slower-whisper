@@ -12,10 +12,11 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from ._batch_plan import audio_requested, check_audio_result
 from .api import enrich_transcript
 from .config import EnrichmentConfig
 from .exceptions import ConfigurationError, EnrichmentError
-from .service_serialization import _transcript_to_dict
+from .service_serialization import transcript_response
 from .service_settings import MAX_AUDIO_SIZE_MB, MAX_TRANSCRIPT_SIZE_MB
 from .service_validation import (
     safe_audio_suffix,
@@ -40,7 +41,8 @@ router = APIRouter()
     summary="Enrich transcript with audio features",
     description=(
         "Upload a transcript JSON and corresponding audio WAV to add "
-        "prosodic and emotional features extracted from the audio waveform."
+        "prosodic and emotional features extracted from the audio waveform. "
+        "Preserve supplied word alignments. Check extraction_status for partial results."
     ),
     tags=["Enrichment"],
     response_model=None,
@@ -95,7 +97,7 @@ async def enrich_audio(
     Raises:
         400: Invalid transcript JSON or configuration
         422: Validation error in request parameters
-        500: Internal enrichment error
+        500: Internal error or no requested measurement succeeded
     """
     # Validate device
     if device not in ("cuda", "cpu"):
@@ -173,8 +175,10 @@ async def enrich_audio(
                 audio_path=audio_path,
                 config=config,
             )
+            if audio_requested(config):
+                check_audio_result(enriched)
             logger.info(
-                "Enrichment completed successfully: %d segments processed",
+                "Enrichment completed: %d segments processed",
                 len(enriched.segments),
             )
         except ConfigurationError as e:
@@ -199,8 +203,4 @@ async def enrich_audio(
                 detail="Unexpected error during enrichment",
             ) from e
 
-        # Convert to dict and return
-        return JSONResponse(
-            content=_transcript_to_dict(enriched),
-            status_code=200,
-        )
+        return await run_in_threadpool(transcript_response, enriched, include_words=True)

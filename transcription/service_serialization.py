@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .models import SCHEMA_VERSION, Transcript
 from .writers import _to_dict
+
+if TYPE_CHECKING:
+    from fastapi.responses import JSONResponse
+
+
+def transcript_response(transcript: Transcript, *, include_words: bool) -> JSONResponse:
+    """Project and encode the complete result on the caller's worker thread."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(content=_transcript_to_dict(transcript, include_words=include_words))
 
 
 def _word_to_dict(word: Any) -> dict[str, Any]:
@@ -62,7 +72,7 @@ def _segment_to_dict(seg: Any, *, include_words: bool) -> dict[str, Any]:
         "audio_state": seg.audio_state,
     }
 
-    if include_words and getattr(seg, "words", None):
+    if include_words and getattr(seg, "words", None) is not None:
         d["words"] = [_word_to_dict(w) for w in seg.words]
 
     return d

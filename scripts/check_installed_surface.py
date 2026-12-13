@@ -350,6 +350,7 @@ def exercise(
             checks.mkdir()
             (work / "pytest.ini").write_text(
                 "[pytest]\nmarkers =\n    smoke: CPU ASR\n    timeout: test deadline\n"
+                "    integration: multiple product boundaries\n"
             )
             for test in tests:
                 shutil.copy(ROOT / "tests" / test, checks)
@@ -441,10 +442,15 @@ def exercise(
             if len(selections) != 1:
                 raise RuntimeError("Installed benchmark tracks used different smoke inputs")
 
-        if profile == "base":
-            # Test this optional writer after the base checks, even without a real ASR model.
-            install("pyarrow==22.0.0" if python == "3.14" else "pyarrow==21.0.0")
-            arrow = shutil.copy(ROOT / "tests/test_store_parquet.py", work)
+        # Exercise optional combinations only after the original profile passes unaided.
+        if profile in ("base", "api"):
+            if profile == "base":
+                install("pyarrow==22.0.0" if python == "3.14" else "pyarrow==21.0.0")
+                extra, module = "parquet", "test_store_parquet.py"
+            else:
+                install(f"{artifact}[api,enrich-prosody]")
+                extra, module = "prosody", "test_service_enrichment.py"
+            check = shutil.copy(ROOT / "tests" / module, work / "tests")
             run(
                 isolated,
                 "-I",
@@ -452,11 +458,13 @@ def exercise(
                 "pytest",
                 "-q",
                 "--tb=short",
+                "--strict-markers",
                 "-p",
                 "no:cacheprovider",
                 "--junitxml",
-                results / f"{label}-parquet.xml",
-                arrow,
+                results / f"{label}-{extra}.xml",
+                *([] if real else ["-m", "not smoke"]),
+                check,
             )
 
 

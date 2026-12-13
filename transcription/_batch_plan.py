@@ -107,7 +107,7 @@ def _total_audio_failure(transcript: Transcript) -> str | None:
 
 
 def check_audio_result(transcript: Transcript) -> None:
-    """Reject a failed audio pass before a file writer replaces its input."""
+    """Reject a wholly failed audio pass before writing a file or returning a result."""
     reason = _total_audio_failure(transcript)
     if reason is not None:
         raise EnrichmentError(f"No audio measurements succeeded. Original JSON unchanged. {reason}")

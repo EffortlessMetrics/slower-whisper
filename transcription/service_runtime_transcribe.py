@@ -24,7 +24,7 @@ from .exceptions import (
     TranscriptionError,
 )
 from .service_errors import create_error_response
-from .service_serialization import _transcript_to_dict
+from .service_serialization import transcript_response
 from .service_settings import HTTP_413_TOO_LARGE, MAX_AUDIO_SIZE_MB
 from .service_validation import safe_audio_suffix as _safe_audio_suffix
 from .source_identity import safe_source_name
@@ -249,10 +249,6 @@ async def transcribe_audio(
         transcript.meta = dict(transcript.meta or {})
         transcript.meta["audio_file"] = source_name
 
-        return JSONResponse(
-            content=_transcript_to_dict(
-                transcript,
-                include_words=config.word_timestamps,
-            ),
-            status_code=200,
+        return await run_in_threadpool(
+            transcript_response, transcript, include_words=config.word_timestamps
         )
