@@ -132,6 +132,167 @@ def test_invalid_budget_is_rejected_even_on_empty_input(limit):
         RAGExporter(RAGExporterConfig(max_chunk_tokens=limit)).export(Transcript("empty", "en", []))
 
 
+class CharacterTokenizer:
+    @staticmethod
+    def encode(text, *, add_special_tokens=True, truncation=False, verbose=False):
+        assert add_special_tokens and not truncation and not verbose
+        return [1, *(ord(char) for char in text if not char.isspace()), 2]
+
+
+class ShortEncoder:
+    """Count a character per token and cut the suffix like a short text transformer."""
+
+    max_seq_length = 9
+    default_prompt_name = "document"
+    prompts = {"document": "D "}
+
+    def __init__(self):
+        self.tokenizer = CharacterTokenizer()
+        self.calls = []
+
+    def encode(self, texts, *, convert_to_numpy):
+        assert convert_to_numpy
+        self.calls.append(texts)
+        prompt = self.prompts.get(self.default_prompt_name, "")
+        ids = (self.tokenizer.encode(prompt + text) for text in texts)
+        return [[sum(row[: self.max_seq_length])] for row in ids]
+
+
+@pytest.mark.parametrize("strategy", list(ChunkingStrategy))
+def test_transformer_limit_preserves_complete_citations_and_metadata(strategy):
+    doc = fixture()
+    doc.segments[0].text = "東京駅前の店"
+    doc.segments[1].audio_state = {"outcomes": [{"label": "question"}]}
+    doc.annotations = {"topics": [{"id": "agenda", "name": "Shop"}]}
+    encoder = ShortEncoder()
+    exporter = RAGExporter(RAGExporterConfig(chunking_strategy=strategy, include_embeddings=True))
+    exporter._embedding_model = encoder
+    bundle = exporter.export(doc)
+    expected_text = [seg.text for seg in doc.segments]
+    assert ids(bundle) == [[2], [4], [6], [8]]
+    assert encoder.calls == [expected_text]
+    keys = [2, 4, 6, 8] if strategy == ChunkingStrategy.BY_SEGMENT else range(4)
+    assert [c.id for c in bundle.chunks] == [f"chunk_{key:03d}" for key in keys]
+    for segment, chunk in zip(doc.segments, bundle.chunks, strict=True):
+        assert chunk.text == segment.text
+        assert chunk.metadata["start_time"] == segment.start
+        assert chunk.metadata["end_time"] == segment.end
+        assert chunk.metadata["token_count_estimate"] == 1
+        assert chunk.embedding == [3 + ord("D") + sum(map(ord, segment.text))]
+        assert ("outcomes" in chunk.metadata) == (segment.id == 4)
+        if strategy == ChunkingStrategy.BY_TOPIC:
+            assert (chunk.metadata["topic_id"], chunk.metadata["topic"]) == ("agenda", "Shop")
+
+
+@pytest.mark.parametrize("strategy", list(ChunkingStrategy))
+def test_oversized_single_segment_preserves_previous_bundle(
+    strategy, tmp_path, capsys, monkeypatch
+):
+    doc = fixture()
+    doc.segments[-1].text = "private"
+    doc.annotations = {"topics": [{"name": "all"}]}
+    source, target = tmp_path / "source.json", tmp_path / "index.json"
+    writers.write_json(doc, source)
+    before = source.read_bytes()
+    target.write_bytes(b"prior index")
+    encoder = ShortEncoder()
+    monkeypatch.setattr(RAGExporter, "_get_embedding_model", lambda _: encoder)
+    assert (
+        cli.main(["rag", str(source), "--strategy", strategy.value, "--embed", "-o", str(target)])
+        == 1
+    )
+    diagnostics = capsys.readouterr()
+    assert "segment 8" in diagnostics.err.lower() and "9" in diagnostics.err
+    assert "private" not in diagnostics.err and "Traceback" not in diagnostics.err
+    assert target.read_bytes() == b"prior index" and source.read_bytes() == before
+    assert encoder.calls == []
+
+
+def test_default_prompt_is_part_of_the_model_input_budget():
+    doc = fixture()
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True))
+    encoder = ShortEncoder()
+    exporter._embedding_model = encoder
+    assert ids(exporter.export(doc)) == [[2], [4], [6], [8]]
+    encoder.default_prompt_name = None
+    assert ids(exporter.export(doc)) == [[2, 4], [6], [8]]
+
+
+def test_unbounded_static_encoder_keeps_the_word_budget():
+    encoder = ShortEncoder()
+    encoder.max_seq_length = float("inf")
+    encoder.encode = lambda texts, **kw: [[len(text)] for text in texts]
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True))
+    exporter._embedding_model = encoder
+    assert ids(exporter.export(fixture())) == [[2, 4], [6], [8]]
+
+
+@pytest.mark.parametrize("group", ["text", "common", "chat_template"])
+def test_saved_processing_limit_includes_the_prompt_and_special_tokens(group):
+    class Saved(ShortEncoder):
+        max_seq_length = 32
+        processing_kwargs = {group: {"max_length": 9}}
+
+        def __getitem__(self, index):
+            assert index == 0
+            return self
+
+        def preprocess(self, texts, *, prompt, processing_kwargs=None):
+            assert prompt == "D "
+            (text,) = texts
+            row = self.tokenizer.encode(prompt + text)
+            if processing_kwargs:
+                assert processing_kwargs[group]["truncation"] is False
+                assert processing_kwargs[group]["max_length"] is None
+                return {"input_ids": [row]}
+            return {"input_ids": [row[:9]]}
+
+    encoder = Saved()
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True))
+    exporter._embedding_model = encoder
+    assert ids(exporter.export(fixture())) == [[2], [4], [6], [8]]
+    assert encoder.processing_kwargs == {group: {"max_length": 9}}
+
+
+@pytest.mark.parametrize("limit", [False, 0, -1, "9", 1.5, float("-inf"), float("nan")])
+def test_invalid_encoder_window_fails_before_inference(limit):
+    encoder = ShortEncoder()
+    encoder.max_seq_length = limit
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True))
+    exporter._embedding_model = encoder
+    with pytest.raises(ValueError, match="positive embedding model"):
+        exporter.export(fixture())
+    assert encoder.calls == []
+
+
+def test_tokenizer_error_does_not_echo_private_input_or_replace_the_index(
+    tmp_path, capsys, monkeypatch
+):
+    encoder = ShortEncoder()
+
+    def fail(text, **kwargs):
+        raise ValueError(f"Tokenizer could not parse {text}")
+
+    monkeypatch.setattr(encoder.tokenizer, "encode", fail)
+    monkeypatch.setattr(RAGExporter, "_get_embedding_model", lambda _: encoder)
+    source = save(tmp_path)
+    output = tmp_path / "bundle.json"
+    output.write_bytes(b"old")
+    assert cli.main(["rag", str(source), "--embed", "-o", str(output)]) == 1
+    message = capsys.readouterr().err
+    assert "count tokens" in message and "Café" not in message and "Traceback" not in message
+    assert output.read_bytes() == b"old" and encoder.calls == []
+
+
+def test_empty_or_text_only_exports_do_not_load_the_encoder(monkeypatch):
+    monkeypatch.setattr(
+        RAGExporter, "_get_embedding_model", lambda _: pytest.fail("unexpected model load")
+    )
+    exporter = RAGExporter(RAGExporterConfig(include_embeddings=True))
+    assert exporter.export(Transcript("empty.wav", "en", [])).chunks == []
+    assert ids(RAGExporter().export(fixture())) == [[2, 4], [6], [8]]
+
+
 def test_one_embedding_per_split_with_no_loss_or_reordering():
     class Encoder:
         def encode(self, texts, *, convert_to_numpy):

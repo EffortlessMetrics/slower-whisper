@@ -354,13 +354,28 @@ agree. The bundle records `max_chunk_tokens`. Each chunk records its
 
 The estimate multiplies the whitespace-separated word count by 1.3 and rounds
 down once per chunk. Languages without spaces and model-specific tokenizers
-can give very different counts. Check the actual model limit before indexing.
+can give very different counts.
 
 Use `--embed` with `sentence-transformers` installed. The selected model may
 need a download. To use an existing local model, pass its directory with
 `--embedding-model`. The exporter checks for one finite, nonempty vector per
-chunk before replacing an existing file. The default command requires neither
-embeddings nor a provider. Keep the output private like the input transcript.
+chunk before replacing an existing file. Keep the output private like the input transcript.
+
+For text transformers exposing a finite `max_seq_length` and `tokenizer.encode`,
+the exporter also counts the joined text with the model's default prompt
+and special tokens. When the encoder supports saved preprocessing options,
+it checks the configured input against the untruncated input. For instance,
+a model can advertise 512 tokens and use only 256 for text.
+The exporter halves an oversized group at a segment boundary
+until each part fits. A single segment that still exceeds the limit stops
+the export before replacing a bundle. Split that source segment or select
+a model with a larger input window. Encoders without a fixed window,
+including static embeddings, keep the word estimate.
+Without `--embed`, the command loads no model.
+
+An older encoder may have dropped the end of a passage while the bundle
+retained the full text. Rebuild the bundle and its index together to
+regenerate vectors and keep chunk IDs aligned.
 
 ## Command: `slower-whisper store`
 

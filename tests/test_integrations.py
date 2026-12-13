@@ -553,8 +553,13 @@ class TestRAGExporterWithEmbeddings:
         st = pytest.importorskip("sentence_transformers")
         from transcription import cli, writers
 
+        try:
+            from sentence_transformers.sentence_transformer.modules import BoW
+        except ImportError:
+            from sentence_transformers.models import BoW
+
         model = st.SentenceTransformer(
-            modules=[st.models.BoW(vocab=["one", "two", "three", "four"])], device="cpu"
+            modules=[BoW(vocab=["one", "two", "three", "four"])], device="cpu"
         )
         directory = tmp_path / "encoder"
         model.save(str(directory))
@@ -582,6 +587,81 @@ class TestRAGExporterWithEmbeddings:
         assert [c.metadata["segment_ids"] for c in chunks] == [[0, 1], [2, 3]]
         assert chunks[0].embedding != chunks[1].embedding
         assert [c.embedding for c in chunks] == model.encode(["one two", "three four"]).tolist()
+
+    @pytest.mark.slow
+    def test_static_embedding_has_no_fixed_input_window(self, tmp_path: Path) -> None:
+        st = pytest.importorskip("sentence_transformers")
+        import torch
+        from tokenizers import Tokenizer, models, pre_tokenizers
+
+        try:
+            from sentence_transformers.sentence_transformer.modules import StaticEmbedding
+        except ImportError:
+            from sentence_transformers.models import StaticEmbedding
+
+        tokenizer = Tokenizer(models.WordLevel({"first": 0, "last": 1}))
+        tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+        module = StaticEmbedding(tokenizer=tokenizer, embedding_weights=torch.eye(2))
+        encoder = st.SentenceTransformer(modules=[module], device="cpu")
+        encoder.save(str(tmp_path))
+        exporter = RAGExporter(
+            RAGExporterConfig(include_embeddings=True, embedding_model=str(tmp_path))
+        )
+        doc = Transcript("local.wav", "en", [Segment(2, 0, 1, "first"), Segment(4, 1, 2, "last")])
+        (chunk,) = exporter.export(doc).chunks
+        assert chunk.metadata["segment_ids"] == [2, 4]
+        assert chunk.embedding == [0.5, 0.5]
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("saved_limit", [False, True])
+    def test_model_window_keeps_the_last_segment_in_the_index(
+        self, tmp_path: Path, saved_limit: bool
+    ) -> None:
+        """A real local transformer would otherwise silently truncate the distinguishing word."""
+        st = pytest.importorskip("sentence_transformers")
+        import torch
+        from transformers import BertConfig, BertModel, BertTokenizerFast
+
+        vocab = tmp_path / "vocab.txt"
+        vocab.write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nstart\nred\nblue\n", encoding="utf-8")
+        length = 32 if saved_limit else 16
+        tokenizer = BertTokenizerFast.from_pretrained(str(tmp_path), model_max_length=length)
+        assert tokenizer.encode("red blue") == [2, 6, 7, 3]
+        tokenizer.save_pretrained(tmp_path)
+        config = BertConfig(
+            vocab_size=len(tokenizer),
+            max_position_embeddings=length,
+            hidden_size=16,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            intermediate_size=32,
+        )
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(72)
+            BertModel(config).save_pretrained(tmp_path)
+        if saved_limit:
+            encoder = st.SentenceTransformer(str(tmp_path), device="cpu")
+            if not hasattr(encoder[0], "processing_kwargs"):
+                pytest.skip("This encoder version cannot save per-modality settings")
+            encoder[0].processing_kwargs = {"text": {"max_length": 16}}
+            tmp_path = tmp_path / "saved"
+            encoder.save(str(tmp_path))
+        exporter = RAGExporter(
+            RAGExporterConfig(include_embeddings=True, embedding_model=str(tmp_path))
+        )
+        prefix = " ".join(["start"] * 14)
+
+        def export(color):
+            doc = Transcript("local.wav", "en", [Segment(0, 0, 1, prefix), Segment(1, 1, 2, color)])
+            return exporter.export(doc).chunks
+
+        red, blue = export("red"), export("blue")
+        assert exporter._get_embedding_model().max_seq_length == length
+        assert [c.metadata["segment_ids"] for c in red] == [[0], [1]]
+        assert [chunk.text for chunk in red] == [prefix, "red"]
+        assert [chunk.text for chunk in blue] == [prefix, "blue"]
+        assert red[0].embedding == blue[0].embedding
+        assert red[1].embedding != blue[1].embedding
 
     @pytest.mark.slow
     @pytest.mark.requires_models
