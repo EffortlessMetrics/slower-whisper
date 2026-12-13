@@ -56,6 +56,7 @@ The v2 candidate on `main` is still under qualification. Earlier entries record 
 - [Store imports](docs/CLI_REFERENCE.md#command-slower-whisper-store) replace duplicates in one transaction when requested. Query pages and totals share a snapshot. Summaries include segment speaker IDs and take one database statement per page. Exports stream all records and preserve the previous file if writing fails.
 - [RAG export](docs/CLI_REFERENCE.md#command-slower-whisper-rag) derives its default filename correctly, rejects invalid time windows and skips silent intervals without stepping through each one.
 - Retrieval exports honor the configured token estimate before embedding. Long turns, windows and topics can now produce several chunks. Use `--max-chunk-tokens` to change the 512-token default. Source segment IDs survive each split.
+- [Transcript migration](docs/SCHEMA.md#schema-migration) now fills missing segment IDs without reusing an existing ID. If an earlier migration assigned zero to multiple segments, migrate the original again and rebuild dependent indexes.
 - `cache --show` counts the enrichment database and its side files. Empty interactive clears leave the directory alone. Scripted clears still require `--force`.
 - [Batch diarization](docs/SPEAKER_DIARIZATION.md#reading-audio) preserves the WAV read error when TorchCodec is unavailable. Installed tests use the real pyannote reader.
 - A failed audio extraction preserves the previous transcript when no segment succeeded. Existing results with only failed measurements can be retried.

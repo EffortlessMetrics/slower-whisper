@@ -237,6 +237,7 @@ def exercise(
                 "test_exporters.py",
                 "test_readable_exports.py",
                 "test_rag_command.py",
+                "test_schema_migration.py",
                 "test_outcomes.py",
                 "test_outcome_requests.py",
                 "test_outcome_groups.py",

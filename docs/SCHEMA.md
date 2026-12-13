@@ -669,23 +669,31 @@ See [STREAMING_ARCHITECTURE.md](STREAMING_ARCHITECTURE.md) for complete protocol
 
 ## Schema Migration
 
-The schema module provides utilities for migrating between schema versions.
+Migrate an older transcript into a new file. Keep the original so you can
+check that speaker turns, words and other references still point to the
+right passages. Migration copies the input. It does not rerun the models.
 
 ### Version Detection
 
 ```python
+import json
+from pathlib import Path
+
 from transcription.schema import detect_schema_version
 
-version = detect_schema_version(data)  # Returns "v1" or "v2"
+data = json.loads(Path("legacy.json").read_text(encoding="utf-8"))
+version = detect_schema_version(data)
 ```
 
 ### Automatic Migration
 
 ```python
-from transcription.schema import auto_migrate
+from transcription.schema import auto_migrate, validate_data
 
-# Migrates v1 data to v2
 migrated = auto_migrate(data, target_version="v2")
+validate_data(migrated, "transcript-v2")
+with Path("migrated.json").open("x", encoding="utf-8") as output:
+    json.dump(migrated, output, ensure_ascii=False, allow_nan=False)
 ```
 
 ### Manual Migration
@@ -693,18 +701,27 @@ migrated = auto_migrate(data, target_version="v2")
 ```python
 from transcription.schema import migrate_v1_to_v2
 
-v2_data = migrate_v1_to_v2(v1_data)
+v2_data = migrate_v1_to_v2(data)  # When the input is known to be v1
 ```
 
 ### Migration: v1 to v2
 
-The v1 to v2 migration performs these transformations:
+An unversioned transcript with `segments` and either `file` or `file_name`
+is treated as v1. The migration writes integer version 2 and the same source
+name under both keys. Conflicting filenames raise `SchemaMigrationError`.
 
-1. Adds `schema_version: 2`
-2. Ensures all required fields exist
-3. Initializes optional fields to `null`
-4. Normalizes segment structure
-5. Migrates `meta.diarization` structure
+Existing segment IDs must be distinct nonnegative integers. The migration
+reserves all supplied IDs, then fills each gap in input order with the lowest
+unused ID. For example, `[missing, 0, missing, 8, 2]` becomes
+`[1, 0, 3, 8, 2]`. It leaves references to existing IDs alone. If an older
+migration assigned zero to several segments, start from the original file.
+Resolve duplicate IDs and ambiguous references before importing or indexing.
+
+Review the legacy defaults for missing fields. Language defaults to `en`,
+times to zero and text to an empty string. Missing optional annotations
+default to `null`. An empty diarization record defaults to disabled.
+These defaults carry no evidence about the recording. Validate the result
+and review the timings and labels before use.
 
 ---
 
