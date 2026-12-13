@@ -476,7 +476,7 @@ To authorize the change without a prompt, add `--force`. A piped `yes` cannot au
 
 ## Command: `slower-whisper samples`
 
-Stage a recording or generate a local WAV fixture. See [the sample setup guide](DOGFOOD_SETUP.md#verify-download) for the dataset layout. See [Confirming changes](#confirming-changes) before overwriting existing files.
+Stage a recording or generate a local WAV fixture. See [the sample setup guide](DOGFOOD_SETUP.md#prepare-the-sample) for the dataset layout. See [Confirming changes](#confirming-changes) before overwriting existing files.
 
 ```bash
 # List available datasets

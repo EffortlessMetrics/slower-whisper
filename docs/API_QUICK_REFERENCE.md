@@ -460,7 +460,7 @@ config = EnrichmentConfig(enable_prosody=True, device="cuda")
 }
 ```
 
-See [examples/config_examples/](examples/config_examples/) for more examples.
+See [examples/config_examples/](../examples/config_examples/) for more examples.
 
 ## Access Results
 

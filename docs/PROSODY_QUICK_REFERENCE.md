@@ -19,34 +19,31 @@ features = extract_prosody(audio, sr, text)
 
 ## Function Signatures
 
-### Main Functions
-```python
-extract_prosody(
-    audio: np.ndarray,           # Mono audio (float32)
-    sr: int,                     # Sample rate (Hz)
-    text: str,                   # Transcribed text
-    speaker_baseline: dict = None # Optional baseline
-) -> dict
+Pass a mono NumPy array, a sample rate in Hz and the corresponding text.
+The optional start and end times label log messages. Slice the array first
+to limit the measurement to a segment.
 
-compute_speaker_baseline(
-    segments_data: List[dict]    # [{'audio': ..., 'sr': ..., 'text': ...}]
-) -> dict                        # Returns baseline stats
+```text
+extract_prosody(audio, sr, text, speaker_baseline=None, start_time=0.0, end_time=None)
+compute_speaker_baseline(segments_data, min_samples_for_good=5, min_samples_for_low=2)
+baseline_from_prosody(measurements, min_samples_for_good=5, min_samples_for_low=2)
 ```
 
 ### Helper Functions
-```python
-extract_pitch_features(audio, sr) -> dict
-extract_energy_features(audio, sr) -> dict
-extract_speech_rate(audio, sr, text, duration) -> dict
-extract_pause_features(audio, sr, duration) -> dict
-count_syllables(text) -> int
-detect_pauses(audio, sr, threshold=-40, min_duration=0.15) -> List[Tuple]
-categorize_value(value, thresholds) -> str
-normalize_to_baseline(value, median, std=None) -> str
+
+```text
+extract_pitch_features(audio, sr)
+extract_energy_features(audio, sr)
+extract_speech_rate(audio, sr, text, duration)
+extract_pause_features(audio, sr, duration)
+count_syllables(text)
+detect_pauses(audio, sr, silence_threshold=-40, min_pause_duration=0.15)
+categorize_value(value, thresholds)
+normalize_to_baseline(value, baseline_median, baseline_std=None)
 ```
 
 ## Output Schema
-```json
+```jsonc
 {
   "pitch": {
     "level": "high",              // Category
@@ -79,54 +76,54 @@ normalize_to_baseline(value, median, std=None) -> str
 - **Rate:** very_slow, slow, normal, fast, very_fast
 - **Pauses:** very_sparse, sparse, moderate, frequent, very_frequent
 
-## Thresholds (Customizable)
+## Thresholds
+
+Use the module constants to check the current cutoffs. Each threshold is an
+exclusive upper bound. To experiment with a different cutoff, copy the table
+and pass it to `categorize_value`.
+
 ```python
-PITCH_THRESHOLDS = {
-    'very_low': 80, 'low': 120, 'neutral': 180,
-    'high': 250, 'very_high': inf
-}
+from transcription.prosody import PITCH_THRESHOLDS, categorize_value
 
-ENERGY_THRESHOLDS = {
-    'very_quiet': -35, 'quiet': -25, 'normal': -15,
-    'loud': -8, 'very_loud': inf
-}
-
-RATE_THRESHOLDS = {
-    'very_slow': 3.0, 'slow': 4.5, 'normal': 5.5,
-    'fast': 7.0, 'very_fast': inf
-}
-
-PAUSE_DENSITY_THRESHOLDS = {
-    'very_sparse': 0.5, 'sparse': 1.0, 'moderate': 1.5,
-    'frequent': 2.5, 'very_frequent': inf
-}
+thresholds = {**PITCH_THRESHOLDS, "neutral": 190}
+assert categorize_value(185, thresholds) == "neutral"
+assert categorize_value(185, PITCH_THRESHOLDS) == "high"
 ```
+
+The other tables are `ENERGY_THRESHOLDS`, `RATE_THRESHOLDS` and
+`PAUSE_DENSITY_THRESHOLDS`. A speaker baseline changes how the pitch, energy
+and rate levels are assigned.
 
 ## Common Patterns
 
 ### Extract from segment
 ```python
+start, end = 0.0, 0.75
 segment_audio = audio[int(start * sr):int(end * sr)]
 features = extract_prosody(segment_audio, sr, text)
 ```
 
 ### With speaker baseline
 ```python
-# Build baseline
-segments = [{'audio': a1, 'sr': 16000, 'text': t1}, ...]
-baseline = compute_speaker_baseline(segments)
+from transcription.prosody import compute_speaker_baseline
 
-# Extract normalized
+# Substitute several distinct segments from one speaker for a useful baseline.
+segments = [{"audio": audio, "sr": sr, "text": text}]
+baseline = compute_speaker_baseline(segments)
+assert baseline["quality"] == "insufficient"
 features = extract_prosody(audio, sr, text, speaker_baseline=baseline)
 ```
 
+If you already have a list of dictionaries returned by `extract_prosody`,
+pass it to `baseline_from_prosody` to avoid measuring the audio twice.
+
 ### Access specific features
 ```python
-pitch_level = features['pitch']['level']          # "high"
-pitch_hz = features['pitch']['mean_hz']           # 245.3
-energy_db = features['energy']['db_rms']          # -8.2
-rate_syl = features['rate']['syllables_per_sec']  # 6.3
-pause_count = features['pauses']['count']         # 2
+pitch_level = features["pitch"]["level"]
+pitch_hz = features["pitch"]["mean_hz"]
+energy_db = features["energy"]["db_rms"]
+rate_syl = features["rate"]["syllables_per_sec"]
+pause_count = features["pauses"]["count"]
 ```
 
 ## Dependencies and performance

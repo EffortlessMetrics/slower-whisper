@@ -26,7 +26,7 @@ PRs are selected as exhibits when they demonstrate:
 
 <!--
 Example row:
-| [#123](https://github.com/EffortlessMetrics/slower-whisper/pull/123) | perf/bench | Baseline semantic validation prevents measurement drift | [123.json](pr/123.json) |
+| [#123](https://github.com/EffortlessMetrics/slower-whisper/pull/123) | perf/bench | Baseline semantic validation prevents measurement drift | `pr/123.json` |
 -->
 
 ---
@@ -56,7 +56,7 @@ When adding a new exhibit, use this format:
 **Key lesson:**
 [1-2 sentences on what this PR teaches about the process]
 
-**Dossier:** [NNN.json](pr/NNN.json) (if detailed analysis exists)
+**Dossier:** `pr/NNN.json` (if detailed analysis exists)
 
 ---
 

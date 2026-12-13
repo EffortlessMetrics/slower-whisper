@@ -861,6 +861,6 @@ logger.info(
 ## See Also
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) - System design and module structure
-- [CLI Documentation](../README.md#cli-usage) - Command-line interface reference
-- [Python API Documentation](../README.md#python-api) - Programmatic usage examples
+- [CLI Documentation](CLI_REFERENCE.md) - Command-line interface reference
+- [Python API Documentation](API_QUICK_REFERENCE.md) - Programmatic usage examples
 - Python `logging` module: https://docs.python.org/3/library/logging.html
