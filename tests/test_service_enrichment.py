@@ -144,6 +144,22 @@ def test_word_probability_bounds_and_documented_default(client, confidence):
     assert saved == {**word, "probability": 1.0 if confidence is None else confidence}
 
 
+@pytest.mark.parametrize("label", [{}, {"speaker": None}, {"speaker": "spk_012"}])
+def test_word_speaker_round_trip_validates_against_the_shipped_schema(client, label, tmp_path):
+    from transcription.validation import validate_transcript_json
+
+    word = {"word": "ok", "start": 0, "end": 0.75, "probability": 0.8, **label}
+    segment = {"id": 0, "start": 0, "end": 1, "text": "ok", "words": [word]}
+    document = {"schema_version": 2, "file": "call.wav", "language": "en", "segments": [segment]}
+    response = post_enrich(client, json.dumps(document).encode(), tone())
+    assert response.status_code == 200, response.text
+    (saved,) = response.json()["segments"][0]["words"]
+    assert saved.get("speaker") == label.get("speaker")
+    path = tmp_path / "enriched.json"
+    path.write_bytes(response.content)
+    assert validate_transcript_json(path) == (True, [])
+
+
 @pytest.mark.parametrize(
     "invalid",
     [
@@ -158,6 +174,10 @@ def test_word_probability_bounds_and_documented_default(client, confidence):
         [{"word": "type", "start": 0, "end": 1, "probability": True}],
         [{"word": "number", "start": 0, "end": 1, "probability": "NaN"}],
         [{"word": "speaker", "start": 0, "end": 1, "speaker": ["spk_0"]}],
+        *[
+            [{"word": "speaker", "start": 0, "end": 1, "speaker": label}]
+            for label in ("SPEAKER_00", "", "spk_", "spk_１", "spk_1x", "spk_1\n")
+        ],
     ],
 )
 def test_invalid_alignments_are_rejected_before_audio_processing(client, invalid, monkeypatch):

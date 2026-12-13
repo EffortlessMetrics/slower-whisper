@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile, status
@@ -17,6 +18,7 @@ from .writers import transcript_from_dict
 
 logger = logging.getLogger(__name__)
 
+_WORD_SPEAKER_ID = re.compile(r"spk_[0-9]+")
 
 _ALLOWED_AUDIO_SUFFIXES = {
     ".wav",
@@ -300,7 +302,10 @@ def _valid_word(word: object) -> bool:
     return (
         _finite_nonnegative(confidence)
         and confidence <= 1
-        and (speaker is None or isinstance(speaker, str))
+        and (
+            speaker is None
+            or (isinstance(speaker, str) and _WORD_SPEAKER_ID.fullmatch(speaker) is not None)
+        )
     )
 
 

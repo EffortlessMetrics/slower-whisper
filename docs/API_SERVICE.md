@@ -107,6 +107,9 @@ slower-whisper validate enriched.json
 
 Enrichment preserves supplied word timestamps, probabilities and speaker labels.
 Each word needs text, a nonnegative start and an end at or after the start.
+For a known word speaker, use `spk_` followed by ASCII digits, such as
+`spk_0`. Omit `speaker` or use `null` for an unassigned word. Other labels
+return HTTP 400 before audio processing.
 Supply the original probability if available. For older files that omit it,
 the [word reader](SCHEMA.md) defaults to 1.0. That default is not a measured
 confidence. Invalid intervals or probabilities outside the range from zero
