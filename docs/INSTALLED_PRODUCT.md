@@ -15,7 +15,7 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | Install profile | First operation and scope |
 | --- | --- |
 | Base | Both console entry points, [a single-recording check](DOGFOOD_QUICKSTART.md) with real tiny CPU transcription and offline report replay, file and bytes transcription of silence with a controlled backend, validation using the shipped schema, keyword semantics, missing-SDK errors and the [migration wrapper](FASTER_WHISPER_MIGRATION.md). Base checks also write CSV, HTML, TextGrid and WebVTT and verify that a failed export preserves the last complete file. The prosody, full and enrich profiles reopen TextGrids through Praat. Speaker evaluation checks split validation, scoring and offline report replay using an injected encoder. The tiny CPU model checks file and PCM parity, direct window splits and whole versus fragmented session input. Both [streaming benchmark modes](BENCHMARKS.md#compare-streaming-modes) score the same labelled speech fixture and report actual inference work. |
-| `api` | Application lifespan, readiness, Prometheus exposition, OpenAPI, REST upload, native PCM and file-only streaming engines, direct Python session revisions and model-free behavior, live WebSocket negotiation, reconnect, schema validation and deprecated batch SSE behavior. Requires FFmpeg. Uses a controlled speech backend. |
+| `api` | Application lifespan, readiness, Prometheus exposition, OpenAPI, REST upload, native PCM and file-only streaming engines, direct Python session revisions and model-free behavior, live WebSocket negotiation, reconnect, schema validation and deprecated batch SSE behavior. Requires FFmpeg. Controlled engines exercise the protocol. With `--real`, the live WebSocket test compares uninterrupted and resumed transcription with the tiny CPU model. |
 | `enrich-basic` | Read a time-bounded waveform segment and check centered energy and pause measurements without a pitch or resampling library. |
 | `enrich-prosody` | Check energy and pause measurements and measure pitch on a 220 Hz tone. Compare serial and concurrent results, then exercise opt-in cache reuse, bypass and invalidation. |
 | `emotion` | Preprocess 8 and 16 kHz PCM and floats. Load two small local checkpoints through Transformers and verify scores against known projections. |
@@ -89,5 +89,16 @@ done
 ```
 
 To run a subset, pass `--group compat`, `--group service` or `--group models`. The `published` group repeats the base and API profiles and their parity tests for distributions downloaded from an index. Omit `--real` to skip the downloaded tiny CPU model.
+
+See the [test modules by profile](../scripts/installed_profiles.py) for the
+initial suites and the optional CPU checks. The runner tests first use of
+the base package before installing `jiwer`
+for the timing and scoring tests. Those tests run even without `--real`.
+In each group result, `real_cpu_profiles` names the profiles that exercised
+the tiny speech model on CPU. With `--real`, expect `base` in the compat
+group, `api` in service and neither in models. The `published` group exercises
+both. The `real_cpu` flag is true when the list has at least one entry.
+For older service reports, check the individual JUnit results. The old flag
+only tracked the base profile.
 
 The workflow retains the two distributions, `input-receipt.json`, lock-derived constraints, per-group results and JUnit reports. The build job passes the manifest digest independently. A changed artifact, commit, identity, extra list, resource or manifest must fail acceptance. See the [release playbook](releases/RELEASE.md) for how that same pair reaches the public indexes and deployment images.

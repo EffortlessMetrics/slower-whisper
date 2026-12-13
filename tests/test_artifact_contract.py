@@ -5,14 +5,16 @@ from __future__ import annotations
 import ast
 import io
 import json
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from scripts import check_installed_surface as installed
 from scripts import qualify_artifacts as qualification
-from scripts.check_installed_surface import PROFILES, TOOLING
+from scripts.installed_profiles import PROFILES, REAL_CPU_TESTS, TEST_MODULES, TOOLING
 from scripts.write_build_info import render_build_info
 
 COMMIT = "abcde123456789" * 2
@@ -98,11 +100,97 @@ def test_reject_non_object_manifest_even_when_digest_matches(tmp_path):
         qualification.verify(tmp_path, qualification.digest(path), COMMIT)
 
 
+@pytest.mark.parametrize(
+    ("group", "real", "expected"),
+    [
+        ("compat", True, ["base"]),
+        ("service", True, ["api"]),
+        ("models", True, []),
+        ("published", True, ["base", "api"]),
+        ("all", True, ["base", "api"]),
+        ("service", False, []),
+        ("compat", False, []),
+    ],
+)
+def test_installed_receipt_names_the_profiles_using_tiny(
+    tmp_path, monkeypatch, group, real, expected
+):
+    _build(tmp_path)
+    digest = qualification.record(tmp_path, COMMIT, BUILD)
+    args = [
+        "check_installed_surface.py",
+        "--dist",
+        str(tmp_path),
+        "--sha256",
+        digest,
+        "--commit",
+        COMMIT,
+        "--python",
+        "3.12",
+        "--results",
+        str(tmp_path),
+    ]
+    if group != "all":
+        args.extend(["--group", group])
+    if real:
+        args.append("--real")
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(installed.subprocess, "run", lambda *a, **kw: None)
+    checked = []
+
+    def exercise(**kwargs):
+        checked.append((kwargs["profile"], kwargs["artifact"].name, kwargs["real"]))
+
+    monkeypatch.setattr(installed, "exercise", exercise)
+    installed.main()
+    summary = json.loads((tmp_path / f"{group}-3.12.json").read_text())
+    assert summary["real_cpu"] is bool(expected)
+    assert summary["real_cpu_profiles"] == expected
+    assert checked == [
+        (profile, filename, profile in expected)
+        for profile in summary["profiles"]
+        for filename in sorted(summary["artifacts"])
+    ]
+
+
+def test_installed_timing_scorer_is_available_after_first_use_and_before_checks(
+    tmp_path, monkeypatch
+):
+    commands = []
+
+    def capture(args, **kwargs):
+        commands.append(tuple(map(str, args)))
+
+    monkeypatch.setattr(installed.subprocess, "run", capture)
+    installed.exercise(
+        artifact=tmp_path / "example.whl",
+        profile="base",
+        python="3.12",
+        constraints=tmp_path / "constraints.txt",
+        results=tmp_path,
+        real=False,
+        document={"version": "1.0", "build_id": BUILD, "commit": COMMIT},
+    )
+    first_use = next(i for i, args in enumerate(commands) if installed.PROBE.name in " ".join(args))
+    tests = next(i for i, args in enumerate(commands) if "--junitxml" in args)
+    (install,) = [i for i, args in enumerate(commands) if "jiwer" in args]
+    assert first_use < install < tests
+
+
 def test_runtime_profiles_have_one_isolated_probe_each():
     tests = [item for group in PROFILES.values() for item in group]
     assert sorted(tests) == sorted(
         (set(qualification.PROJECT["optional-dependencies"]) - TOOLING) | {"base"}
     )
+    assert set(TEST_MODULES) == set(tests)
+    assert set(REAL_CPU_TESTS) == {"base", "api"}
+    smoke = {name for modules in REAL_CPU_TESTS.values() for name in modules}
+    for profile, modules in TEST_MODULES.items():
+        assert not smoke.intersection(modules)
+        selected = modules + REAL_CPU_TESTS.get(profile, ())
+        assert len(selected) == len(set(selected))
+        for module in selected:
+            assert (qualification.ROOT / "tests" / module).is_file()
 
 
 def test_public_imports_do_not_depend_on_excluded_modules():
