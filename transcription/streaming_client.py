@@ -314,13 +314,13 @@ class ClientStats:
     Attributes:
         chunks_sent: Number of audio chunks sent.
         bytes_sent: Total audio bytes sent.
-        events_received: Number of events received.
+        events_received: Number of events accepted by the client.
         partials_received: Number of PARTIAL events received.
         finalized_received: Number of FINALIZED events received.
         errors_received: Number of ERROR events received.
         reconnect_count: Number of reconnection attempts.
         ping_count: Number of pings sent.
-        pong_count: Number of pongs received.
+        pong_count: Number of pongs accepted by the client.
     """
 
     chunks_sent: int = 0
@@ -473,9 +473,9 @@ class StreamingClient:
 
     @property
     def last_event_id(self) -> int:
-        """Get the last received event ID.
+        """Get the last accepted session event ID.
 
-        This can be used for resume after reconnection.
+        A ping on an unattached socket leaves this resume cursor unchanged.
         """
         return self._last_event_id
 
@@ -908,9 +908,47 @@ class StreamingClient:
             )
         return SessionError(f"Streaming server rejected request ({code})")
 
+    def _publish(self, event: StreamEvent, *, replaying: bool = False) -> None:
+        """Accept an event in all applicable buffers before updating counters."""
+        terminal = event.type == "SESSION_ENDED"
+        replay = self._replay if replaying and event.type != "SESSION_STARTED" else None
+        final = self._final if terminal or event.type == "FINALIZED" else None
+        if self.config.callback_only and not terminal:
+            replay = final = None
+
+        capacity = self.config.max_pending_events
+        try:
+            if (replay is not None and len(replay) >= capacity) or (
+                final is not None and len(final) >= capacity
+            ):
+                raise asyncio.QueueFull
+            self._dispatch.publish(event, terminal_resume=replaying and terminal)
+        except asyncio.QueueFull as exc:
+            raise ProtocolError("Client event backlog exceeded max_pending_events") from exc
+
+        if replay is not None:
+            replay.append(event)
+        if final is not None:
+            final.append(event)
+        self.stats.events_received += 1
+        if event.type == "PONG":
+            self.stats.pong_count += 1
+        if replaying and not event.is_error:
+            self.stats.replayed_events += 1
+
     async def _handle_event(self, event: StreamEvent) -> None:
         """Route each accepted event once to every interested consumer."""
         same_session = event.stream_id == self._stream_id
+        # A socket can answer PING before attachment, even while RESUME_SESSION
+        # is in flight. Its reply belongs to the connection's own event sequence.
+        if (
+            self._state == ClientState.CONNECTED
+            and event.type == "PONG"
+            and not same_session
+            and "last_audio_sequence" not in event.payload
+        ):
+            self._publish(event)
+            return
         if self._stream_id is not None and not same_session and event.is_recoverable:
             raise ProtocolError("Event belongs to a different stream")
         if same_session and event.event_id <= self._last_event_id and event.is_recoverable:
@@ -925,28 +963,9 @@ class StreamingClient:
             await self._accept_attachment(event)
         elif event.type == "PONG":
             self._ack_audio(event)
-            self.stats.pong_count += 1
-        if self._resuming and not event.is_error:
-            self.stats.replayed_events += 1
-        try:
-            if not self.config.callback_only or event.type == "SESSION_ENDED":
-                if self._replay is not None and self._resuming and event.type != "SESSION_STARTED":
-                    if len(self._replay) >= self.config.max_pending_events:
-                        raise asyncio.QueueFull
-                    self._replay.append(event)
-                if self._final is not None and event.type in ("FINALIZED", "SESSION_ENDED"):
-                    if len(self._final) >= self.config.max_pending_events:
-                        raise asyncio.QueueFull
-                    self._final.append(event)
-            self._dispatch.publish(
-                event, terminal_resume=self._resuming and event.type == "SESSION_ENDED"
-            )
-        except asyncio.QueueFull as exc:
-            raise ProtocolError("Client event backlog exceeded max_pending_events") from exc
-
+        self._publish(event, replaying=self._resuming)
         if self._stream_id is None or event.stream_id == self._stream_id:
             self._last_event_id = event.event_id
-        self.stats.events_received += 1
         if event.type == "PARTIAL":
             self.stats.partials_received += 1
         elif event.type == "FINALIZED":
