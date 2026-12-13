@@ -692,8 +692,9 @@ from transcription.schema import auto_migrate, validate_data
 
 migrated = auto_migrate(data, target_version="v2")
 validate_data(migrated, "transcript-v2")
+encoded = json.dumps(migrated, ensure_ascii=False, allow_nan=False)
 with Path("migrated.json").open("x", encoding="utf-8") as output:
-    json.dump(migrated, output, ensure_ascii=False, allow_nan=False)
+    output.write(encoded)
 ```
 
 ### Manual Migration
@@ -739,18 +740,27 @@ and review the timings and labels before use.
 ### Command Line
 
 ```bash
-# Validate a transcript against the JSON Schema
-python -m jsonschema -i output.json transcription/schemas/transcript-v2.schema.json
+slower-whisper validate migrated.json
 ```
+
+The command reads the installed v2 schema once per batch and reports bad
+files in input order. Use `--schema PATH` for a custom schema. A declared
+`$schema` selects the draft. An omitted dialect uses Draft 7.
 
 ### Python API
 
 ```python
+from transcription import load_transcript
 from transcription.schema import validate_data
 
-# Raises SchemaValidationError if invalid
-validate_data(data, "transcript-v2")
+validate_data(migrated, "transcript-v2")
+transcript = load_transcript("migrated.json", strict=True)
 ```
+
+Strict loading constructs the transcript from the same JSON it validated.
+Validation rejects `NaN`, infinities and exponents outside the finite float
+range. Saving a transcript with a nonfinite number leaves any previous
+file intact. Ordinary loading still accepts older files without validation.
 
 ### Schema Registry
 

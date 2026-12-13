@@ -126,7 +126,7 @@ def write_json(transcript: Transcript, out_path: Path) -> None:
     """Write a schema v2 transcript and attach its generation receipt to the caller."""
     data = transcript_to_dict(transcript)
     with atomic_text(out_path) as stream:
-        json.dump(data, stream, ensure_ascii=False, indent=2)
+        json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
     transcript.meta = data["meta"]
 
 

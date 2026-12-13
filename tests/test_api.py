@@ -746,19 +746,12 @@ class TestLoadTranscript:
         loaded = load_transcript(json_path, strict=True)
         assert loaded.file_name == simple_transcript.file_name
 
-    @patch("transcription.validation.validate_transcript_json")
-    def test_load_strict_validation_failure(self, mock_validate: MagicMock, tmp_path: Path) -> None:
+    def test_load_strict_validation_failure(self, tmp_path: Path) -> None:
         """Test loading with strict validation when validation fails."""
-        mock_validate.return_value = (
-            False,
-            ["Missing required field: segments", "Invalid schema version"],
-        )
-
-        # Create a file that exists
         json_path = tmp_path / "transcript.json"
         json_path.write_text('{"file": "test.wav"}')
 
-        with pytest.raises(TranscriptionError, match="Schema validation failed"):
+        with pytest.raises(TranscriptionError, match="Schema validation failed.*segments"):
             load_transcript(json_path, strict=True)
 
 

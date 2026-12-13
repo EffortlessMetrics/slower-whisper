@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import logging
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from ._json_io import loads_finite
 from .exceptions import ConfigurationError
-
-logger = logging.getLogger(__name__)
 
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "transcript-v2.schema.json"
 
@@ -18,18 +15,20 @@ DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "transcript-
 def load_json(path: Path) -> dict[str, Any]:
     """Load JSON with a helpful error on failure."""
     try:
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        data: dict[str, Any] = loads_finite(path.read_text(encoding="utf-8"))
         return data
     except FileNotFoundError as exc:
         raise ConfigurationError(f"File not found: {path}") from exc
-    except json.JSONDecodeError as exc:  # noqa: B904
+    except OSError as exc:
+        raise ConfigurationError(f"Cannot read {path} ({exc.strerror})") from exc
+    except ValueError as exc:
         raise ConfigurationError(f"Invalid JSON in {path}: {exc}") from exc
 
 
 def _require_jsonschema() -> Any:
     """Import and return the jsonschema module, raising ConfigurationError if unavailable.
 
-    This is used for lazy import of optional validation dependencies.
+    Keep the dependency off the startup path for commands that do not validate JSON.
 
     Returns:
         The jsonschema module.
@@ -47,6 +46,45 @@ def _require_jsonschema() -> Any:
     return jsonschema
 
 
+def schema_validator(schema: object, *, check_schema: bool = True) -> Any:
+    """Honor a declared dialect and retain Draft 7 for schemas without one."""
+    jsonschema = _require_jsonschema()
+    if not isinstance(schema, (dict, bool)):
+        raise ConfigurationError("Expected an object or boolean JSON schema")
+    kind = jsonschema.Draft7Validator
+    if isinstance(schema, dict) and "$schema" in schema:
+        if not isinstance(schema["$schema"], str):
+            raise ConfigurationError("Expected a string for $schema")
+        kind = jsonschema.validators.validator_for(schema, default=None)
+        if kind is None:
+            raise ConfigurationError("Unsupported JSON schema dialect")
+    if check_schema:
+        try:
+            kind.check_schema(schema)
+        except jsonschema.exceptions.SchemaError as exc:
+            raise ConfigurationError(f"Invalid JSON schema at {exc.json_path}") from exc
+    return kind(schema)
+
+
+def _file_validator(schema_path: Path | None) -> Any:
+    path = schema_path or DEFAULT_SCHEMA_PATH
+    # Check custom schemas once per batch so that edits between calls take effect.
+    return schema_validator(load_json(path), check_schema=path != DEFAULT_SCHEMA_PATH)
+
+
+def _errors(validator: Any, document: dict[str, Any]) -> list[str]:
+    return [f"{err.message} at {err.json_path}" for err in validator.iter_errors(document)]
+
+
+def read_validated_transcript(
+    transcript_path: Path, schema_path: Path | None = None
+) -> tuple[dict[str, Any], list[str]]:
+    """Return the exact data checked so a strict loader never reopens the file."""
+    validator = _file_validator(schema_path)
+    document = load_json(transcript_path)
+    return document, _errors(validator, document)
+
+
 def validate_transcript_json(
     transcript_path: Path, schema_path: Path | None = None
 ) -> tuple[bool, list[str]]:
@@ -55,22 +93,21 @@ def validate_transcript_json(
     Returns:
         (is_valid, errors) where errors is a list of strings.
     """
-    jsonschema = _require_jsonschema()
-
-    schema = load_json(schema_path or DEFAULT_SCHEMA_PATH)
-    instance = load_json(transcript_path)
-
-    validator = jsonschema.Draft7Validator(schema)
-    errors = [f"{err.message} at {err.json_path}" for err in validator.iter_errors(instance)]
+    _, errors = read_validated_transcript(transcript_path, schema_path)
     return (len(errors) == 0, errors)
 
 
 def validate_many(transcript_paths: Iterable[Path], schema_path: Path | None = None) -> list[str]:
     """Validate multiple transcript files, returning aggregated error strings."""
     failures: list[str] = []
+    validator = None
     for path in transcript_paths:
-        ok, errs = validate_transcript_json(path, schema_path=schema_path)
-        if not ok:
-            prefix = f"{path}: "
-            failures.extend(prefix + err for err in errs)
+        if validator is None:
+            validator = _file_validator(schema_path)
+        try:
+            document = load_json(path)
+        except ConfigurationError as exc:
+            failures.append(str(exc))
+            continue
+        failures.extend(f"{path}: {error}" for error in _errors(validator, document))
     return failures
