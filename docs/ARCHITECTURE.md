@@ -536,7 +536,7 @@ Demonstrates prosody extraction with synthetic audio
 python examples/emotion_integration.py enrich whisper_json/meeting.json input_audio/meeting.wav
 
 # Analyze emotions
-python examples/emotion_integration.py analyze whisper_json/meeting.json
+python examples/emotion_integration.py analyze whisper_json/meeting_enriched.json
 ```
 
 ### 5. Prosody Quickstart (`examples/prosody_quickstart.py`)

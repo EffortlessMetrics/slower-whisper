@@ -56,6 +56,7 @@ Feature: Enriching transcripts with audio features
   Scenario: Handle missing audio files gracefully
     Given a transcript JSON for "missing.wav" exists
     But the audio file "missing.wav" does not exist
+    And a transcribed file "working.wav" exists
     When I enrich the directory with prosody enabled
     Then the enrichment skips "missing.wav"
     And other files are enriched successfully
@@ -67,10 +68,10 @@ Feature: Enriching transcripts with audio features
     And the rendering is a human-readable text description
     And the rendering matches the format "[audio: ...]"
 
-  Scenario: Prosody features are speaker-relative
+  Scenario: Prosody levels use a baseline for the recording
     Given a transcribed file "speaker.wav" exists
     When I enrich the transcript with prosody enabled
-    Then the prosody features use speaker-relative baselines
+    Then the prosody levels are relative to the two recorded intervals
     And the baseline is computed from sampled segments
 
   @requires_models
@@ -78,11 +79,13 @@ Feature: Enriching transcripts with audio features
     Given a transcribed file "validate.wav" exists
     When I enrich the transcript with prosody and emotion enabled
     Then the transcript JSON validates against schema v2
+    And each audio_state contains emotion data
 
   @requires_models
   Scenario: Audio state has correct structure and types
     Given a transcribed file "typed.wav" exists
     When I enrich the transcript with prosody and emotion enabled
-    Then each audio_state prosody has valid level enums
+    Then each audio_state contains emotion data
+    And each audio_state prosody has valid level enums
     And each audio_state emotion has valid score ranges
     And each extraction_status has valid status values
