@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
+from ._outcome_groups import SummaryIndex
 from ._outcome_request import (
     LLM_OUTCOME_EXTRACTION_SYSTEM_PROMPT,
     LLM_OUTCOME_EXTRACTION_USER_TEMPLATE,
@@ -623,93 +624,44 @@ class OutcomeProcessor:
         else:
             self._extractor = BaselineOutcomeExtractor()
 
-    def _compute_similarity(self, text1: str, text2: str) -> float:
-        """Compute simple word-based similarity between two texts.
-
-        Args:
-            text1: First text.
-            text2: Second text.
-
-        Returns:
-            Similarity score (0.0-1.0).
-        """
-        words1 = set(text1.lower().split())
-        words2 = set(text2.lower().split())
-
-        if not words1 or not words2:
-            return 0.0
-
-        intersection = words1 & words2
-        union = words1 | words2
-
-        return len(intersection) / len(union) if union else 0.0
-
     def _deduplicate_outcomes(self, outcomes: list[Outcome]) -> list[Outcome]:
-        """Deduplicate similar outcomes, merging citations.
-
-        Args:
-            outcomes: List of outcomes to deduplicate.
-
-        Returns:
-            Deduplicated list with merged citations.
-        """
-        if not outcomes:
-            return []
-
-        # Group by outcome type first
+        """Merge into the first matching original summary within each outcome type."""
         by_type: dict[OutcomeType, list[Outcome]] = {}
-        for outcome in outcomes:
-            by_type.setdefault(outcome.outcome_type, []).append(outcome)
+        for item in outcomes:
+            by_type.setdefault(item.outcome_type, []).append(item)
 
-        deduplicated: list[Outcome] = []
-
-        for outcome_type, type_outcomes in by_type.items():
-            # Track which outcomes have been merged
-            merged_indices: set[int] = set()
-
-            for i, outcome1 in enumerate(type_outcomes):
-                if i in merged_indices:
+        results: list[Outcome] = []
+        for kind, items in by_type.items():
+            index = SummaryIndex(self._similarity_threshold)
+            groups: list[Outcome] = []
+            cited: list[set[str]] = []
+            for item in items:
+                position = index.group(item.summary)
+                if position == len(groups):
+                    groups.append(
+                        Outcome(
+                            outcome_type=kind,
+                            summary=item.summary,
+                            citations=list(item.citations),
+                            confidence=item.confidence,
+                            metadata=dict(item.metadata),
+                        )
+                    )
+                    cited.append({c.segment_id for c in item.citations})
                     continue
 
-                # Find similar outcomes
-                merged_citations = list(outcome1.citations)
-                best_confidence = outcome1.confidence
-                best_summary = outcome1.summary
-                best_metadata = dict(outcome1.metadata)
-
-                for j, outcome2 in enumerate(type_outcomes[i + 1 :], start=i + 1):
-                    if j in merged_indices:
-                        continue
-
-                    similarity = self._compute_similarity(outcome1.summary, outcome2.summary)
-                    if similarity >= self._similarity_threshold:
-                        # Merge citations
-                        for citation in outcome2.citations:
-                            # Avoid duplicate citations
-                            if not any(
-                                c.segment_id == citation.segment_id for c in merged_citations
-                            ):
-                                merged_citations.append(citation)
-
-                        # Keep higher confidence
-                        if outcome2.confidence > best_confidence:
-                            best_confidence = outcome2.confidence
-                            best_summary = outcome2.summary
-                            best_metadata = dict(outcome2.metadata)
-
-                        merged_indices.add(j)
-
-                # Create merged outcome
-                merged = Outcome(
-                    outcome_type=outcome_type,
-                    summary=best_summary,
-                    citations=merged_citations,
-                    confidence=best_confidence,
-                    metadata=best_metadata,
-                )
-                deduplicated.append(merged)
-
-        return deduplicated
+                group = groups[position]
+                seen = cited[position]
+                for citation in item.citations:
+                    if citation.segment_id not in seen:
+                        group.citations.append(citation)
+                        seen.add(citation.segment_id)
+                if item.confidence > group.confidence:
+                    group.confidence = item.confidence
+                    group.summary = item.summary
+                    group.metadata = dict(item.metadata)
+            results.extend(groups)
+        return results
 
     def extract(self, transcript: Transcript) -> OutcomeExtractionResult:
         """Extract outcomes from transcript.
