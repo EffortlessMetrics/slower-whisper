@@ -257,6 +257,32 @@ export. An empty transcript produces no tiers.
 
 ---
 
+## Command: `slower-whisper rag`
+
+Write a JSON retrieval bundle with text, chunk IDs and source segment metadata.
+The default output is `<stem>_rag.json` beside the input. For a batch project,
+write to a separate directory so later transcription commands only see transcripts.
+
+```bash
+slower-whisper rag whisper_json/call.json -o exports/call.json
+slower-whisper rag whisper_json/call.json --strategy by_time --time-window 15 -o exports/time.json
+```
+
+- `by_speaker_turn` groups consecutive segments with the same speaker. This is
+  the default. Use `by_segment` for one chunk per segment.
+- `by_time` assigns each segment by start time, beginning at zero. A start
+  exactly on the boundary goes in the next window. The width must be finite
+  and positive. Empty intervals produce no chunks. Time chunks follow start
+  order, preserving the original order for equal starts.
+- `by_topic` includes segments fully contained in each supplied topic range.
+  A segment may occur under multiple topics or outside all ranges. With no
+  topic annotations the bundle reports `by_speaker_turn` and records the
+  original request as `requested_chunking_strategy`.
+
+Use `--embed` only with `sentence-transformers` installed. The selected
+embedding model may need a download. The default command requires neither
+embeddings nor a provider. Keep the output private like the input transcript.
+
 ## Command: `slower-whisper cache`
 
 Inspect model, sample and enrichment caches. Stop active jobs before clearing their caches. Clearing a cache leaves transcript outputs in place.

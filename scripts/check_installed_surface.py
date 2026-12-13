@@ -231,6 +231,7 @@ def exercise(
                 "test_prosody_extended.py",
                 "test_exporters.py",
                 "test_readable_exports.py",
+                "test_rag_command.py",
                 "test_store_blank_text.py",
                 "test_speaker_registry.py",
                 "test_speaker_lifecycle_cli.py",

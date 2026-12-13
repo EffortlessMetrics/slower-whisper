@@ -1,12 +1,12 @@
 """CLI commands for integrations (webhooks, RAG export).
 
 Provides CLI commands for:
-- `slower-whisper export rag`: Export transcript to RAG bundle
+- `slower-whisper rag`: Export transcript to RAG bundle
 - `slower-whisper webhook test`: Send test event to webhook
 - `slower-whisper webhook send`: Send transcript to webhook
 
 Example usage:
-    $ slower-whisper export rag transcript.json --strategy by_turn -o output.json
+    $ slower-whisper rag transcript.json --strategy by_speaker_turn -o output.json
     $ slower-whisper webhook test https://api.example.com/webhook
     $ slower-whisper webhook send transcript.json --url https://api.example.com/webhook
 """
@@ -30,12 +30,6 @@ def build_integrations_parser(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
     """Build CLI parsers for integration commands."""
-    # Export RAG subcommand (added to existing export command)
-    # We'll add this as a separate top-level command since export already exists
-
-    # ============================================================================
-    # rag subcommand
-    # ============================================================================
     p_rag = subparsers.add_parser(
         "rag",
         help="Export transcript to RAG bundle for vector database ingestion.",
@@ -162,40 +156,29 @@ def build_integrations_parser(
 
 def handle_rag_command(args: argparse.Namespace) -> int:
     """Handle rag export command."""
+    from .._file_io import require_distinct_output
     from ..writers import load_transcript_from_json
     from .rag_export import ChunkingStrategy, RAGExporter, RAGExporterConfig
 
-    # Load transcript
-    transcript_path = Path(args.transcript)
-    if not transcript_path.exists():
-        print(f"Error: Transcript file not found: {transcript_path}", file=sys.stderr)
+    source = Path(args.transcript)
+    output = args.output or source.with_name(f"{source.stem}_rag.json")
+    try:
+        require_distinct_output(source, output)
+        transcript = load_transcript_from_json(source)
+        config = RAGExporterConfig(
+            chunking_strategy=ChunkingStrategy(args.strategy),
+            time_window_seconds=args.time_window,
+            include_embeddings=args.embed,
+            embedding_model=args.embedding_model,
+        )
+        bundle = RAGExporter(config).export(transcript)
+        bundle.save(output)
+    except (OSError, ImportError, ValueError, RuntimeError) as exc:
+        print(f"Error exporting RAG bundle: {exc}", file=sys.stderr)
         return 1
 
-    transcript = load_transcript_from_json(transcript_path)
-
-    # Configure exporter
-    strategy = ChunkingStrategy(args.strategy)
-    config = RAGExporterConfig(
-        chunking_strategy=strategy,
-        time_window_seconds=args.time_window,
-        include_embeddings=args.embed,
-        embedding_model=args.embedding_model,
-    )
-
-    # Export
-    exporter = RAGExporter(config)
-    bundle = exporter.export(transcript)
-
-    # Determine output path
-    output_path = args.output
-    if output_path is None:
-        output_path = transcript_path.with_suffix("").with_suffix("_rag.json")
-
-    # Save
-    bundle.save(output_path)
-
-    print(f"[done] Exported {len(bundle.chunks)} chunks to {output_path}")
-    print(f"  Strategy: {strategy.value}")
+    print(f"[done] Exported {len(bundle.chunks)} chunks to {output}")
+    print(f"  Strategy: {bundle.metadata['chunking_strategy']}")
     print(f"  Duration: {bundle.metadata['total_duration']:.1f}s")
     print(f"  Speakers: {', '.join(bundle.metadata['speakers']) or 'none'}")
     if args.embed:

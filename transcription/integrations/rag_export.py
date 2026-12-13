@@ -23,11 +23,16 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .._file_io import atomic_text
 
 if TYPE_CHECKING:
     from ..models import Segment, Transcript
@@ -115,14 +120,15 @@ class RAGBundle:
         """Save bundle to JSON file."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(self.to_dict(), indent=2))
+        with atomic_text(path) as stream:
+            json.dump(self.to_dict(), stream, indent=2, ensure_ascii=False, allow_nan=False)
         logger.info("Saved RAG bundle to %s (%d chunks)", path, len(self.chunks))
 
     @classmethod
     def load(cls, path: Path | str) -> RAGBundle:
         """Load bundle from JSON file."""
         path = Path(path)
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         return cls.from_dict(data)
 
 
@@ -220,278 +226,143 @@ class RAGExporter:
             return str(speaker_id) if speaker_id is not None else "unknown"
         return str(speaker)
 
-    def _chunk_by_segment(self, transcript: Transcript) -> list[RAGChunk]:
-        """Create one chunk per segment."""
-        chunks = []
-        for seg in transcript.segments:
-            chunk_id = f"chunk_{seg.id:03d}"
-            metadata = self._build_chunk_metadata(
-                source=transcript.file_name,
-                segment_ids=[seg.id],
-                speaker=self._get_speaker_id(seg),
-                start_time=seg.start,
-                end_time=seg.end,
-                segment=seg,
-            )
-            chunks.append(
-                RAGChunk(
-                    id=chunk_id,
-                    text=seg.text.strip(),
-                    metadata=metadata,
-                )
-            )
-        return chunks
-
-    def _chunk_by_speaker_turn(self, transcript: Transcript) -> list[RAGChunk]:
-        """Group consecutive same-speaker segments."""
-        if not transcript.segments:
-            return []
-
-        chunks = []
-        current_speaker = self._get_speaker_id(transcript.segments[0])
-        current_segments: list[Segment] = []
-        chunk_counter = 0
-
-        def flush_chunk() -> None:
-            nonlocal chunk_counter
-            if not current_segments:
-                return
-
-            text = " ".join(seg.text.strip() for seg in current_segments)
-            segment_ids = [seg.id for seg in current_segments]
-            chunk_id = f"chunk_{chunk_counter:03d}"
-
-            metadata = self._build_chunk_metadata(
-                source=transcript.file_name,
-                segment_ids=segment_ids,
-                speaker=current_speaker,
-                start_time=current_segments[0].start,
-                end_time=current_segments[-1].end,
-                segments=current_segments,
-            )
-
-            chunks.append(
-                RAGChunk(
-                    id=chunk_id,
-                    text=text,
-                    metadata=metadata,
-                )
-            )
-            chunk_counter += 1
-
-        for seg in transcript.segments:
-            speaker = self._get_speaker_id(seg)
-            if speaker != current_speaker:
-                flush_chunk()
-                current_speaker = speaker
-                current_segments = []
-
-            current_segments.append(seg)
-
-        flush_chunk()  # Don't forget the last chunk
-        return chunks
-
-    def _chunk_by_time(self, transcript: Transcript) -> list[RAGChunk]:
-        """Create fixed time window chunks."""
-        if not transcript.segments:
-            return []
-
-        window = self.config.time_window_seconds
-        chunks = []
-        chunk_counter = 0
-
-        current_window_start = 0.0
-        current_window_end = window
-        current_segments: list[Segment] = []
-
-        def flush_chunk() -> None:
-            nonlocal chunk_counter
-            if not current_segments:
-                return
-
-            text = " ".join(seg.text.strip() for seg in current_segments)
-            segment_ids = [seg.id for seg in current_segments]
-            speakers = sorted({self._get_speaker_id(seg) for seg in current_segments})
-            chunk_id = f"chunk_{chunk_counter:03d}"
-
-            metadata = self._build_chunk_metadata(
-                source=transcript.file_name,
-                segment_ids=segment_ids,
-                speaker=speakers[0] if len(speakers) == 1 else None,
-                start_time=current_segments[0].start,
-                end_time=current_segments[-1].end,
-                segments=current_segments,
-            )
-            if len(speakers) > 1:
-                metadata["speakers"] = speakers
-
-            chunks.append(
-                RAGChunk(
-                    id=chunk_id,
-                    text=text,
-                    metadata=metadata,
-                )
-            )
-            chunk_counter += 1
-
-        for seg in transcript.segments:
-            # Check if segment starts a new window
-            while seg.start >= current_window_end:
-                flush_chunk()
-                current_window_start = current_window_end
-                current_window_end = current_window_start + window
-                current_segments = []
-
-            current_segments.append(seg)
-
-        flush_chunk()  # Don't forget the last chunk
-        return chunks
-
-    def _chunk_by_topic(self, transcript: Transcript) -> list[RAGChunk]:
-        """
-        Create chunks based on topic boundaries.
-
-        Falls back to speaker turn chunking if no topic annotations available.
-        """
-        # Check for topic annotations
-        annotations = getattr(transcript, "annotations", None)
-        if not annotations or "topics" not in annotations:
-            logger.warning("No topic annotations found, falling back to speaker turn chunking")
-            return self._chunk_by_speaker_turn(transcript)
-
-        topics = annotations["topics"]
-        if not topics:
-            return self._chunk_by_speaker_turn(transcript)
-
-        chunks = []
-        chunk_counter = 0
-
-        for topic in topics:
-            # Get segments in this topic's time range
-            start = topic.get("start", 0.0)
-            end = topic.get("end", transcript.duration)
-            topic_name = topic.get("name", "unknown")
-
-            topic_segments = [
-                seg for seg in transcript.segments if seg.start >= start and seg.end <= end
-            ]
-
-            if not topic_segments:
-                continue
-
-            text = " ".join(seg.text.strip() for seg in topic_segments)
-            segment_ids = [seg.id for seg in topic_segments]
-            speakers = sorted({self._get_speaker_id(seg) for seg in topic_segments})
-            chunk_id = f"chunk_{chunk_counter:03d}"
-
-            metadata = self._build_chunk_metadata(
-                source=transcript.file_name,
-                segment_ids=segment_ids,
-                speaker=speakers[0] if len(speakers) == 1 else None,
-                start_time=topic_segments[0].start,
-                end_time=topic_segments[-1].end,
-                segments=topic_segments,
-            )
-            metadata["topic"] = topic_name
-            if len(speakers) > 1:
-                metadata["speakers"] = speakers
-
-            chunks.append(
-                RAGChunk(
-                    id=chunk_id,
-                    text=text,
-                    metadata=metadata,
-                )
-            )
-            chunk_counter += 1
-
-        return chunks
-
-    def _build_chunk_metadata(
-        self,
-        source: str,
-        segment_ids: list[int],
-        speaker: str | None,
-        start_time: float,
-        end_time: float,
-        segment: Segment | None = None,
-        segments: list[Segment] | None = None,
-    ) -> dict[str, Any]:
-        """Build metadata dictionary for a chunk."""
+    def _make_chunk(self, source: str, index: int, segments: list[Segment]) -> RAGChunk:
+        """Render a nonempty group once, regardless of how it was selected."""
+        speakers = sorted({self._get_speaker_id(seg) for seg in segments})
+        start = min(seg.start for seg in segments)
+        end = max(seg.end for seg in segments)
         metadata: dict[str, Any] = {
             "source": source,
-            "segment_ids": segment_ids,
-            "start_time": start_time,
-            "end_time": end_time,
-            "duration": end_time - start_time,
+            "segment_ids": [seg.id for seg in segments],
+            "start_time": start,
+            "end_time": end,
+            "duration": end - start,
         }
+        if len(speakers) == 1:
+            metadata["speaker"] = speakers[0]
+        else:
+            metadata["speakers"] = speakers
 
-        if speaker:
-            metadata["speaker"] = speaker
-
-        # Handle single segment
-        if segment is not None:
-            segments = [segment]
-
-        # Include audio state summary if configured
-        if self.config.include_audio_state and segments:
-            audio_summary = self._summarize_audio_state(segments)
-            if audio_summary:
-                metadata["audio_state"] = audio_summary
-
-        # Include outcomes if configured
-        if self.config.include_outcomes and segments:
+        if self.config.include_audio_state:
+            summary = self._summarize_audio_state(segments)
+            if summary:
+                metadata["audio_state"] = summary
+        if self.config.include_outcomes:
             outcomes = self._extract_outcomes(segments)
             if outcomes:
                 metadata["outcomes"] = outcomes
 
-        return metadata
+        return RAGChunk(
+            id=f"chunk_{index:03d}",
+            text=" ".join(seg.text.strip() for seg in segments),
+            metadata=metadata,
+        )
+
+    def _chunk_by_segment(self, transcript: Transcript) -> list[RAGChunk]:
+        """Preserve source IDs, including nonconsecutive ones."""
+        return [
+            self._make_chunk(transcript.file_name, seg.id, [seg]) for seg in transcript.segments
+        ]
+
+    def _chunk_by_speaker_turn(self, transcript: Transcript) -> list[RAGChunk]:
+        """Group consecutive segments with the same speaker."""
+        groups = groupby(transcript.segments, key=self._get_speaker_id)
+        return [
+            self._make_chunk(transcript.file_name, i, list(group))
+            for i, (_, group) in enumerate(groups)
+        ]
+
+    def _chunk_by_time(self, transcript: Transcript) -> list[RAGChunk]:
+        """Group starts into half-open windows without visiting silent intervals."""
+        window = self.config.time_window_seconds
+        if (
+            isinstance(window, bool)
+            or not isinstance(window, (int, float))
+            or not math.isfinite(window)
+            or window <= 0
+        ):
+            raise ValueError("Time window must be a finite positive number of seconds")
+
+        # Use the decimal timestamps as written. In binary floating point,
+        # 0.3 / 0.1 falls just below 3, while an epsilon would move real
+        # pre-boundary starts into the next window.
+        width, scale = Decimal(str(window)).as_integer_ratio()
+
+        def window_index(segment: Segment) -> int:
+            if not math.isfinite(segment.start / window):
+                raise ValueError("Segment start and time window must give a finite window index")
+            start, precision = Decimal(str(segment.start)).as_integer_ratio()
+            return (start * scale) // (precision * width)
+
+        ordered = sorted(transcript.segments, key=lambda segment: segment.start)
+        groups = groupby(ordered, key=window_index)
+        return [
+            self._make_chunk(transcript.file_name, i, list(group))
+            for i, (_, group) in enumerate(groups)
+        ]
+
+    def _chunk_by_topic(self, transcript: Transcript) -> list[RAGChunk]:
+        """Group segments contained in each annotated topic."""
+        chunks: list[RAGChunk] = []
+        duration = transcript.duration
+        for topic in (transcript.annotations or {}).get("topics") or []:
+            start = topic.get("start", 0.0)
+            end = topic.get("end", duration)
+            segments = [s for s in transcript.segments if s.start >= start and s.end <= end]
+            if segments:
+                chunk = self._make_chunk(transcript.file_name, len(chunks), segments)
+                chunk.metadata["topic"] = topic.get("name", "unknown")
+                chunks.append(chunk)
+        return chunks
 
     def _summarize_audio_state(self, segments: list[Segment]) -> dict[str, Any] | None:
         """Summarize audio state across segments."""
-        states = [seg.audio_state for seg in segments if seg.audio_state]
-        if not states:
-            return None
+
+        def measurement(prosody: dict[str, Any], key: str, field: str, legacy: str) -> float | None:
+            section = prosody.get(key)
+            value = section.get(field) if isinstance(section, dict) else None
+            if value is None:
+                value = prosody.get(legacy)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            return value if math.isfinite(value) else None
 
         summary: dict[str, Any] = {}
-
-        # Average prosody values
         pitch_values = []
         energy_values = []
-        for state in states:
-            prosody = state.get("prosody", {})
-            if prosody.get("pitch_median_hz"):
-                pitch_values.append(prosody["pitch_median_hz"])
-            if prosody.get("energy_median_db"):
-                energy_values.append(prosody["energy_median_db"])
+        emotions = []
+        for segment in segments:
+            state = segment.audio_state or {}
+            prosody = state.get("prosody")
+            if isinstance(prosody, dict):
+                pitch = measurement(prosody, "pitch", "mean_hz", "pitch_median_hz")
+                energy = measurement(prosody, "energy", "db_rms", "energy_median_db")
+                if pitch is not None:
+                    pitch_values.append(pitch)
+                if energy is not None:
+                    energy_values.append(energy)
+            if state.get("emotion") is not None:
+                emotions.append(state["emotion"])
 
         if pitch_values:
             summary["avg_pitch_hz"] = sum(pitch_values) / len(pitch_values)
         if energy_values:
             summary["avg_energy_db"] = sum(energy_values) / len(energy_values)
-
-        # Collect emotions
-        emotions = []
-        for state in states:
-            if "emotion" in state:
-                emotions.append(state["emotion"])
         if emotions:
-            # Just include the emotions list; could do more aggregation
             summary["emotions"] = emotions
-
-        return summary if summary else None
+        return summary or None
 
     def _extract_outcomes(self, segments: list[Segment]) -> list[dict[str, Any]]:
         """Extract outcomes from segments (if annotated)."""
         outcomes = []
         for seg in segments:
             audio_state = seg.audio_state or {}
-            seg_outcomes = audio_state.get("outcomes", [])
+            seg_outcomes = audio_state.get("outcomes") or []
             for outcome in seg_outcomes:
                 outcomes.append(
                     {
-                        "segment_id": seg.id,
                         **outcome,
+                        "segment_id": seg.id,
                     }
                 )
         return outcomes
@@ -507,17 +378,21 @@ class RAGExporter:
             RAGBundle ready for ingestion.
         """
         # Generate chunks based on strategy
-        strategy = self.config.chunking_strategy
+        requested = ChunkingStrategy(self.config.chunking_strategy)
+        strategy = requested
+        if strategy == ChunkingStrategy.BY_TOPIC and not (transcript.annotations or {}).get(
+            "topics"
+        ):
+            logger.warning("No topic annotations found, falling back to speaker turn chunking")
+            strategy = ChunkingStrategy.BY_SPEAKER_TURN
         if strategy == ChunkingStrategy.BY_SEGMENT:
             chunks = self._chunk_by_segment(transcript)
         elif strategy == ChunkingStrategy.BY_SPEAKER_TURN:
             chunks = self._chunk_by_speaker_turn(transcript)
         elif strategy == ChunkingStrategy.BY_TIME:
             chunks = self._chunk_by_time(transcript)
-        elif strategy == ChunkingStrategy.BY_TOPIC:
-            chunks = self._chunk_by_topic(transcript)
         else:
-            raise ValueError(f"Unknown chunking strategy: {strategy}")
+            chunks = self._chunk_by_topic(transcript)
 
         # Generate embeddings if requested
         if self.config.include_embeddings and chunks:
@@ -537,6 +412,9 @@ class RAGExporter:
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "export_version": "1.0.0",
         }
+
+        if requested != strategy:
+            bundle_metadata["requested_chunking_strategy"] = requested.value
 
         if self.config.include_embeddings:
             bundle_metadata["embedding_model"] = self.config.embedding_model
