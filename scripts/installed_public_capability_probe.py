@@ -137,6 +137,15 @@ def _probe_api() -> None:
     assert len(created) == 1 and runtime.state is RuntimeState.STOPPED
 
 
+def _check_outcomes(adapter) -> None:
+    from transcription.models import Segment, Transcript
+    from transcription.outcomes import LLMOutcomeExtractor
+
+    doc = Transcript("sample.wav", "en", [Segment(0, 0.0, 1.0, "Welcome.")])
+    result = LLMOutcomeExtractor(adapter).extract(doc)
+    assert result.backend == "llm" and result.outcomes == []
+
+
 def _probe_cloud(name: str) -> None:
     from transcription.semantic_adapter import (
         AnthropicSemanticAdapter,
@@ -167,7 +176,13 @@ def _probe_cloud(name: str) -> None:
             "The release artifact is ready.",
             ChunkContext(speaker_id="spk_0", start=0.0, end=2.0),
         )
-    create.assert_awaited_once()
+        create.assert_awaited_once()
+        if name == "openai":
+            response.choices[0].message.content = '{"outcomes":[]}'
+        else:
+            response.content[0].text = '{"outcomes":[]}'
+        _check_outcomes(adapter)
+        assert create.await_count == 2
     assert annotation.provider == name
     assert annotation.normalized.topics == ["release"]
     assert type(adapter._provider).__module__ == "transcription.llm_provider"
@@ -219,11 +234,16 @@ def _probe_integrations() -> None:
 def _probe_local() -> None:
     import accelerate
 
-    from transcription.local_llm_provider import is_available
+    from transcription.local_llm_provider import MockLocalLLMProvider, is_available
     from transcription.semantic_adapter import LocalLLMSemanticAdapter
 
     assert accelerate.__version__ and is_available()
-    assert LocalLLMSemanticAdapter().model
+    adapter = LocalLLMSemanticAdapter()
+    assert adapter.model
+    local = MockLocalLLMProvider(default_response='{"outcomes":[]}')
+    with patch("transcription.local_llm_provider.LocalLLMProvider", return_value=local):
+        _check_outcomes(adapter)
+    assert local.call_count == 1
 
 
 def _probe_audio(profile: str) -> None:

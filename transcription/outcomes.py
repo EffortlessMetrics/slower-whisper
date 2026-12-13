@@ -12,7 +12,7 @@ Key components:
 
 Schema version: 0.1.0
 
-See docs/OUTCOMES.md for usage examples (when available).
+See docs/CLI_REFERENCE.md for installed command examples.
 """
 
 from __future__ import annotations
@@ -21,7 +21,14 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+
+from ._outcome_request import (
+    LLM_OUTCOME_EXTRACTION_SYSTEM_PROMPT,
+    LLM_OUTCOME_EXTRACTION_USER_TEMPLATE,
+    request_outcomes,
+)
+from .exceptions import OutcomeExtractionError
 
 if TYPE_CHECKING:
     from .models import Segment, Transcript
@@ -464,55 +471,11 @@ class BaselineOutcomeExtractor:
 # -----------------------------------------------------------------------------
 
 
-# Prompt for LLM-based outcome extraction
-LLM_OUTCOME_EXTRACTION_SYSTEM_PROMPT = """\
-You are an expert at extracting structured outcomes from meeting transcripts.
-Your task is to identify decisions, action items, risks, commitments, and questions.
-
-CRITICAL: Every outcome MUST include a citation with the exact quote from the transcript.
-
-Output a JSON object with this structure:
-{
-  "outcomes": [
-    {
-      "outcome_type": "decision|action_item|risk|commitment|question",
-      "summary": "Clear summary of the outcome",
-      "segment_id": "ID of the source segment",
-      "quote": "EXACT quote from the transcript supporting this outcome",
-      "confidence": 0.0-1.0,
-      "metadata": {}
-    }
-  ]
-}
-
-Extraction rules:
-- decision: Explicit choices made ("we decided", "going with", "agreed to")
-- action_item: Tasks to be done ("I will", "you need to", "action item:")
-- risk: Potential problems ("risk is", "might fail", "concerned about")
-- commitment: Promises with timelines ("I commit to", "by tomorrow", "deadline")
-- question: Unresolved questions (ends with ?, open questions)
-
-Rules:
-- Return ONLY valid JSON, no markdown or explanation
-- Every outcome MUST have a quote from the source segment
-- The quote MUST be the exact text from the transcript
-- If no outcomes found, return {"outcomes": []}
-"""
-
-LLM_OUTCOME_EXTRACTION_USER_TEMPLATE = """Analyze this transcript and extract all outcomes.
-
-SEGMENTS:
-{segments}
-
-Extract outcomes with citations. Return JSON."""
-
-
 class LLMOutcomeExtractor:
     """LLM-based outcome extractor using semantic adapter.
 
-    Uses cloud or local LLM to extract outcomes with higher accuracy
-    than rule-based approaches. Validates that all citations actually
-    exist in the source transcript.
+    Uses a cloud or local model and checks each quote against the supplied
+    transcript chunk. A matching citation does not establish summary accuracy.
 
     Example:
         >>> from transcription.semantic_adapter import create_adapter
@@ -532,217 +495,77 @@ class LLMOutcomeExtractor:
             adapter: Semantic adapter for LLM calls.
             max_segments_per_chunk: Max segments per LLM call (for long transcripts).
         """
+        if (
+            isinstance(max_segments_per_chunk, bool)
+            or not isinstance(max_segments_per_chunk, int)
+            or max_segments_per_chunk <= 0
+        ):
+            raise ValueError("max_segments_per_chunk must be a positive integer")
         self._adapter = adapter
         self._max_segments_per_chunk = max_segments_per_chunk
 
-    def _format_segments(self, segments: list[Segment]) -> str:
-        """Format segments for LLM prompt.
+    @staticmethod
+    def _from_row(row: dict[str, Any], segments: dict[str, Segment]) -> Outcome:
+        """Only quote exact text from the chunk supplied with this request."""
+        kind = row.get("outcome_type")
+        if kind not in ("decision", "action_item", "risk", "commitment", "question"):
+            raise OutcomeExtractionError("Invalid outcome type")
+        summary = row.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            raise OutcomeExtractionError("Missing outcome summary")
+        confidence = row.get("confidence")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0 <= confidence <= 1
+        ):
+            raise OutcomeExtractionError("Outcome confidence must be a number from zero to one")
+        metadata = row.get("metadata", {})
+        if not isinstance(metadata, dict):
+            raise OutcomeExtractionError("Outcome metadata must be an object")
 
-        Args:
-            segments: List of segments to format.
-
-        Returns:
-            Formatted string for LLM prompt.
-        """
-        lines = []
-        for segment in segments:
-            speaker = ""
-            speaker_meta = getattr(segment, "speaker", None)
-            if isinstance(speaker_meta, dict):
-                speaker = speaker_meta.get("id", "")
-            elif isinstance(speaker_meta, str):
-                speaker = speaker_meta
-
-            line = f"[{segment.id}] ({segment.start:.1f}s-{segment.end:.1f}s)"
-            if speaker:
-                line += f" {speaker}:"
-            line += f" {segment.text}"
-            lines.append(line)
-        return "\n".join(lines)
-
-    def _build_segment_index(self, transcript: Transcript) -> dict[str, Segment]:
-        """Build index of segment ID to segment for validation.
-
-        Args:
-            transcript: Source transcript.
-
-        Returns:
-            Dict mapping segment ID (as string) to Segment.
-        """
-        return {str(seg.id): seg for seg in transcript.segments}
-
-    def _validate_citation(
-        self, citation_data: dict[str, Any], segment_index: dict[str, Segment]
-    ) -> Citation | None:
-        """Validate and create citation from LLM output.
-
-        Args:
-            citation_data: Raw citation data from LLM.
-            segment_index: Index of segments for validation.
-
-        Returns:
-            Citation if valid, None otherwise.
-        """
-        segment_id = str(citation_data.get("segment_id", ""))
-        quote = str(citation_data.get("quote", ""))
-
-        if not segment_id or segment_id not in segment_index:
-            logger.warning(f"LLM returned invalid segment_id: {segment_id}")
-            return None
-
-        segment = segment_index[segment_id]
-
-        # Validate that quote exists in segment text (fuzzy match)
-        segment_text_lower = segment.text.lower()
-        quote_lower = quote.lower()
-
-        # Allow partial matches (LLM might truncate or paraphrase)
-        if quote_lower not in segment_text_lower:
-            # Try checking if significant words match
-            quote_words = set(quote_lower.split())
-            segment_words = set(segment_text_lower.split())
-            overlap = len(quote_words & segment_words)
-            if overlap < len(quote_words) * 0.5:
-                logger.warning(f"Quote does not match segment text: '{quote[:50]}...'")
-                # Still create citation but use segment text
-                quote = segment.text
-
-        return Citation.from_segment(segment, quote=quote)
-
-    def _parse_llm_response(
-        self, response_text: str, segment_index: dict[str, Segment]
-    ) -> list[Outcome]:
-        """Parse LLM response and validate citations.
-
-        Args:
-            response_text: Raw LLM response.
-            segment_index: Index of segments for validation.
-
-        Returns:
-            List of validated outcomes.
-        """
-        outcomes: list[Outcome] = []
-
-        # Strip markdown code blocks if present
-        text = response_text.strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        if text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        text = text.strip()
-
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError as e:
-            logger.warning(f"LLMOutcomeExtractor: JSON parse error: {e}")
-            return outcomes
-
-        raw_outcomes = data.get("outcomes", [])
-        for raw_outcome in raw_outcomes:
-            if not isinstance(raw_outcome, dict):
-                continue
-
-            outcome_type = raw_outcome.get("outcome_type", "action_item")
-            if outcome_type not in ("decision", "action_item", "risk", "commitment", "question"):
-                outcome_type = "action_item"
-
-            summary = str(raw_outcome.get("summary", ""))
-            confidence = float(raw_outcome.get("confidence", 0.8))
-            confidence = max(0.0, min(1.0, confidence))
-
-            # Validate citation
-            citation = self._validate_citation(raw_outcome, segment_index)
-            if citation is None:
-                # Skip outcomes without valid citations
-                continue
-
-            outcome = Outcome(
-                outcome_type=outcome_type,
-                summary=summary,
-                citations=[citation],
-                confidence=confidence,
-                metadata=raw_outcome.get("metadata", {}),
-            )
-            outcomes.append(outcome)
-
-        return outcomes
+        segment = segments.get(str(row.get("segment_id", "")))
+        if segment is None:
+            raise OutcomeExtractionError("Unknown segment in outcome citation")
+        quote = row.get("quote")
+        if not isinstance(quote, str) or not quote.strip() or quote not in segment.text:
+            raise OutcomeExtractionError("Outcome quote must match the cited segment exactly")
+        return Outcome(
+            outcome_type=cast(OutcomeType, kind),
+            summary=summary,
+            citations=[Citation.from_segment(segment, quote=quote)],
+            confidence=float(confidence),
+            metadata=metadata,
+        )
 
     def extract(self, transcript: Transcript) -> OutcomeExtractionResult:
-        """Extract outcomes from transcript using LLM.
-
-        Args:
-            transcript: The source transcript.
-
-        Returns:
-            OutcomeExtractionResult with extracted outcomes.
-        """
+        """Extract every chunk or raise an error without reporting a partial result."""
         import time
 
-        from .semantic_adapter import ChunkContext
+        start = time.perf_counter_ns()
+        segments = transcript.segments
+        if len({str(segment.id) for segment in segments}) != len(segments):
+            raise OutcomeExtractionError("Outcome citations require unique segment IDs")
 
-        start_time = time.perf_counter_ns()
-        all_outcomes: list[Outcome] = []
-
-        # Build segment index for citation validation
-        segment_index = self._build_segment_index(transcript)
-
-        # Process in chunks if transcript is long
-        segments = list(transcript.segments)
-        for i in range(0, len(segments), self._max_segments_per_chunk):
-            chunk_segments = segments[i : i + self._max_segments_per_chunk]
-
-            # Format segments for prompt
-            segments_text = self._format_segments(chunk_segments)
-            user_prompt = LLM_OUTCOME_EXTRACTION_USER_TEMPLATE.format(segments=segments_text)
-
-            # Create context for adapter
-            context = ChunkContext(
-                start=chunk_segments[0].start if chunk_segments else 0.0,
-                end=chunk_segments[-1].end if chunk_segments else 0.0,
-                segment_ids=[seg.id for seg in chunk_segments],
-            )
-
-            # Call LLM via adapter
-            # We'll use annotate_chunk but with our custom prompt
-            # For better results, we'd want a dedicated method, but this works
+        outcomes: list[Outcome] = []
+        size = self._max_segments_per_chunk
+        for i in range(0, len(segments), size):
+            chunk = segments[i : i + size]
+            index = {str(segment.id): segment for segment in chunk}
             try:
-                # Build combined prompt
-                combined_prompt = f"{LLM_OUTCOME_EXTRACTION_SYSTEM_PROMPT}\n\n{user_prompt}"
-                annotation = self._adapter.annotate_chunk(combined_prompt, context)
+                rows = request_outcomes(self._adapter, chunk)
+                outcomes.extend(self._from_row(row, index) for row in rows)
+            except OutcomeExtractionError as exc:
+                number = i // size + 1
+                raise OutcomeExtractionError(f"Outcome chunk {number} failed. {exc}") from exc
 
-                # Extract raw response
-                raw_output = annotation.raw_model_output or {}
-                response_text = raw_output.get("response", "")
-
-                if response_text:
-                    outcomes = self._parse_llm_response(response_text, segment_index)
-                    all_outcomes.extend(outcomes)
-            except Exception as e:
-                logger.warning(f"LLMOutcomeExtractor: LLM call failed: {e}")
-
-        end_time = time.perf_counter_ns()
-        latency_ms = (end_time - start_time) // 1_000_000
-
-        # Get model info from adapter
-        model = None
-        try:
-            model = getattr(self._adapter, "_model", None)
-            if model is None:
-                model = getattr(self._adapter, "model", None)
-        except AttributeError:
-            pass
-
+        model = getattr(self._adapter, "_model", None) or getattr(self._adapter, "model", None)
         return OutcomeExtractionResult(
-            schema_version=OUTCOMES_SCHEMA_VERSION,
-            outcomes=all_outcomes,
+            outcomes=outcomes,
             backend="llm",
-            model=model,
-            latency_ms=latency_ms,
-            metadata={
-                "segment_count": len(transcript.segments),
-            },
+            model=model if isinstance(model, str) else None,
+            latency_ms=(time.perf_counter_ns() - start) // 1_000_000,
+            metadata={"segment_count": len(segments)},
         )
 
 
@@ -787,6 +610,8 @@ class OutcomeProcessor:
         Raises:
             ValueError: If backend="llm" but no adapter provided.
         """
+        if backend not in ("baseline", "llm"):
+            raise ValueError("Outcome backend must be baseline or llm")
         self._backend = backend
         self._deduplicate = deduplicate
         self._similarity_threshold = similarity_threshold
@@ -998,6 +823,10 @@ __all__ = [
     "ALL_PATTERNS",
     # Protocol
     "OutcomeExtractor",
+    # Outcome providers
+    "LLM_OUTCOME_EXTRACTION_SYSTEM_PROMPT",
+    "LLM_OUTCOME_EXTRACTION_USER_TEMPLATE",
+    "OutcomeExtractionError",
     # Implementations
     "BaselineOutcomeExtractor",
     "LLMOutcomeExtractor",

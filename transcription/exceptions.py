@@ -120,6 +120,10 @@ class EnrichmentError(SlowerWhisperError):
     """Raised when audio enrichment fails."""
 
 
+class OutcomeExtractionError(SlowerWhisperError):
+    """Raised when a provider fails or an outcome lacks verifiable evidence."""
+
+
 class ConfigurationError(SlowerWhisperError):
     """Raised when configuration is invalid."""
 
