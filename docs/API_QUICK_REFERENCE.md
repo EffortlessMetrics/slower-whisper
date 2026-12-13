@@ -1130,6 +1130,12 @@ to the selected provider. Obtain permission before sharing them. Set
 `context_window=0` when constructing a cloud adapter to omit all previous
 chunks. With older releases, leave `previous_chunks` empty as well.
 
+Supply the ordered transcript IDs in `ChunkContext.segment_ids`. Each
+normalized action carries a copy of that list. An empty list means the
+source is unknown. For multi-segment chunks, review the whole chunk to
+locate the action. A keyword match includes a singular `segment_id` only
+when the chunk contains exactly one known segment.
+
 ### SemanticAnnotator Protocol
 
 All semantic annotators implement the `SemanticAnnotator` protocol:
