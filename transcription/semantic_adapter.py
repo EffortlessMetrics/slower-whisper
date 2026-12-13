@@ -961,19 +961,9 @@ class CloudLLMSemanticAdapter:
         raise NotImplementedError
 
     def _make_request_sync(self, system: str, user: str) -> tuple[str, int]:
-        """Make synchronous LLM request (deprecated, use _make_request_with_retry).
-
-        Args:
-            system: System prompt.
-            user: User prompt.
-
-        Returns:
-            Tuple of (response_text, latency_ms).
-
-        Raises:
-            Exception: On API failure.
-        """
-        raise NotImplementedError
+        """Run one legacy request without retries."""
+        self._guardrails._check_sync_caller()
+        return _run_async_safely(self._make_request_async(system, user))
 
     def _check_health_impl(self) -> ProviderHealth:
         """Check provider health (implementation).
@@ -985,7 +975,12 @@ class CloudLLMSemanticAdapter:
 
     def complete_prompt(self, system: str, user: str) -> str:
         """Run a task-specific prompt with the same guardrails, timeouts and retries."""
-        text, _, _ = _run_async_safely(self._make_request_with_retry(system, user))
+        self._guardrails._check_sync_caller()
+        return _run_async_safely(self.complete_prompt_async(system, user))
+
+    async def complete_prompt_async(self, system: str, user: str) -> str:
+        """Await a prompt without blocking the caller's event loop."""
+        text, _, _ = await self._make_request_with_retry(system, user)
         return text
 
     async def _make_request_with_retry(
@@ -1061,82 +1056,68 @@ class CloudLLMSemanticAdapter:
         raise last_error if last_error else RuntimeError("Unexpected retry loop exit")
 
     def annotate_chunk(self, text: str, context: ChunkContext) -> SemanticAnnotation:
-        """Annotate text using cloud LLM with retry logic.
-
-        Args:
-            text: The text to annotate.
-            context: Chunk context (speaker, timing, etc.).
-
-        Returns:
-            SemanticAnnotation with extracted semantics.
-
-        Note:
-            Does not raise exceptions. On failure, returns low-confidence
-            annotation with error in raw_model_output.
-        """
-        start_time = time.perf_counter_ns()
-
+        """Return a zero-confidence annotation on failure, including a blocked caller."""
+        start = time.perf_counter_ns()
         try:
-            # Build prompts
-            system_prompt, user_prompt = self._build_prompt(text, context)
+            self._guardrails._check_sync_caller()
+            return _run_async_safely(self._annotate(text, context, start))
+        except Exception as error:
+            return self._failed_annotation(error, start)
 
-            # Make request with retry
-            async def _annotate() -> tuple[str, list[dict[str, Any]]]:
-                response_text, _, retry_history = await self._make_request_with_retry(
-                    system_prompt, user_prompt
-                )
-                return response_text, retry_history
+    async def annotate_chunk_async(self, text: str, context: ChunkContext) -> SemanticAnnotation:
+        """Await cloud annotation on the current loop. Cancellation propagates to the caller."""
+        start = time.perf_counter_ns()
+        try:
+            return await self._annotate(text, context, start)
+        except Exception as error:
+            return self._failed_annotation(error, start)
 
-            response_text, retry_history = _run_async_safely(_annotate())
+    async def _annotate(
+        self, text: str, context: ChunkContext, start_time: int
+    ) -> SemanticAnnotation:
+        prompts = self._build_prompt(text, context)
+        response_text, _, retry_history = await self._make_request_with_retry(*prompts)
+        # Parse response
+        normalized = NormalizedAnnotation.from_dict(
+            responses.cloud_response(response_text, context.segment_ids)
+        )
 
-            # Parse response
-            normalized = NormalizedAnnotation.from_dict(
-                responses.cloud_response(response_text, context.segment_ids)
-            )
+        # Compute latency
+        end_time = time.perf_counter_ns()
+        latency_ms = (end_time - start_time) // 1_000_000
 
-            # Compute latency
-            end_time = time.perf_counter_ns()
-            latency_ms = (end_time - start_time) // 1_000_000
+        raw_output: dict[str, Any] = {"response": response_text}
+        if retry_history:
+            raw_output["retry_history"] = retry_history
 
-            raw_output: dict[str, Any] = {"response": response_text}
-            if retry_history:
-                raw_output["retry_history"] = retry_history
+        return SemanticAnnotation(
+            schema_version=SEMANTIC_SCHEMA_VERSION,
+            provider=self._get_provider_name(),
+            model=self._get_model_name(),
+            normalized=normalized,
+            confidence=0.85,  # Cloud LLMs have good but not perfect accuracy
+            latency_ms=latency_ms,
+            raw_model_output=raw_output,
+        )
 
-            return SemanticAnnotation(
-                schema_version=SEMANTIC_SCHEMA_VERSION,
-                provider=self._get_provider_name(),
-                model=self._get_model_name(),
-                normalized=normalized,
-                confidence=0.85,  # Cloud LLMs have good but not perfect accuracy
-                latency_ms=latency_ms,
-                raw_model_output=raw_output,
-            )
-
-        except Exception as e:
-            # Classify the error for better reporting
-            error_type = self._classify_error(e)
-
-            # Log error and return low-confidence annotation
-            logger.warning(
-                f"{self._get_provider_name()} annotation failed ({error_type}): {e}",
-                exc_info=True,
-            )
-
-            end_time = time.perf_counter_ns()
-            latency_ms = (end_time - start_time) // 1_000_000
-
-            return SemanticAnnotation(
-                schema_version=SEMANTIC_SCHEMA_VERSION,
-                provider=self._get_provider_name(),
-                model=self._get_model_name(),
-                normalized=NormalizedAnnotation(),  # Empty annotation
-                confidence=0.0,  # No confidence on error
-                latency_ms=latency_ms,
-                raw_model_output={
-                    "error": str(e),
-                    "error_type": error_type,
-                },
-            )
+    def _failed_annotation(self, error: Exception, start_time: int) -> SemanticAnnotation:
+        error_type = self._classify_error(error)
+        logger.warning(
+            "%s annotation failed (%s): %s",
+            self._get_provider_name(),
+            error_type,
+            error,
+            exc_info=True,
+        )
+        return SemanticAnnotation(
+            schema_version=SEMANTIC_SCHEMA_VERSION,
+            provider=self._get_provider_name(),
+            model=self._get_model_name(),
+            normalized=NormalizedAnnotation(),
+            confidence=0.0,
+            latency_ms=(time.perf_counter_ns() - start_time) // 1_000_000,
+            raw_model_output={"error": str(error), "error_type": error_type},
+        )
 
     def health_check(self) -> ProviderHealth:
         """Check provider availability and quota.
@@ -1261,18 +1242,6 @@ class OpenAISemanticAdapter(CloudLLMSemanticAdapter):
         """
         response = await self._guarded_provider.complete(system, user)
         return response.text, response.duration_ms
-
-    def _make_request_sync(self, system: str, user: str) -> tuple[str, int]:
-        """Make synchronous request via guarded provider (legacy).
-
-        Args:
-            system: System prompt.
-            user: User prompt.
-
-        Returns:
-            Tuple of (response_text, latency_ms).
-        """
-        return _run_async_safely(self._make_request_async(system, user))
 
     def _check_health_impl(self) -> ProviderHealth:
         """Check OpenAI API availability.
@@ -1420,18 +1389,6 @@ class AnthropicSemanticAdapter(CloudLLMSemanticAdapter):
         """
         response = await self._guarded_provider.complete(system, user)
         return response.text, response.duration_ms
-
-    def _make_request_sync(self, system: str, user: str) -> tuple[str, int]:
-        """Make synchronous request via guarded provider (legacy).
-
-        Args:
-            system: System prompt.
-            user: User prompt.
-
-        Returns:
-            Tuple of (response_text, latency_ms).
-        """
-        return _run_async_safely(self._make_request_async(system, user))
 
     def _check_health_impl(self) -> ProviderHealth:
         """Check Anthropic API availability.

@@ -126,3 +126,18 @@ After approval to send text, pass `guardrails=limits` when calling
 These limits apply within one instance in one process. Actual charges can
 exceed the estimate. SDK retries, fees, model rates and output length can
 all affect the bill. Use provider controls for account-wide limits.
+
+### Calls from an event loop
+
+Use `await adapter.annotate_chunk_async(text, context)` or
+`await adapter.complete_prompt_async(system, user)` on
+`OpenAISemanticAdapter` and `AnthropicSemanticAdapter`. The caller's loop
+stays free to run earlier requests. Cancellation releases the queue position
+or pending estimate and propagates to the caller.
+
+The synchronous methods still work in a script. Calling one inside an
+event loop pauses that loop. If a request on the same loop is already
+waiting for this limiter, the new synchronous call fails before dispatch.
+`complete_prompt` raises `RateLimitExceeded`. `annotate_chunk` returns zero
+confidence and `raw_model_output["error_type"] == "rate_limit"`. Waiting or
+retrying in a worker would prevent the older request from progressing.

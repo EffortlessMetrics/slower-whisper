@@ -353,3 +353,178 @@ async def test_out_of_order_cancellations_return_even_small_reservations():
         await asyncio.gather(*tasks, return_exceptions=True)
     assert limits.check_budget()
     assert limits.stats.total_cost_usd == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+async def test_synchronous_bridge_cannot_wait_on_its_own_loop(monkeypatch, name):
+    from transcription.semantic_adapter import ChunkContext, create_adapter
+
+    clock = Clock()
+    monkeypatch.setattr(llm_guardrails, "time", clock)
+    monkeypatch.setattr(llm_guardrails, "sleep", clock.sleep)
+    limits = LLMGuardrails(rate_limit_rpm=1)
+    await limits.check_rate_limit()
+    leader = guarded(limits)
+    first = asyncio.create_task(leader.complete("system", "one"))
+    client = create_adapter(
+        name, api_key="test-key", guardrails=limits, timeout_ms=100, max_retries=0
+    )
+    client._provider.complete = AsyncMock(return_value=LLMResponse('{"topics":["one"]}'))
+    try:
+        await asyncio.sleep(0)
+        assert len(clock.waiters) == 1
+        result = client.annotate_chunk("two", ChunkContext())
+        assert result.confidence == 0 and result.raw_model_output["error_type"] == "rate_limit"
+        with pytest.raises(RateLimitExceeded) as caught:
+            client.complete_prompt("system", "three")
+        assert caught.value.wait_seconds == 120
+
+        # No worker or retry can make progress until the caller returns to its loop.
+        import concurrent.futures
+
+        def unexpected(*args, **kwargs):
+            raise AssertionError("synchronous request tried to start a worker")
+
+        with monkeypatch.context() as no_worker:
+            no_worker.setattr(concurrent.futures.ThreadPoolExecutor, "submit", unexpected)
+            client._max_retries = 3
+            with pytest.raises(RateLimitExceeded):
+                client._make_request_sync("system", "four")
+            with pytest.raises(RateLimitExceeded):
+                client.complete_prompt("system", "five")
+            result = client.annotate_chunk("six", ChunkContext())
+            assert result.raw_model_output["error_type"] == "rate_limit"
+        client._provider.complete.assert_not_called()
+        assert limits.stats.rate_limited_count == 6
+        assert limits.stats.timeout_count == 0
+        await clock.advance(60)
+        await asyncio.wait_for(first, 2)
+        assert not limits._waiters and limits._pending == 0
+        await clock.advance(60)
+        assert client.complete_prompt("system", "seven") == '{"topics":["one"]}'
+        client._provider.complete.assert_awaited_once()
+    finally:
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+async def test_async_cloud_requests_wait_in_order_with_direct_calls(monkeypatch, name):
+    from transcription.semantic_adapter import ChunkContext, create_adapter
+
+    clock = Clock()
+    monkeypatch.setattr(llm_guardrails, "time", clock)
+    monkeypatch.setattr(llm_guardrails, "sleep", clock.sleep)
+    limits = LLMGuardrails(rate_limit_rpm=1)
+    await limits.check_rate_limit()
+    client = create_adapter(name, api_key="test-key", guardrails=limits, max_retries=0)
+    client._provider.complete = AsyncMock(return_value=LLMResponse('{"topics":["sample"]}'))
+    prompt = client.complete_prompt_async
+    annotate = client.annotate_chunk_async
+    direct = guarded(limits)
+    tasks = [
+        asyncio.create_task(direct.complete("system", "first")),
+        asyncio.create_task(annotate("second", ChunkContext())),
+        asyncio.create_task(prompt("system", "cancelled")),
+        asyncio.create_task(prompt("system", "last")),
+    ]
+    try:
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert len(limits._waiters) == 4
+        tasks[2].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[2]
+        assert len(limits._waiters) == 3
+        await clock.advance(60)
+        await asyncio.wait_for(tasks[0], 2)
+        client._provider.complete.assert_not_called()
+        await clock.advance(60)
+        result = await asyncio.wait_for(tasks[1], 2)
+        assert result.normalized.topics == ["sample"]
+        assert not tasks[3].done()
+        await clock.advance(60)
+        assert await asyncio.wait_for(tasks[3], 2) == '{"topics":["sample"]}'
+        assert client._provider.complete.await_count == 2
+        assert limits.stats.total_requests == 3
+        assert not limits._waiters and limits._pending == 0
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_synchronous_bridge_can_wait_behind_a_different_running_loop(monkeypatch):
+    from transcription.semantic_adapter import OpenAISemanticAdapter
+
+    clock = Clock()
+    monkeypatch.setattr(llm_guardrails, "time", clock)
+    monkeypatch.setattr(llm_guardrails, "sleep", clock.sleep)
+    limits = LLMGuardrails(rate_limit_rpm=2)
+    for _ in range(2):
+        await limits.check_rate_limit()
+    caller = asyncio.get_running_loop()
+    queued = asyncio.Event()
+    take_slot = limits._take_slot
+
+    def observe(estimate, ahead):
+        result = take_slot(estimate, ahead)
+        if ahead:
+            caller.call_soon_threadsafe(queued.set)
+        return result
+
+    monkeypatch.setattr(limits, "_take_slot", observe)
+    first = asyncio.create_task(limits.check_rate_limit())
+    await asyncio.sleep(0)
+    adapter = OpenAISemanticAdapter(
+        api_key="test-key", guardrails=limits, timeout_ms=5000, max_retries=0
+    )
+    adapter._provider.complete = AsyncMock(return_value=LLMResponse("done"))
+
+    async def on_another_loop():
+        return adapter.complete_prompt("system", "second")
+
+    other = asyncio.create_task(asyncio.to_thread(asyncio.run, on_another_loop()))
+    try:
+        await asyncio.wait_for(queued.wait(), 5)
+        adapter._provider.complete.assert_not_called()
+        await clock.advance(60)
+        assert await first == 60
+        assert await asyncio.wait_for(other, 5) == "done"
+        adapter._provider.complete.assert_awaited_once()
+        assert not limits._waiters and limits._pending == 0
+    finally:
+        first.cancel()
+        await asyncio.gather(first, other, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_async_annotation_uses_the_same_retry_and_failure_contract():
+    from transcription.semantic_adapter import AnthropicSemanticAdapter, ChunkContext
+
+    limits = LLMGuardrails()
+    adapter = AnthropicSemanticAdapter(
+        api_key="test-key", guardrails=limits, max_retries=1, max_backoff_ms=0
+    )
+    adapter._provider.complete = AsyncMock(
+        side_effect=[
+            RuntimeError("temporary network error"),
+            LLMResponse('{"topics":["retry"]}'),
+            LLMResponse("malformed"),
+            asyncio.CancelledError(),
+            LLMResponse("legacy"),
+        ]
+    )
+    result = await adapter.annotate_chunk_async("retry", ChunkContext())
+    assert result.normalized.topics == ["retry"]
+    assert result.raw_model_output["retry_history"][0]["action"] == "retry"
+    result = await adapter.annotate_chunk_async("invalid", ChunkContext())
+    assert result.confidence == 0 and result.raw_model_output["error_type"] == "malformed"
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.annotate_chunk_async("cancel", ChunkContext())
+    assert not limits._waiters and limits._pending == 0
+    assert adapter._make_request_sync("system", "legacy") == ("legacy", 0)
+    assert limits.stats.total_requests == 3

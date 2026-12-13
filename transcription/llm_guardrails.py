@@ -196,21 +196,39 @@ class LLMGuardrails:
         """
         return await self._acquire(block=block)
 
-    def _take_slot(self, estimate: Fraction | None, ahead: int) -> float | None:
-        """Under the lock, reserve one slot or return the expected delay."""
+    def _slot_delay(self, ahead: int) -> float | None:
+        """Refill under the lock. Only the first caller can use an available token."""
         now = time.monotonic()
         elapsed = now - self._last_token_refill
         capacity = self._capacity()
         refill_rate = capacity / 60.0
         self._token_bucket = min(capacity, self._token_bucket + elapsed * refill_rate)
         self._last_token_refill = now
-        available = not ahead and self._token_bucket >= 1.0
-        if estimate is not None and (available or self.block_on_budget):
+        if not ahead and self._token_bucket >= 1.0:
+            return None
+        return max(0.0, (ahead + 1 - self._token_bucket) / refill_rate)
+
+    def _check_sync_caller(self) -> None:
+        """A worker cannot wait behind a task on the loop its caller would pause."""
+        try:
+            caller = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        with self._lock:
+            # No new task on this loop can join the queue before the synchronous
+            # call returns. Other loops can continue to release their waiters.
+            if any(loop is caller for loop, _ in self._waiters):
+                self._stats.rate_limited_count += 1
+                raise RateLimitExceeded(self._slot_delay(len(self._waiters)) or 0.0)
+
+    def _take_slot(self, estimate: Fraction | None, ahead: int) -> float | None:
+        """Under the lock, reserve one slot or return the expected delay."""
+        delay = self._slot_delay(ahead)
+        if estimate is not None and (delay is None or self.block_on_budget):
             # Another request may have finished while this caller waited.
             self.check_budget(float(estimate))
-        if not available:
-            return max(0.0, (ahead + 1 - self._token_bucket) / refill_rate)
-
+        if delay is not None:
+            return delay
         if estimate is not None:
             self._pending += estimate
         self._token_bucket -= 1.0
