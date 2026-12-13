@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -15,6 +16,7 @@ from transcription.store import (
     DuplicateHandling,
     IngestError,
     IngestOptions,
+    SchemaVersionError,
     StoreQuery,
     TextQuery,
 )
@@ -46,6 +48,27 @@ def example(text="previous"):
 
 def rows(store, sql):
     return [tuple(row) for row in store._get_conn().execute(sql)]
+
+
+def test_incompatible_schema_closes_the_failed_connection(tmp_path, monkeypatch):
+    path = tmp_path / "newer.db"
+    with ConversationStore(path) as store:
+        store._get_conn().execute(
+            "UPDATE store_meta SET value = '999' WHERE key = 'schema_version'"
+        )
+    opened = []
+    original = ConversationStore._init_schema
+
+    def observe(store):
+        opened.append(store._get_conn())
+        original(store)
+
+    monkeypatch.setattr(ConversationStore, "_init_schema", observe)
+    with pytest.raises(SchemaVersionError):
+        ConversationStore.open(path)
+    (connection,) = opened
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
 
 
 def test_json_and_memory_import_share_fields_options_and_receipts(tmp_path):
@@ -185,6 +208,22 @@ def test_invalid_times_rejected_for_in_memory_ingestion(tmp_path):
         with pytest.raises(IngestError, match="timestamps"):
             store.ingest_transcript(doc)
         assert not store.search(StoreQuery())
+
+
+def test_segment_id_outside_sqlite_range_preserves_existing_recording(tmp_path):
+    path = tmp_path / "meeting.json"
+    writers.write_json(example(), path)
+    with ConversationStore(tmp_path / "store.db") as store:
+        store.ingest_file(path)
+        replacement = writers.transcript_to_dict(example("replacement"))
+        replacement["segments"][0]["id"] = 1 << 63
+        path.write_text(json.dumps(replacement), encoding="utf-8")
+        with pytest.raises(IngestError, match="Invalid transcript data") as failure:
+            store.ingest_file(path, on_duplicate=DuplicateHandling.REPLACE)
+        assert isinstance(failure.value.__cause__, OverflowError)
+        assert store.search(StoreQuery(text=TextQuery("replacement"))) == []
+        assert len(store.search(StoreQuery(text=TextQuery("previous")))) == 1
+        assert rows(store, "SELECT COUNT(*) FROM receipts") == [(1,)]
 
 
 def test_concurrent_imports_commit_only_one_copy(tmp_path):
