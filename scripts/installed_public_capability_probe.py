@@ -15,7 +15,7 @@ from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 
 def _wav_bytes(*, frames: int = 16000) -> bytes:
@@ -148,42 +148,72 @@ def _check_outcomes(adapter) -> None:
 
 
 def _probe_cloud(name: str) -> None:
-    from transcription.semantic_adapter import (
-        AnthropicSemanticAdapter,
-        ChunkContext,
-        OpenAISemanticAdapter,
-    )
+    """Exercise the installed SDK and its HTTP payloads without sending a request."""
+    import json
 
-    payload = '{"topics":["release"],"intent":"statement","sentiment":"neutral","action_items":[],"risk_tags":[]}'
-    client = MagicMock()
+    import httpx
+
+    from transcription.semantic_adapter import ChunkContext, create_adapter
+
     if name == "openai":
-        response = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=payload))],
-            usage=SimpleNamespace(prompt_tokens=7, completion_tokens=5),
-        )
-        create = client.chat.completions.create = AsyncMock(return_value=response)
-        adapter_type, target = OpenAISemanticAdapter, "openai.AsyncOpenAI"
-    else:
-        response = SimpleNamespace(
-            content=[SimpleNamespace(type="text", text=payload)],
-            usage=SimpleNamespace(input_tokens=7, output_tokens=5),
-        )
-        create = client.messages.create = AsyncMock(return_value=response)
-        adapter_type, target = AnthropicSemanticAdapter, "anthropic.AsyncAnthropic"
+        from openai import AsyncOpenAI as sdk
 
-    with patch(target, return_value=client):
-        adapter = adapter_type(api_key="unused", max_retries=0)
+        target, path = "openai.AsyncOpenAI", "/v1/chat/completions"
+    else:
+        from anthropic import AsyncAnthropic as sdk
+
+        target, path = "anthropic.AsyncAnthropic", "/v1/messages"
+
+    clients = []
+    calls = []
+    payloads = [
+        '{"topics":["release"],"intent":"statement","sentiment":"neutral","action_items":[],"risk_tags":[]}',
+        '{"outcomes":[]}',
+    ]
+
+    def respond(request):
+        assert request.method == "POST" and request.url.path == path
+        body = json.loads(request.content)
+        assert body["model"] == ("gpt-4o" if name == "openai" else "claude-sonnet-4-6")
+        assert body["messages"][-1]["role"] == "user"
+        text = payloads[len(calls)]
+        calls.append(body)
+        if name == "openai":
+            result = {
+                "id": "example",
+                "object": "chat.completion",
+                "created": 1,
+                "model": body["model"],
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": text}}],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12},
+            }
+        else:
+            result = {
+                "id": "example",
+                "type": "message",
+                "role": "assistant",
+                "model": body["model"],
+                "content": [{"type": "text", "text": text}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 7, "output_tokens": 5},
+            }
+        return httpx.Response(200, json=result)
+
+    def new_client(**kwargs):
+        http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        clients.append(http)
+        url = "https://provider.invalid" + ("/v1" if name == "openai" else "")
+        return sdk(**kwargs, base_url=url, http_client=http)
+
+    with patch(target, side_effect=new_client):
+        adapter = create_adapter(name, api_key="unused", max_retries=0)
         annotation = adapter.annotate_chunk(
             "The release artifact is ready.",
             ChunkContext(speaker_id="spk_0", start=0.0, end=2.0),
         )
-        create.assert_awaited_once()
-        if name == "openai":
-            response.choices[0].message.content = '{"outcomes":[]}'
-        else:
-            response.content[0].text = '{"outcomes":[]}'
+        assert len(calls) == 1 and clients[0].is_closed
         _check_outcomes(adapter)
-        assert create.await_count == 2
+        assert len(calls) == len(clients) == 2 and all(c.is_closed for c in clients)
     assert annotation.provider == name
     assert annotation.normalized.topics == ["release"]
     assert type(adapter._provider).__module__ == "transcription.llm_provider"

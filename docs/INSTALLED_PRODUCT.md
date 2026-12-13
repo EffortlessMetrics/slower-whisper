@@ -22,7 +22,7 @@ python -m pip install 'slower-whisper[enrich-prosody,integrations]'
 | `diarization` | Read a preloaded WAV with pyannote, compare 16,000 PCM samples and apply fixture turns to transcript segments. Real pyannote inference needs model access and a Hugging Face token. |
 | `full` and its alias `enrich` | Audio enrichment, including prosody, emotion and diarization together. Install API, semantic providers and integrations separately. |
 | `semantic-local` | Load dependencies, construct the local adapter and extract outcomes with a controlled completion. Model downloads and generation are separate. |
-| `semantic-openai`, `semantic-anthropic` | Construct the selected adapter, check tag normalization and extract outcomes through its SDK with controlled responses. Actual cloud calls send text to the provider and require credentials. |
+| `semantic-openai`, `semantic-anthropic` | The installed SDK builds requests and reads controlled HTTP responses in memory. Check model selection, tag normalization, outcome extraction and client cleanup. Actual cloud calls send text to the provider and require credentials. |
 | `integrations` | Import LangChain and LlamaIndex with warnings treated as errors. Convert both generated and saved passages into documents and check the cited segment IDs. |
 
 If a reader is missing, install `slower-whisper[integrations]`. If an installed

@@ -1307,9 +1307,8 @@ class OpenAISemanticAdapter(CloudLLMSemanticAdapter):
             if self._base_url:
                 client_kwargs["base_url"] = self._base_url
 
-            client = openai.OpenAI(**client_kwargs)
-            # Just check if we can list models - lightweight health check
-            list(client.models.list())
+            with openai.OpenAI(**client_kwargs) as client:
+                client.models.list()
 
             return ProviderHealth(
                 available=True,
@@ -1463,12 +1462,11 @@ class AnthropicSemanticAdapter(CloudLLMSemanticAdapter):
         try:
             import anthropic
 
-            client = anthropic.Anthropic(api_key=self._api_key)
-            # Count tokens is a lightweight way to verify API access
-            client.messages.count_tokens(
-                model=self._model,
-                messages=[{"role": "user", "content": "test"}],
-            )
+            with anthropic.Anthropic(api_key=self._api_key) as client:
+                client.messages.count_tokens(
+                    model=self._model,
+                    messages=[{"role": "user", "content": "test"}],
+                )
 
             return ProviderHealth(
                 available=True,

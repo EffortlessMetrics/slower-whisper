@@ -116,19 +116,18 @@ class AnthropicProvider(LLMProvider):
                 "Anthropic API key not found. Set ANTHROPIC_API_KEY env var or pass in config."
             )
 
-        client = anthropic.AsyncAnthropic(api_key=api_key)
         model = self.config.model or DEFAULT_ANTHROPIC_MODEL
-
-        try:
-            message = await client.messages.create(
-                model=model,
-                max_tokens=self.config.max_tokens,
-                temperature=self.config.temperature,
-                system=system,
-                messages=[{"role": "user", "content": user}],
-            )
-        except Exception as e:
-            raise RuntimeError(f"Anthropic API call failed: {e}") from e
+        async with anthropic.AsyncAnthropic(api_key=api_key) as client:
+            try:
+                message = await client.messages.create(
+                    model=model,
+                    max_tokens=self.config.max_tokens,
+                    temperature=self.config.temperature,
+                    system=system,
+                    messages=[{"role": "user", "content": user}],
+                )
+            except Exception as e:
+                raise RuntimeError(f"Anthropic API call failed: {e}") from e
 
         duration_ms = int((time.time() - start_time) * 1000)
 
@@ -159,10 +158,8 @@ class OpenAIProvider(LLMProvider):
     - api_key in LLMConfig
     """
 
-    async def complete(self, system: str, user: str) -> LLMResponse:
-        """Send completion via OpenAI API."""
-        start_time = time.time()
-
+    def _client(self) -> Any:
+        """Build a client on the event loop that will own the request."""
         try:
             import openai
         except ImportError as e:
@@ -181,22 +178,27 @@ class OpenAIProvider(LLMProvider):
         client_kwargs: dict[str, Any] = {"api_key": api_key}
         if self.config.base_url:
             client_kwargs["base_url"] = self.config.base_url
+        return openai.AsyncOpenAI(**client_kwargs)
 
-        client = openai.AsyncOpenAI(**client_kwargs)
-        model = self.config.model or "gpt-4o"
+    def _options(self, system: str, user: str) -> dict[str, Any]:
+        return {
+            "model": self.config.model or "gpt-4o",
+            "max_tokens": self.config.max_tokens,
+            "temperature": self.config.temperature,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
 
-        try:
-            response = await client.chat.completions.create(
-                model=model,
-                max_tokens=self.config.max_tokens,
-                temperature=self.config.temperature,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            )
-        except Exception as e:
-            raise RuntimeError(f"OpenAI API call failed: {e}") from e
+    async def complete(self, system: str, user: str) -> LLMResponse:
+        """Send completion via OpenAI API."""
+        start_time = time.time()
+        async with self._client() as client:
+            try:
+                response = await client.chat.completions.create(**self._options(system, user))
+            except Exception as e:
+                raise RuntimeError(f"OpenAI API call failed: {e}") from e
 
         duration_ms = int((time.time() - start_time) * 1000)
 
@@ -226,58 +228,25 @@ class OpenAIProvider(LLMProvider):
             Tuple of (full_text, tokens_used, duration_ms)
         """
         start_time = time.time()
-
-        try:
-            import openai
-        except ImportError as e:
-            raise LLMProviderDependencyError(
-                'openai is required; install "slower-whisper[semantic-openai]"'
-            ) from e
-
-        # Resolve API key: config > env > error
-        api_key = self.config.api_key or os.environ.get("OPENAI_API_KEY")
-        if not api_key:
-            raise LLMProviderConfigError(
-                "OpenAI API key not found. Set OPENAI_API_KEY env var or pass in config."
-            )
-
-        # Support custom base URL
-        client_kwargs: dict[str, Any] = {"api_key": api_key}
-        if self.config.base_url:
-            client_kwargs["base_url"] = self.config.base_url
-
-        client = openai.AsyncOpenAI(**client_kwargs)
-        model = self.config.model or "gpt-4o"
-
-        try:
-            stream = await client.chat.completions.create(
-                model=model,
-                max_tokens=self.config.max_tokens,
-                temperature=self.config.temperature,
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                stream=True,
-                stream_options={"include_usage": True},
-            )
-        except Exception as e:
-            raise RuntimeError(f"OpenAI API streaming call failed: {e}") from e
-
         response_text = ""
         tokens_used = None
-
-        try:
-            async for chunk in stream:
-                if chunk.choices and len(chunk.choices) > 0:
-                    delta = chunk.choices[0].delta
-                    if delta and delta.content:
-                        response_text += delta.content
-                # Usage is included in the final chunk when stream_options.include_usage is True
-                if chunk.usage:
-                    tokens_used = chunk.usage.prompt_tokens + chunk.usage.completion_tokens
-        except Exception as e:
-            raise RuntimeError(f"OpenAI API streaming call failed: {e}") from e
+        async with self._client() as client:
+            try:
+                stream = await client.chat.completions.create(
+                    **self._options(system, user),
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+                async for chunk in stream:
+                    if chunk.choices:
+                        delta = chunk.choices[0].delta
+                        if delta and delta.content:
+                            response_text += delta.content
+                    # The final usage chunk may have no choices.
+                    if chunk.usage:
+                        tokens_used = chunk.usage.prompt_tokens + chunk.usage.completion_tokens
+            except Exception as e:
+                raise RuntimeError(f"OpenAI API streaming call failed: {e}") from e
 
         duration_ms = int((time.time() - start_time) * 1000)
         return response_text, tokens_used, duration_ms

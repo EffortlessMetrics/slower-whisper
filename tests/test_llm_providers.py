@@ -171,6 +171,7 @@ class TestOpenAIProvider:
 
         # Mock the openai client
         mock_client = MagicMock()
+        mock_client.__aenter__.return_value = mock_client
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
         mock_openai = MagicMock()
@@ -201,6 +202,7 @@ class TestOpenAIProvider:
         mock_response.usage = None
 
         mock_client = MagicMock()
+        mock_client.__aenter__.return_value = mock_client
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
         mock_openai = MagicMock()
@@ -234,6 +236,7 @@ class TestOpenAIProvider:
         mock_response.usage = None
 
         mock_client = MagicMock()
+        mock_client.__aenter__.return_value = mock_client
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
         mock_openai = MagicMock()
@@ -263,6 +266,7 @@ class TestOpenAIProvider:
         mock_response.usage = None
 
         mock_client = MagicMock()
+        mock_client.__aenter__.return_value = mock_client
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
         mock_openai = MagicMock()
@@ -281,6 +285,7 @@ class TestOpenAIProvider:
         provider = OpenAIProvider(config)
 
         mock_client = MagicMock()
+        mock_client.__aenter__.return_value = mock_client
         mock_client.chat.completions.create = AsyncMock(
             side_effect=Exception("API Error: rate limited")
         )
@@ -303,6 +308,7 @@ class TestOpenAIProvider:
         mock_response.usage = None
 
         mock_client = MagicMock()
+        mock_client.__aenter__.return_value = mock_client
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
         mock_openai = MagicMock()
@@ -329,6 +335,7 @@ class TestOpenAIProvider:
         mock_response.usage = None
 
         mock_client = MagicMock()
+        mock_client.__aenter__.return_value = mock_client
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
         mock_openai = MagicMock()

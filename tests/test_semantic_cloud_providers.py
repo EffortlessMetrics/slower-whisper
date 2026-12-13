@@ -361,6 +361,7 @@ class TestOpenAISemanticAdapter:
 
         # Mock the openai client and models list
         mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
         mock_client.models.list.return_value = iter([])
 
         with patch.object(openai, "OpenAI", return_value=mock_client):
@@ -515,6 +516,7 @@ class TestAnthropicSemanticAdapter:
 
         # Mock the anthropic client
         mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
         mock_client.messages.count_tokens.return_value = MagicMock(input_tokens=5)
 
         with patch.object(anthropic, "Anthropic", return_value=mock_client):
