@@ -17,7 +17,9 @@ class SlowerWhisperReader:
     def _document_class(self):
         try:
             from llama_index.core import Document
-        except Exception as exc:  # noqa: BLE001
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"llama_index", "llama_index.core"}:
+                raise
             raise ImportError(
                 'llama-index-core is required for SlowerWhisperReader; install with `uv sync --extra integrations` or `pip install "slower-whisper[integrations]"`.'
             ) from exc

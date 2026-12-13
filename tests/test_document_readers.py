@@ -1,12 +1,49 @@
 """The installed readers agree on saved chunks, generated chunks and citations."""
 
 import json
+from unittest.mock import patch
 
 import pytest
 
 from transcription import writers
 from transcription.exceptions import TranscriptionError
 from transcription.integrations import SlowerWhisperLoader, SlowerWhisperReader
+
+
+@pytest.mark.parametrize(
+    ("reader", "package", "distribution"),
+    [
+        (SlowerWhisperLoader, "langchain_core", "langchain-core"),
+        (SlowerWhisperReader, "llama_index", "llama-index-core"),
+        (SlowerWhisperReader, "llama_index.core", "llama-index-core"),
+    ],
+)
+def test_missing_reader_suggests_the_integration_extra(reader, package, distribution, tmp_path):
+    missing = ModuleNotFoundError(name=package)
+    with (
+        pytest.raises(ImportError, match=distribution) as exc,
+        patch("builtins.__import__", side_effect=missing),
+    ):
+        reader(tmp_path)._document_class()
+    assert "slower-whisper[integrations]" in str(exc.value)
+    assert exc.value.__cause__ is missing
+
+
+@pytest.mark.parametrize("reader", [SlowerWhisperLoader, SlowerWhisperReader])
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModuleNotFoundError(name="transitive_dependency"),
+        ImportError("incompatible reader API"),
+        RuntimeError("reader initialization failed"),
+        UserWarning("incompatible runtime"),
+    ],
+    ids=["transitive", "incompatible", "initialization", "warning"],
+)
+def test_installed_reader_reports_the_original_failure(reader, error, tmp_path):
+    with pytest.raises(type(error)) as exc, patch("builtins.__import__", side_effect=error):
+        reader(tmp_path)._document_class()
+    assert exc.value is error
 
 
 class Document:

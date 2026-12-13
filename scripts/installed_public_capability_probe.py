@@ -9,6 +9,7 @@ import io
 import os
 import subprocess
 import sys
+import warnings
 import wave
 from importlib.metadata import version
 from importlib.util import find_spec
@@ -347,7 +348,10 @@ def main() -> None:
     elif profile == "api":
         _probe_api()
     elif profile == "integrations":
-        _probe_integrations()
+        # Catch interpreter incompatibilities on first import, before module caching.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _probe_integrations()
     elif profile == "semantic-local":
         _probe_local()
     elif profile in ("semantic-openai", "semantic-anthropic"):
