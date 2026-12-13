@@ -37,6 +37,14 @@ def test_fast_steps_are_a_prefix_of_the_full_ci_app():
     assert "--sample synthetic --skip-llm" in extra
 
 
+def test_quick_verifier_runs_the_contributor_gate():
+    workflow = yaml.safe_load((WORKFLOWS / "verify.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["verify-quick"]
+    assert "pull_request" in job["if"] and "push" in job["if"]
+    commands = [step["run"] for step in job["steps"] if "run" in step]
+    assert commands == ["nix develop .# --command ./scripts/ci-local.sh fast"]
+
+
 def test_workflows_do_not_cache_unused_home_directory_paths():
     for name in ("ci-nix.yml", "verify.yml"):
         workflow = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))

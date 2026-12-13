@@ -76,7 +76,9 @@ Use `fast` locally for shorter feedback. For a hosted run, open
 
 ### Verify workflow split
 
-- Pull requests and pushes to `main` run [quick verification](../.github/workflows/verify.yml) via `nix run .#verify -- --quick`.
+- Pull requests and pushes to `main` run the [contributor gate](../scripts/ci-local.sh) in the [Verify workflow](../.github/workflows/verify.yml). To reproduce it, use `./scripts/ci-local.sh fast` or `nix develop .# --command ./scripts/ci-local.sh fast`.
+- The gate checks dependencies, docs, formatting, pre-commit hooks, lint and types, then runs the unit selection with coverage once. The final `--contracts --skip-sync` step uses that same dev environment for schema, diarization and both BDD suites. Real ASR and emotion tests need cached weights or network access.
+- For the standalone verifier, `nix run .#verify -- --quick` retains its own dependency, lint, type and unit checks. Use the contributor gate to include pre-commit and check generated requirements.
 - The nightly and manual runs use `nix develop` with the full and diarization extras for `scripts/verify_all.py` and run the API verifier in a separate job.
 - Both quick/full verify invoke `benchmarks/check_diarization_stub.py` to run a fresh stub-mode diarization eval on committed smoke fixtures (no HF_TOKEN required).
 - The flake provides the same uv version to the apps and development shell.
@@ -170,8 +172,11 @@ and publication steps.
 [CI](../.github/workflows/ci.yml) calls one [benchmark workflow](../.github/workflows/benchmark.yml). Each runner measures its selection once. The summary, comparison and any candidate baseline use that same run ID.
 
 On Actions, ASR and streaming use the same public base model revision on CPU.
-[Model preparation](../scripts/prepare_benchmark_model.py) checks every required
-file against its [SHA-256 digest](../scripts/benchmark-model.sha256). Missing or damaged files download from the
+The [model manifest](../scripts/benchmark-model.sha256) starts with a link to
+that exact revision followed by four digests. Check a local snapshot with
+`sha256sum --check /path/to/scripts/benchmark-model.sha256` from its directory.
+[Model preparation](../scripts/prepare_benchmark_model.py) verifies the source
+and each required file. Missing or damaged files download from the
 pinned revision. A mismatch stops the run. The runner resolves the verified
 snapshot offline for measurement. Only a successful measurement on a push
 to `main` can populate the shared snapshot cache. The cache contains model

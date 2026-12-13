@@ -19,6 +19,7 @@ Pass `--skip-sync` to skip the sync step if the environment is already prepared.
 
 Usage:
     uv run python scripts/verify_all.py --quick
+    uv run python scripts/verify_all.py --contracts
     uv run python scripts/verify_all.py --api
     uv run python -m scripts.verify_all --quick
     uv run python scripts/verify_all.py  # verification suite (Docker/K8s; no real-model smoke)
@@ -474,6 +475,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip Docker and K8s checks; run only code + tests + BDD.",
     )
     mode_group.add_argument(
+        "--contracts",
+        action="store_true",
+        help="Run schema, diarization and BDD checks after a separate unit and lint pass.",
+    )
+    mode_group.add_argument(
         "--api",
         action="store_true",
         help="Run API-only checks (FastAPI unit/integration + BDD).",
@@ -511,9 +517,10 @@ def main(argv: list[str] | None = None) -> int:
         print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
         return 0
 
-    check_ruff()
-    check_mypy()
-    run_tests_fast()
+    if not args.contracts:
+        check_ruff()
+        check_mypy()
+        run_tests_fast()
     validate_schema_samples()
     check_diarization_stub()
     if args.eval_diarization:
@@ -523,13 +530,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.skip_api:
         verify_api_bdd()
 
-    if not args.quick:
+    if not (args.quick or args.contracts):
         docker_smoke()
         validate_k8s()
 
     feature_summary()
     print("\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-    print("✅ All verification steps completed")
+    if args.contracts:
+        print("✅ Contract verification completed")
+    else:
+        print("✅ All verification steps completed")
     print("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
     return 0
 
