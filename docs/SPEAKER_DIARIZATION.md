@@ -73,8 +73,10 @@ uv run python benchmarks/eval_diarization.py \
 
 ### CI coverage
 
-- **Stub regression check**: Runs on every PR via `benchmarks/check_diarization_stub.py` (no HF_TOKEN needed, 5-minute timeout).
-- **Real pyannote nightly**: The `diarization-nightly` CI job runs real pyannote on committed smoke fixtures on schedule/manual dispatch. Requires `HF_TOKEN`. Validates avg DER < 1.0 and speaker count accuracy > 0.5. See [CI_CHECKS.md](CI_CHECKS.md#diarization-nightly).
+Pull requests exercise the stub on the committed fixtures without a Hub
+token. The weekly and manual [model checks](CI_CHECKS.md#model-checks)
+run real pyannote when gated access is available. A skipped evaluation
+provides no diarization error rate.
 
 ---
 

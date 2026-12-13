@@ -1,5 +1,7 @@
 # v1.1.0 – Speaker Diarization & LLM Integration
 
+> Historical notes for v1.1.0. See [current status](../CURRENT_STATUS.md) for the candidate.
+
 This release adds **experimental speaker diarization** and **first-class LLM integration** to slower-whisper, enabling speaker-aware conversation analysis with LLMs.
 
 ---
@@ -30,7 +32,7 @@ uv run slower-whisper transcribe \
 - `turns[]` structure grouping contiguous speaker segments
 - Graceful error handling with detailed diagnostics
 
-See [`docs/SPEAKER_DIARIZATION.md`](docs/SPEAKER_DIARIZATION.md) for setup guide.
+See [`docs/SPEAKER_DIARIZATION.md`](../SPEAKER_DIARIZATION.md) for setup guide.
 
 ---
 
@@ -69,7 +71,7 @@ print(conversation)
 - `render_conversation_compact()` – Token-efficient format
 - `render_segment()` – Individual segment rendering
 
-See [`docs/LLM_PROMPT_PATTERNS.md`](docs/LLM_PROMPT_PATTERNS.md) for prompt engineering patterns.
+See [`docs/LLM_PROMPT_PATTERNS.md`](../LLM_PROMPT_PATTERNS.md) for prompt engineering patterns.
 
 ---
 
@@ -93,7 +95,7 @@ python examples/llm_integration/summarize_with_diarization.py \
   whisper_json/conversation.json
 ```
 
-See [`examples/llm_integration/README.md`](examples/llm_integration/README.md) for complete guide.
+See [`examples/llm_integration/README.md`](../../examples/llm_integration/README.md) for complete guide.
 
 ---
 
@@ -198,11 +200,11 @@ pip install -e ".[diarization]"
 
 ## 📚 Documentation
 
-- **[5-Minute Quickstart](README.md#quick-start-5-minutes)** - Get started immediately
-- **[Speaker Diarization Guide](docs/SPEAKER_DIARIZATION.md)** - Setup and troubleshooting
-- **[LLM Integration Guide](examples/llm_integration/README.md)** - Prompt patterns and examples
-- **[LLM Prompt Patterns](docs/LLM_PROMPT_PATTERNS.md)** - Reference prompts for common tasks
-- **[Documentation Index](docs/INDEX.md)** - Complete documentation map
+- **[CLI Quickstart](../../README.md#cli-quickstart)** - Get started immediately
+- **[Speaker Diarization Guide](../SPEAKER_DIARIZATION.md)** - Setup and troubleshooting
+- **[LLM Integration Guide](../../examples/llm_integration/README.md)** - Prompt patterns and examples
+- **[LLM Prompt Patterns](../LLM_PROMPT_PATTERNS.md)** - Reference prompts for common tasks
+- **[Documentation Index](../INDEX.md)** - Complete documentation map
 
 ---
 
@@ -237,7 +239,7 @@ Only external dependencies:
 
 ## 🚀 What's Next
 
-See [`ROADMAP.md`](ROADMAP.md) for upcoming features:
+See [`ROADMAP.md`](../../ROADMAP.md) for upcoming features:
 - **v1.2**: Speaker-relative prosody baselines
 - **v1.3**: Multi-language diarization, conversation analytics
 - **v2.0**: Real-time streaming, production API server
@@ -256,4 +258,4 @@ Built on the shoulders of giants:
 
 ## 📄 License
 
-MIT License - See [LICENSE](LICENSE) for details
+MIT License - See [LICENSE](../../LICENSE-MIT) for details

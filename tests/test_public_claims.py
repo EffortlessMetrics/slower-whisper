@@ -19,6 +19,7 @@ from scripts import verify_code_examples as examples
 from transcription import (
     EnrichmentConfig,
     StreamingEnrichmentSession,
+    StreamingSession,
     TranscriptionConfig,
     transcribe_bytes,
 )
@@ -104,19 +105,26 @@ def test_configuration_examples_load_every_documented_option(tmp_path, language)
     assert seen == {TranscriptionConfig, EnrichmentConfig}
 
 
-@pytest.mark.parametrize("filename", ["CONFIGURATION.md", "POST_PROCESSING.md"])
-def test_streaming_examples_call_real_methods_and_flush(filename):
+@pytest.mark.parametrize(
+    ("filename", "session_type"),
+    [
+        ("CONFIGURATION.md", StreamingEnrichmentSession),
+        ("POST_PROCESSING.md", StreamingEnrichmentSession),
+        ("LLM_PROMPT_PATTERNS.md", StreamingSession),
+    ],
+)
+def test_streaming_examples_call_real_methods_and_flush(filename, session_type):
     guide = (ROOT / "docs" / filename).read_text()
     used = set()
     for _, lang, code in examples.fenced_blocks(guide):
-        if lang != "python" or "StreamingEnrichmentSession(" not in code:
+        if lang != "python" or f"{session_type.__name__}(" not in code:
             continue
         for node in ast.walk(ast.parse(code)):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                 continue
             target = node.func.value
             if isinstance(target, ast.Name) and target.id == "session":
-                method = getattr(StreamingEnrichmentSession, node.func.attr)
+                method = getattr(session_type, node.func.attr)
                 kwargs = {kw.arg: kw.value for kw in node.keywords}
                 inspect.signature(method).bind(None, *node.args, **kwargs)
                 used.add(node.func.attr)
@@ -200,16 +208,18 @@ def test_maintainer_guide_points_to_existing_source_and_dataset_paths():
         "README.md",
         "CONTRIBUTING.md",
         "CLAUDE.md",
+        "AGENTS.md",
         ".github/workflows/README.md",
         "ROADMAP.md",
-        "docs/CI_CHECKS.md",
-        "docs/INDEX.md",
-        "docs/ADVANTAGE_LAYER_QUICKSTART.md",
-        "docs/CURRENT_STATUS.md",
+        *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md")),
+        "docs/audit/EXHIBITS.md",
+        "docs/audit/pr/_bundles/README.md",
         "docs/releases/RECOVERY.md",
         "docs/releases/CANDIDATES.md",
         "docs/releases/RELEASE.md",
         "docs/releases/PACKAGING.md",
+        "docs/releases/GITHUB_RELEASE_v1.1.0.md",
+        "docs/releases/RELEASE_CHECKLIST.md",
         "CHANGELOG.md",
     ],
 )

@@ -30,15 +30,20 @@ GUIDES = (
     "docs/GPU_SETUP.md",
     "docs/INSTALL.md",
     "docs/INSTALLED_PRODUCT.md",
+    "docs/LLM_PROMPT_PATTERNS.md",
+    "docs/LLM_SEMANTIC_ANNOTATOR.md",
     "docs/MIGRATION_GUIDE.md",
     "docs/MIGRATION_V2.md",
+    "docs/MODEL_CACHE.md",
     "docs/PERFORMANCE.md",
     "docs/POST_PROCESSING.md",
+    "docs/PROSODY_QUICK_REFERENCE.md",
     "docs/QUICKSTART.md",
     "docs/releases/PACKAGING.md",
     "docs/releases/RECOVERY.md",
     "docs/STREAMING_ARCHITECTURE.md",
     "docs/STREAMING_API.md",
+    "docs/TROUBLESHOOTING.md",
 )
 REMOVED = re.compile(
     r"(?<![\w-])(?:transcribe_pipeline\.py|audio_enrich\.py|scripts\.(?:audio_enrich|transcribe_pipeline)"

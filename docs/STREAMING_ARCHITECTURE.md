@@ -1868,7 +1868,7 @@ Note: Sliding window mode adjusts timestamps to absolute audio time (adds offset
 
 ## Related Documentation
 
-- [ROADMAP.md](/ROADMAP.md) - v1.9.0 and v2.0.0 streaming features
+- [Streaming roadmap](../ROADMAP.md)
 - [API_QUICK_REFERENCE.md](API_QUICK_REFERENCE.md) - Public API summary
 - [LLM_PROMPT_PATTERNS.md](LLM_PROMPT_PATTERNS.md) - LLM integration patterns
 - [CONFIGURATION.md](CONFIGURATION.md) - Configuration management

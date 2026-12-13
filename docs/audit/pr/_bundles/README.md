@@ -50,5 +50,5 @@ Key fields:
 
 ## See Also
 
-- [PR_DOSSIER_SCHEMA.md](../PR_DOSSIER_SCHEMA.md) - Schema for analyzed dossiers
-- [PR_ANALYSIS_WORKFLOW.md](../PR_ANALYSIS_WORKFLOW.md) - Full analysis workflow
+- [PR_DOSSIER_SCHEMA.md](../../PR_DOSSIER_SCHEMA.md) - Schema for analyzed dossiers
+- [PR_ANALYSIS_WORKFLOW.md](../../PR_ANALYSIS_WORKFLOW.md) - Full analysis workflow

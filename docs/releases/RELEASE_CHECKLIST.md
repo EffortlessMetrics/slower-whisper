@@ -176,7 +176,7 @@ This release adds **experimental speaker diarization** and **first-class LLM int
 - **Turn structure**: Contiguous segments grouped by speaker
 - **Backend-agnostic IDs**: Normalized speaker IDs (spk_0, spk_1, ...)
 
-📖 [Setup Guide](docs/SPEAKER_DIARIZATION.md)
+📖 [Setup Guide](../SPEAKER_DIARIZATION.md)
 
 ### LLM Integration API
 - **`render_conversation_for_llm()`**: Convert transcripts to LLM-ready text
@@ -186,8 +186,8 @@ This release adds **experimental speaker diarization** and **first-class LLM int
 - **`render_conversation_compact()`**: Token-efficient format for constrained contexts
 - **Working examples**: `examples/llm_integration/` with Claude API integration
 
-📖 [Prompt Patterns Guide](docs/LLM_PROMPT_PATTERNS.md)
-💻 [Example Scripts](examples/llm_integration/)
+📖 [Prompt Patterns Guide](../LLM_PROMPT_PATTERNS.md)
+💻 [Example Scripts](../../examples/llm_integration/)
 
 ## 📦 Installation
 
@@ -219,11 +219,11 @@ context = render_conversation_for_llm(
 
 ## 📚 Documentation
 
-- [CHANGELOG.md](CHANGELOG.md) - Complete release notes
-- [README.md](README.md) - 5-minute quickstart added
-- [docs/LLM_PROMPT_PATTERNS.md](docs/LLM_PROMPT_PATTERNS.md) - Reference prompts
-- [docs/SPEAKER_DIARIZATION.md](docs/SPEAKER_DIARIZATION.md) - Diarization setup
-- [examples/llm_integration/](examples/llm_integration/) - Working code
+- [CHANGELOG.md](../../CHANGELOG.md) - Complete release notes
+- [README.md](../../README.md) - 5-minute quickstart added
+- [docs/LLM_PROMPT_PATTERNS.md](../LLM_PROMPT_PATTERNS.md) - Reference prompts
+- [docs/SPEAKER_DIARIZATION.md](../SPEAKER_DIARIZATION.md) - Diarization setup
+- [examples/llm_integration/](../../examples/llm_integration/) - Working code
 
 ## ⚠️ Breaking Changes
 

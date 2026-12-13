@@ -177,7 +177,7 @@ Versioned checklists and older plans record historical work. Use the [current in
 | Document | Description | Topics |
 |----------|-------------|--------|
 | [LLM_PROMPT_PATTERNS.md](LLM_PROMPT_PATTERNS.md) | Reference prompts for LLM conversation analysis | Prompts, rendering, use cases |
-| [LLM_SEMANTIC_ANNOTATOR.md](LLM_SEMANTIC_ANNOTATOR.md) | LLM-based semantic annotation system | Cloud LLM integration, annotation protocols |
+| [LLM_SEMANTIC_ANNOTATOR.md](LLM_SEMANTIC_ANNOTATOR.md) | Semantic annotation | Local keywords, model adapters, error handling |
 | [SEMANTIC_BENCHMARK.md](SEMANTIC_BENCHMARK.md) | Semantic quality evaluation | LLM-based quality metrics, evaluation |
 
 ### System Documentation
@@ -385,7 +385,7 @@ These documents are historical artifacts from the development process and transf
 
 ### "I want to analyze enriched transcripts with LLMs"
 1. [LLM Prompt Patterns](LLM_PROMPT_PATTERNS.md) - Reference prompts and rendering strategies
-2. [LLM Semantic Annotator](LLM_SEMANTIC_ANNOTATOR.md) - Cloud LLM integration for semantic annotation
+2. [Semantic annotation](LLM_SEMANTIC_ANNOTATOR.md) - Local keyword rules and optional model providers
 3. [LLM Integration Examples](../examples/llm_integration/README.md) - Working scripts (summarization, QA scoring, coaching)
 4. [LLM rendering functions](API_QUICK_REFERENCE.md#llm-rendering-functions) - Render transcript text and speaker labels with the Python API
 5. [Audio Enrichment Guide](AUDIO_ENRICHMENT.md) - Understand the prosody/emotion features

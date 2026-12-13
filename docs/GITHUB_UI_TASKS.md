@@ -1,6 +1,6 @@
 # GitHub UI Tasks Checklist
 
-This file contains tasks that must be completed manually via the GitHub web interface.
+> Historical administration checklist. The billing status and release steps below describe an earlier project setup. Use [current status](CURRENT_STATUS.md) and the [release playbook](releases/RELEASE.md) for the candidate.
 
 Repository metadata (description, topics, labels, branch protection) is now managed in [`.github/settings.yml`](../.github/settings.yml). Use this checklist only for UI-only actions that cannot be encoded in repository files.
 
@@ -79,7 +79,7 @@ section in your settings
 1. Edit the main README.md pinned section (if you have one)
 2. Or add a notice at the top:
    ```markdown
-   > 📋 See [ROADMAP.md](ROADMAP.md) for planned features and development timeline
+   > 📋 See [ROADMAP.md](../ROADMAP.md) for planned features and development timeline
    ```
 
 **Alternative:**

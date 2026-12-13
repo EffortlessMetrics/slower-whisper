@@ -412,11 +412,10 @@ class StreamCallbacks(Protocol):
         processed (typically 5 turns or 30 seconds).
 
         Args:
-            payload: RoleAssignedPayload containing:
-                - assignments: Dictionary mapping speaker_id to RoleAssignment dict
-                  with keys: speaker_id, role, confidence, evidence, original_label
-                - timestamp: When roles were decided
-                - trigger: What caused decision ("turn_count", "elapsed_time", "finalize")
+            payload: Speaker assignments, the decision timestamp and the
+                trigger (turn count, elapsed time or finalization). Each
+                assignment contains a speaker ID, role, confidence, evidence
+                and original label.
         """
         ...
 
