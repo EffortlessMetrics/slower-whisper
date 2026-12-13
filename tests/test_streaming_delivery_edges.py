@@ -7,7 +7,7 @@ import threading
 
 import httpx
 import pytest
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.testclient import TestClient
 from test_public_streaming_real_asr import (
     DeterministicEngine,
@@ -82,13 +82,14 @@ def test_stream_is_ready_when_start_reaches_client(monkeypatch, source):
             assert receive_json_bounded(socket)["type"] == "SESSION_ENDED"
 
 
-def test_reservation_can_retry_after_failed_start_write(monkeypatch):
+@pytest.mark.parametrize("write_error", [OSError, asyncio.CancelledError])
+def test_reservation_can_retry_after_failed_start_write(monkeypatch, write_error):
     original = WebSocket.send_json
     released = threading.Event()
 
     async def fail_start(self, data, *args, **kwargs):
         if data["type"] == "SESSION_STARTED":
-            raise OSError("start write interrupted")
+            raise write_error("start write interrupted")
         await original(self, data, *args, **kwargs)
 
     app = application()
@@ -121,12 +122,13 @@ def test_reservation_can_retry_after_failed_start_write(monkeypatch):
 
 
 @pytest.mark.parametrize("fail_type", ["FINALIZED", "SESSION_ENDED"])
-def test_failed_terminal_write_can_only_resume_delivery(monkeypatch, fail_type):
+@pytest.mark.parametrize("write_error", [OSError, asyncio.CancelledError])
+def test_failed_terminal_write_can_only_resume_delivery(monkeypatch, fail_type, write_error):
     original = WebSocket.send_json
 
     async def fail_once(self, data, *args, **kwargs):
         if data["type"] == fail_type:
-            raise OSError("simulated terminal writer failure")
+            raise write_error("simulated terminal writer failure")
         await original(self, data, *args, **kwargs)
 
     with TestClient(application()) as client:
@@ -143,7 +145,9 @@ def test_failed_terminal_write_can_only_resume_delivery(monkeypatch, fail_type):
                     accepted = receive_json_bounded(first)
                     assert accepted["type"] == "FINALIZED"
                     cursor = accepted["event_id"]
-                assert first.receive()["type"] == "websocket.close"
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    receive_json_bounded(first)
+                assert closed.value.code == 1011
         status = detached(client, sid, token)
         assert status["last_event_id"] == cursor
         assert status["stats"]["segments_finalized"] == 1

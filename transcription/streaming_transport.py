@@ -511,9 +511,7 @@ class OutboundEventController:
     async def abort(self) -> None:
         async with self._condition:
             self._aborted = True
-            self._queue.clear()
-            self._queued_bytes = 0
-            self._condition.notify_all()
+            self._discard_pending()
         task = self._writer_task
         if task is not None and not task.done():
             task.cancel()
@@ -522,7 +520,13 @@ class OutboundEventController:
             except asyncio.CancelledError:
                 pass
         self._writer_task = None
+
+    def _discard_pending(self) -> None:
+        """Release undelivered work while holding the condition lock."""
+        self._queue.clear()
+        self._queued_bytes = 0
         self._in_flight = False
+        self._condition.notify_all()
 
     def replay_since(self, last_event_id: int) -> tuple[list[EventEnvelope], bool]:
         return self.replay.events_since(last_event_id)
@@ -571,6 +575,20 @@ class OutboundEventController:
             raise StreamingTransportDeliveryError("WebSocket writer is closed")
 
     async def _writer_loop(self) -> None:
+        try:
+            await self._write_events()
+        except (Exception, asyncio.CancelledError) as error:
+            # A cancelled socket write can stop the writer without abort() ever
+            # running. Wake the reader and replay producers before propagating it.
+            async with self._condition:
+                if not self._aborted:
+                    self._failure = error
+                    self.metrics.delivery_failures += 1
+                    self._discard_pending()
+            if isinstance(error, asyncio.CancelledError):
+                raise
+
+    async def _write_events(self) -> None:
         while True:
             async with self._condition:
                 while not self._queue and not self._closing and not self._aborted:
@@ -583,20 +601,8 @@ class OutboundEventController:
                 self._queued_bytes -= item.size
                 self._in_flight = True
                 self._condition.notify_all()
-            try:
-                async with asyncio.timeout(self.limits.send_timeout_sec):
-                    await self._send(item.encoded)
-            except BaseException as error:
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                async with self._condition:
-                    self._failure = error
-                    self.metrics.delivery_failures += 1
-                    self._queue.clear()
-                    self._queued_bytes = 0
-                    self._in_flight = False
-                    self._condition.notify_all()
-                return
+            async with asyncio.timeout(self.limits.send_timeout_sec):
+                await self._send(item.encoded)
             if item.event.stream_id == self.replay.stream_id:
                 self.replay.delivered_through = max(
                     self.replay.delivered_through, item.event.event_id
