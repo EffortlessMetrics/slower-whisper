@@ -153,9 +153,7 @@ def test_installed_receipt_names_the_profiles_using_tiny(
     ]
 
 
-def test_installed_timing_scorer_is_available_after_first_use_and_before_checks(
-    tmp_path, monkeypatch
-):
+def _installed_commands(tmp_path, monkeypatch, profile):
     commands = []
 
     def capture(args, **kwargs):
@@ -164,17 +162,40 @@ def test_installed_timing_scorer_is_available_after_first_use_and_before_checks(
     monkeypatch.setattr(installed.subprocess, "run", capture)
     installed.exercise(
         artifact=tmp_path / "example.whl",
-        profile="base",
+        profile=profile,
         python="3.12",
         constraints=tmp_path / "constraints.txt",
         results=tmp_path,
         real=False,
         document={"version": "1.0", "build_id": BUILD, "commit": COMMIT},
     )
+    return commands
+
+
+def test_installed_timing_scorer_is_available_after_first_use_and_before_checks(
+    tmp_path, monkeypatch
+):
+    commands = _installed_commands(tmp_path, monkeypatch, "base")
     first_use = next(i for i, args in enumerate(commands) if installed.PROBE.name in " ".join(args))
     tests = next(i for i, args in enumerate(commands) if "--junitxml" in args)
     (install,) = [i for i, args in enumerate(commands) if "jiwer" in args]
     assert first_use < install < tests
+
+
+def test_installed_api_starts_without_test_transports(tmp_path, monkeypatch):
+    commands = _installed_commands(tmp_path, monkeypatch, "api")
+    app = next(i for i, args in enumerate(commands) if "assert create_app()" in args[-1])
+    probe = next(i for i, args in enumerate(commands) if installed.PROBE.name in " ".join(args))
+    for transport in ("httpx", "httpx2"):
+        (install,) = [i for i, args in enumerate(commands) if transport in args]
+        assert app < install < probe
+
+
+@pytest.mark.parametrize("profile", ["api", "integrations"])
+def test_isolated_async_fixtures_have_a_function_loop(tmp_path, monkeypatch, profile):
+    commands = _installed_commands(tmp_path, monkeypatch, profile)
+    (args,) = [args for args in commands if "pytest_asyncio.plugin" in args]
+    assert args[args.index("-o") + 1] == "asyncio_default_fixture_loop_scope=function"
 
 
 def test_runtime_profiles_have_one_isolated_probe_each():

@@ -144,7 +144,7 @@ jobs:
           fi
           test -n "$TARGET"
           uv pip install --python "$VENV/bin/python" "${TARGET}[api]"
-          uv pip install --python "$VENV/bin/python" pytest jsonschema httpx
+          uv pip install --python "$VENV/bin/python" pytest jsonschema httpx2
           uv pip check --python "$VENV/bin/python"
           echo "PROVENANCE_VENV=$VENV" >> "$GITHUB_ENV"
 

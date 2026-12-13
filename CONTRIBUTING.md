@@ -329,8 +329,8 @@ uv sync --locked --extra dev
 # Base install only (transcription features)
 uv sync
 
-# Then manually install dev tools
-uv pip install pytest pytest-cov ruff mypy pre-commit
+# The checkout's strict pytest configuration uses pytest-asyncio.
+uv pip install pytest pytest-asyncio pytest-cov ruff mypy pre-commit
 ```
 
 **Verify your installation:**

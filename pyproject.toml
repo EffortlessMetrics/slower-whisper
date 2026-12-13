@@ -155,6 +155,7 @@ dev = [
     "pytest-timeout>=2.3.1",
     "pytest-bdd>=8.1.0",
     "httpx>=0.28.1",  # For API BDD tests
+    "httpx2>=2.0.0",  # Starlette TestClient
     "jiwer>=4.0.0",  # For WER computation in benchmarks
     "pyannote.metrics>=4.0.0",  # For DER computation in benchmarks
     # Code quality (ruff replaces black, isort, flake8)

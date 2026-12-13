@@ -42,6 +42,7 @@ jobs:
           uv sync --python ${{ matrix.python-version }}
           uv pip install --python .venv/bin/python \
             pytest==9.0.2 \
+            pytest-asyncio==1.5.0 \
             ruff==0.14.14
 
       - name: Check focused formatting and lint
