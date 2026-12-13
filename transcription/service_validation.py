@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile, status
 
 from ._json_io import finite_nonnegative, loads_finite
+from ._segment_ids import SegmentIdError, validate_segment_ids
 from .models import Transcript
 from .service_settings import HTTP_413_TOO_LARGE, STREAMING_CHUNK_SIZE
 from .source_identity import safe_source_name
@@ -379,7 +380,6 @@ def validate_transcript_json(transcript_content: bytes) -> Transcript:
     for index, segment in enumerate(data["segments"]):
         if (
             not isinstance(segment, dict)
-            or type(segment.get("id")) is not int
             or not isinstance(segment.get("text"), str)
             or not finite_nonnegative(segment.get("start"))
             or not finite_nonnegative(segment.get("end"))
@@ -399,6 +399,9 @@ def validate_transcript_json(transcript_content: bytes) -> Transcript:
     if data.get("meta") is not None and not isinstance(data["meta"], dict):
         raise HTTPException(status_code=400, detail="Invalid transcript metadata.")
     try:
+        validate_segment_ids(segment.get("id") for segment in data["segments"])
         return transcript_from_dict(data)
+    except SegmentIdError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as e:
         raise HTTPException(status_code=400, detail="Invalid transcript JSON structure.") from e

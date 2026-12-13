@@ -215,7 +215,9 @@ On success the command prints the number of valid transcripts and the schema
 path, then exits with code `0`. A validation failure prints the file and
 diagnostics and exits with code `1`. Missing files, unreadable JSON and
 nonfinite numbers are reported alongside schema failures in input order.
-One schema is used for the entire batch. A custom schema may specify its
+The bundled validator also requires a distinct nonnegative integer ID for
+each segment. This protects citations when two segments have different text
+and the same ID. One schema is used for the entire batch. A custom schema may specify its
 draft using `$schema`. The default is Draft 7.
 The [runnable example](../examples/export_validate_example.sh)
 checks both outcomes using a small fixture.
@@ -319,6 +321,11 @@ slower-whisper rag whisper_json/call.json -o exports/call.json
 slower-whisper rag whisper_json/call.json --strategy by_time --time-window 15 -o exports/time.json
 slower-whisper rag whisper_json/call.json --max-chunk-tokens 192 -o exports/short.json
 ```
+
+If segment IDs are invalid or repeated, export stops before embedding or
+replacing the output file. Use `slower-whisper validate` to locate the error.
+For files from an older [migration](SCHEMA.md#schema-migration), migrate the
+original again and rebuild the index.
 
 - `by_speaker_turn` groups consecutive segments with the same speaker. This is
   the default. Use `by_segment` for one chunk per segment.

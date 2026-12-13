@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ._segment_ids import SegmentIdError
 from .exceptions import ConfigurationError, TranscriptionError
 from .models import Transcript
 from .writers import load_transcript_from_json, transcript_from_dict, write_json
@@ -48,6 +49,8 @@ def save_transcript(transcript: Transcript, json_path: str | Path) -> None:
     try:
         json_path.parent.mkdir(parents=True, exist_ok=True)
         write_json(transcript, json_path)
+    except SegmentIdError as exc:
+        raise TranscriptionError(f"Cannot save transcript to {json_path}: {exc}") from exc
     except Exception as e:
         raise TranscriptionError(
             f"Failed to save transcript to {json_path}: {e}. "

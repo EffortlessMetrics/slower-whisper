@@ -295,6 +295,7 @@ def exercise(
                 "test_service_metrics.py",
                 "test_service_runtime_transcribe.py",
                 "test_service_serialization.py",
+                "test_service_transcript_validation.py",
                 "test_service_source_identity.py",
                 "test_sse_batch_contract.py",
                 "test_cli_surface_parity.py",
