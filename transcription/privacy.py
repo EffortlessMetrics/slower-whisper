@@ -1,6 +1,6 @@
 """Privacy pack for PII detection, redaction, and safe exports.
 
-This module provides comprehensive privacy protection for transcripts:
+This module provides best-effort detection and tools for preparing private copies:
 
 - PIIDetector: Detect personal identifiable information (PII) in text
 - Redactor: Redact detected PII with various modes
@@ -131,6 +131,38 @@ class PIIMatch:
             confidence=d.get("confidence", 1.0),
             source=d.get("source", "regex"),
         )
+
+
+def _redaction_spans(text: str, matches: list[PIIMatch]) -> list[PIIMatch]:
+    """Keep every detected character, even across a chain of partial overlaps."""
+    for match in matches:
+        if (
+            type(match.start) is not int
+            or type(match.end) is not int
+            or not 0 <= match.start < match.end <= len(text)
+            or text[match.start : match.end] != match.value
+        ):
+            raise RedactionError("Invalid match for this text. Run detection again.")
+
+    ordered = sorted(matches, key=lambda m: (m.start, -m.end))
+    spans = []
+    i = 0
+    while i < len(ordered):
+        best = ordered[i]
+        start, end = best.start, best.end
+        i += 1
+        # The strongest detection supplies the label. Slice the union only
+        # once, after the last overlap. Adjacent ranges remain separate.
+        while i < len(ordered) and ordered[i].start < end:
+            candidate = ordered[i]
+            end = max(end, candidate.end)
+            if candidate.confidence > best.confidence:
+                best = candidate
+            i += 1
+        if best.start != start or best.end != end:
+            best = replace(best, start=start, end=end, value=text[start:end])
+        spans.append(best)
+    return spans
 
 
 @dataclass
@@ -282,9 +314,10 @@ class PIIDetector:
             re.compile(r"\b\d{9}[-\s]?\d{4,17}\b"),  # Routing number + account
         ],
         PIIType.ADDRESS: [
-            # US street addresses
+            # Require a separator between words so a sentence after a number
+            # has just one possible division into words. Keep "MainStreet".
             re.compile(
-                r"\b\d{1,5}\s+(?:[A-Z][a-z]+\s?)+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct|Circle|Cir|Place|Pl)\.?(?:\s*(?:#|Apt|Suite|Ste|Unit)\s*\d+[A-Za-z]?)?\b",
+                r"\b\d{1,5}\s+(?:[a-z]{2,}\s)*[a-z]{2,}\s?(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct|Circle|Cir|Place|Pl)\.?(?:\s*(?:#|Apt|Suite|Ste|Unit)\s*\d+[A-Za-z]?)?\b",
                 re.IGNORECASE,
             ),
         ],
@@ -352,7 +385,8 @@ class PIIDetector:
             text: The text to scan for PII.
 
         Returns:
-            List of PIIMatch objects for all detected PII.
+            Non-overlapping ranges in text order. Overlapping detections
+            share a range and the label of the highest-confidence match.
         """
         matches: list[PIIMatch] = []
 
@@ -416,36 +450,7 @@ class PIIDetector:
                     )
                     matches.append(pii_match)
 
-        # Remove duplicates (prefer higher confidence)
-        matches = self._deduplicate_matches(matches)
-
-        # Sort by position
-        matches.sort(key=lambda m: (m.start, m.end))
-
-        return matches
-
-    def _deduplicate_matches(self, matches: list[PIIMatch]) -> list[PIIMatch]:
-        """Remove duplicate/overlapping matches, keeping highest confidence."""
-        if not matches:
-            return []
-
-        # Sort by start position, then by length (longer first)
-        sorted_matches = sorted(matches, key=lambda m: (m.start, -(m.end - m.start)))
-
-        deduplicated: list[PIIMatch] = []
-        for match in sorted_matches:
-            # Check if this match overlaps with any existing match
-            is_overlap = False
-            for existing in deduplicated:
-                if match.start < existing.end and match.end > existing.start:
-                    # Overlap detected - keep the one with higher confidence
-                    is_overlap = True
-                    break
-
-            if not is_overlap:
-                deduplicated.append(match)
-
-        return deduplicated
+        return _redaction_spans(text, matches)
 
 
 # =============================================================================
@@ -532,25 +537,29 @@ class Redactor:
 
         Returns:
             RedactedText with the redacted string and mapping.
+
+        Raises:
+            RedactionError: A match has invalid offsets or belongs to different text.
         """
         if not matches:
             return RedactedText(original=text, redacted=text, matches=[], redaction_map={})
 
-        # Sort matches by position (reverse order for safe replacement)
-        sorted_matches = sorted(matches, key=lambda m: m.start, reverse=True)
-
-        redacted = text
+        # Callers may supply their own matches. Offsets always refer to the
+        # original string, regardless of the lengths of earlier replacements.
+        spans = _redaction_spans(text, matches)
+        parts: list[str] = []
+        cursor = 0
         redaction_map: dict[str, str] = {}
-
-        for match in sorted_matches:
+        for match in spans:
             replacement = self._get_replacement(match)
-            redacted = redacted[: match.start] + replacement + redacted[match.end :]
+            parts.extend((text[cursor : match.start], replacement))
+            cursor = match.end
             redaction_map[match.value] = replacement
-
+        parts.append(text[cursor:])
         return RedactedText(
             original=text,
-            redacted=redacted,
-            matches=matches,
+            redacted="".join(parts),
+            matches=spans,
             redaction_map=redaction_map,
         )
 
@@ -587,7 +596,7 @@ class Redactor:
                 result = self.redact(seg.text, matches)
                 redacted_text = result.redacted
 
-                for match in matches:
+                for match in result.matches:
                     entity_details.append(
                         {
                             "segment_id": seg.id,

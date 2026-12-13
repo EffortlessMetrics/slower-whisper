@@ -48,6 +48,11 @@ Normal imports such as `from transcription import SpeakerRegistry` load
 the implementation on first use. Importing every public name with
 `from transcription import *` loads all these features.
 
+The runner copies the [redaction example](REDACTION.md) to the isolated
+test directory. It checks that each base installation can run the script,
+remove source text from word and speaker data, reject paths referring to the
+input and handle overlapping detections in the library.
+
 The base tests also cover transactional store imports, combined queries, CSV
 and JSON Lines with over 10,000 rows and interrupted exports. After completing
 the base checks, the runner adds PyArrow to exercise the optional Parquet

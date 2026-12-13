@@ -206,6 +206,10 @@ def exercise(
 
         options = []
         if profile == "base":
+            # Run the checkout example using only the installed package and a private fixture.
+            example = Path("examples/redaction/redact_transcript.py")
+            (work / example).parent.mkdir(parents=True)
+            shutil.copy(ROOT / example, work / example)
             # The catalog remains a user-staged input, separate from both distributions.
             fixtures = work / "benchmarks"
             for directory in (

@@ -1,26 +1,52 @@
-# Redaction (best-effort)
+# Redact a transcript for review
 
-Cloud APIs ship PII redaction; this repo stays lightweight but provides a starter script.
-
-## Example script
+Run these commands with the current candidate installed. Keep the source in a
+private directory and use a new, neutral output name.
 
 ```bash
-python examples/redaction/redact_transcript.py transcripts/call.json --output transcripts/call.redacted.json
+slower-whisper privacy export transcripts/call.json --mode redacted -o review/copy.json
+slower-whisper validate review/copy.json
 ```
 
-What it does:
-- Masks emails (`[EMAIL]`), phone-like numbers (`[PHONE]`), and credit-card-like sequences (`[CARD]`) with regexes.
-- Redacts both segments and turn text; leaves metadata untouched.
+Open the **entire** copy before sharing it. Validation checks the file format.
+It cannot tell you whether the text identifies someone. Keep the adjacent
+`copy.redaction_report.json` private. See [the privacy notice](PRIVACY.md) for
+the fields the copy retains and the difference between redacted, hashed,
+minimal and raw exports.
 
-## Caveats
+## What a match covers
 
-- This is **not** a compliance feature. Regexes will miss edge cases and may over-redact numbers in normal text.
-- If you need stronger guarantees, add domain-specific regexes or a second pass with an LLM redactor before storing/serving the data.
+Detection runs separately on each segment. When a name and an email address
+overlap, replacing only the name can leave part of the address visible. The
+detector now combines all overlapping matches into one range. The strongest
+match supplies its label and confidence. Adjacent matches stay separate.
+Report counts and character offsets refer to the combined ranges in the
+original segment. The range starts at `start` and excludes `end`.
 
-## Production checklist
+If you supply your own `PIIMatch` objects to `Redactor.redact`, each value must
+equal `text[start:end]` in the original Python string. Invalid or stale ranges
+raise `RedactionError`. Run detection again after editing the text. The
+returned `RedactedText` contains the original text, matches and replacement
+map. Keep it private.
 
-If you use this in production, you **must**:
+## Run the example from a checkout
 
-- Review and tune regexes for your jurisdiction and data formats.
-- Apply redaction **before** exporting to CSV/HTML or sharing transcripts.
-- Validate the redacted file with `slower-whisper validate` to catch schema breaks.
+The [example script](../examples/redaction/redact_transcript.py) keeps its
+extra patterns for email addresses, phone numbers and card-like sequences.
+It then uses the library to build a fresh transcript with local speaker
+labels. It runs without spaCy and writes no separate report.
+
+```bash
+python examples/redaction/redact_transcript.py transcripts/call.json --output review/example.json
+slower-whisper validate review/example.json
+```
+
+With no `--output`, the script writes `transcripts/call.redacted.json` for this
+input. It rejects paths that refer to the input file. A separate existing
+output can be replaced.
+
+Earlier versions of this example could copy original words, annotations,
+speaker names and metadata into the output. **Regenerate old copies from the
+private original into a fresh directory.** Check for missed names, context
+and identifiers split across segments. Rebuild any downstream exports and
+indexes from the reviewed copy.
