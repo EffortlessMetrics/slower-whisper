@@ -16,6 +16,7 @@ from transcription.store import (
     ExportFormat,
     ExportOptions,
     QueryFilter,
+    StoreError,
     StoreQuery,
     TextQuery,
 )
@@ -115,6 +116,17 @@ def test_typed_defaults_and_legacy_filter_with_explicit_options(store):
     assert result.record_count == len(records) == 2
     assert [row["source_file"] for row in records] == ["review.wav"] * 2
     assert all("id" in row and "segment_index" not in row for row in records)
+
+
+def test_closed_store_cannot_replace_a_previous_export(store, tmp_path):
+    output = tmp_path / "archive.jsonl"
+    output.write_bytes(b"previous")
+    store.close()
+    with pytest.raises(StoreError, match="not connected"):
+        store.export(options=ExportOptions(output_path=str(output)))
+    with pytest.raises(StoreError, match="not connected"):
+        store.export_entries(output_path=output)
+    assert output.read_bytes() == b"previous"
 
 
 def test_unknown_export_format_preserves_the_existing_file(store, tmp_path):
