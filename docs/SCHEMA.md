@@ -454,7 +454,14 @@ The `audio_state` field on segments contains extracted audio features when enric
 | `secondary_confidence` | `number\|null` | Secondary confidence |
 | `all_scores` | `object` | Confidence scores for all emotion categories |
 
-Common emotion labels: `angry`, `disgusted`, `fearful`, `happy`, `neutral`, `sad`, `surprised`
+Labels depend on the selected checkpoint. The classifier ranks the unrounded
+outputs first and preserves label order for exact ties. Two confidences can
+display the same value after rounding to three decimal places. Read `primary`
+and `secondary` directly instead of sorting `all_scores`.
+
+If one model produces nonfinite scores, its `extraction_status` entry is
+`failed`. Valid measurements from the other model can still appear. The
+measurement cache omits partial results.
 
 ---
 

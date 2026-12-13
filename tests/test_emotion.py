@@ -590,6 +590,35 @@ class TestResamplingLogic:
 class TestAudioValidation:
     """Tests for _validate_audio method."""
 
+    @pytest.mark.parametrize("method", ["dimensional", "categorical"])
+    @pytest.mark.parametrize(
+        ("samples", "rate"),
+        [
+            (np.array([]), 16000),
+            (np.array([[0.1, 0.2]]), 16000),
+            (np.array([np.nan]), 16000),
+            (np.array([np.inf]), 8000),
+            (np.array([-np.inf]), 16000),
+            (np.zeros(20), 0),
+            (np.zeros(20), -1),
+            (np.zeros(20), True),
+        ],
+    )
+    def test_reject_bad_input_before_loading_weights(
+        self, method, samples, rate, synthetic_emotion_models
+    ):
+        recognize = getattr(emotion.EmotionRecognizer(device="cpu"), f"extract_emotion_{method}")
+        with pytest.raises(ValueError, match="audio|sample rate"):
+            recognize(samples, rate)
+        assert not synthetic_emotion_models
+
+    def test_reject_nonfinite_resampling(self, sample_audio, monkeypatch, synthetic_emotion_models):
+        recognizer = emotion.EmotionRecognizer(device="cpu")
+        monkeypatch.setattr(recognizer, "_simple_resample", lambda *_: np.array([np.nan]))
+        with pytest.raises(ValueError, match="finite"):
+            recognizer.extract_emotion_dimensional(sample_audio, 8000)
+        assert not synthetic_emotion_models
+
     @pytest.fixture
     def recognizer_instance(self):
         """Create a recognizer instance for testing internal methods."""
