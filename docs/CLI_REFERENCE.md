@@ -313,6 +313,7 @@ write to a separate directory so later transcription commands only see transcrip
 ```bash
 slower-whisper rag whisper_json/call.json -o exports/call.json
 slower-whisper rag whisper_json/call.json --strategy by_time --time-window 15 -o exports/time.json
+slower-whisper rag whisper_json/call.json --max-chunk-tokens 192 -o exports/short.json
 ```
 
 - `by_speaker_turn` groups consecutive segments with the same speaker. This is
@@ -326,8 +327,21 @@ slower-whisper rag whisper_json/call.json --strategy by_time --time-window 15 -o
   topic annotations the bundle reports `by_speaker_turn` and records the
   original request as `requested_chunking_strategy`.
 
-Use `--embed` only with `sentence-transformers` installed. The selected
-embedding model may need a download. The default command requires neither
+The soft limit is 512 estimated tokens per chunk. Change it with
+`--max-chunk-tokens` or `RAGExporterConfig(max_chunk_tokens=192)`. The exporter
+splits long turns, time windows and topics **between** segments. A single
+oversized segment stays whole so that its text, timestamps and citations
+agree. The bundle records `max_chunk_tokens`. Each chunk records its
+`token_count_estimate` and original `segment_ids`.
+
+The estimate multiplies the whitespace-separated word count by 1.3 and rounds
+down once per chunk. Languages without spaces and model-specific tokenizers
+can give very different counts. Check the actual model limit before indexing.
+
+Use `--embed` with `sentence-transformers` installed. The selected model may
+need a download. To use an existing local model, pass its directory with
+`--embedding-model`. The exporter checks for one finite, nonempty vector per
+chunk before replacing an existing file. The default command requires neither
 embeddings nor a provider. Keep the output private like the input transcript.
 
 ## Command: `slower-whisper store`

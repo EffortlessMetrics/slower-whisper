@@ -97,20 +97,14 @@ def _speaker_id(value: Any) -> str | None:
     return get_speaker_id(value)
 
 
+def _estimate_tokens_for_words(word_count: int) -> int:
+    """Allow for subword tokenization, rounding once per complete chunk."""
+    return int(word_count * 1.3)
+
+
 def _estimate_tokens(text: str) -> int:
-    """Estimate token count for text using word-based heuristic.
-
-    Uses a 1.3x multiplier on word count to approximate tokenizer output,
-    which typically produces more tokens than whitespace-split words
-    due to subword tokenization.
-
-    Returns:
-        Estimated token count, minimum 1 for non-empty text.
-    """
-    words = text.split()
-    if not words:
-        return 0
-    return max(1, int(len(words) * 1.3))
+    """Estimate tokens from the number of whitespace-separated words."""
+    return _estimate_tokens_for_words(len(text.split()))
 
 
 def _normalize_turns(turns: Iterable[Any]) -> list[dict[str, Any]]:

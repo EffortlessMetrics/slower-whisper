@@ -52,6 +52,12 @@ def build_integrations_parser(
         help="Time window in seconds for by_time strategy (default: 30).",
     )
     p_rag.add_argument(
+        "--max-chunk-tokens",
+        type=int,
+        default=512,
+        help="Estimated tokens per chunk, keeping each source segment whole (default: 512).",
+    )
+    p_rag.add_argument(
         "--embed",
         action="store_true",
         help="Generate embeddings using sentence-transformers.",
@@ -175,6 +181,7 @@ def handle_rag_command(args: argparse.Namespace) -> int:
         config = RAGExporterConfig(
             chunking_strategy=ChunkingStrategy(args.strategy),
             time_window_seconds=args.time_window,
+            max_chunk_tokens=args.max_chunk_tokens,
             include_embeddings=args.embed,
             embedding_model=args.embedding_model,
         )

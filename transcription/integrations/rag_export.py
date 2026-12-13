@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
@@ -33,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .._file_io import atomic_text
+from ..chunking import _estimate_tokens, _estimate_tokens_for_words
 
 if TYPE_CHECKING:
     from ..models import Segment, Transcript
@@ -144,7 +146,7 @@ class RAGExporterConfig:
         embedding_model: Sentence-transformers model name.
         include_audio_state: Include audio state summaries in metadata.
         include_outcomes: Include semantic outcomes in metadata.
-        max_chunk_tokens: Maximum tokens per chunk (soft limit).
+        max_chunk_tokens: Soft limit on estimated tokens. Never split a source segment.
     """
 
     chunking_strategy: ChunkingStrategy = ChunkingStrategy.BY_SPEAKER_TURN
@@ -211,10 +213,20 @@ class RAGExporter:
             ) from e
 
     def _generate_embeddings(self, texts: list[str]) -> list[list[float]]:
-        """Generate embeddings for texts."""
+        """Require a finite, nonempty vector for each text in the batch."""
+        import numpy as np
+
         model = self._get_embedding_model()
-        embeddings = model.encode(texts, convert_to_numpy=True)
-        return [e.tolist() for e in embeddings]
+        embeddings = np.asarray(model.encode(texts, convert_to_numpy=True))
+        if (
+            embeddings.ndim != 2
+            or embeddings.shape[0] != len(texts)
+            or embeddings.shape[1] == 0
+            or embeddings.dtype.kind not in "fiu"
+            or not np.isfinite(embeddings).all()
+        ):
+            raise ValueError("Expected one finite, nonempty embedding vector per chunk")
+        return [row.tolist() for row in embeddings]
 
     def _get_speaker_id(self, segment: Segment) -> str:
         """Extract speaker ID from segment."""
@@ -226,7 +238,9 @@ class RAGExporter:
             return str(speaker_id) if speaker_id is not None else "unknown"
         return str(speaker)
 
-    def _make_chunk(self, source: str, index: int, segments: list[Segment]) -> RAGChunk:
+    def _make_chunk(
+        self, source: str, index: int, segments: list[Segment], estimated_tokens: int
+    ) -> RAGChunk:
         """Render a nonempty group once, regardless of how it was selected."""
         speakers = sorted({self._get_speaker_id(seg) for seg in segments})
         start = min(seg.start for seg in segments)
@@ -234,6 +248,7 @@ class RAGExporter:
         metadata: dict[str, Any] = {
             "source": source,
             "segment_ids": [seg.id for seg in segments],
+            "token_count_estimate": estimated_tokens,
             "start_time": start,
             "end_time": end,
             "duration": end - start,
@@ -261,16 +276,36 @@ class RAGExporter:
     def _chunk_by_segment(self, transcript: Transcript) -> list[RAGChunk]:
         """Preserve source IDs, including nonconsecutive ones."""
         return [
-            self._make_chunk(transcript.file_name, seg.id, [seg]) for seg in transcript.segments
+            self._make_chunk(transcript.file_name, seg.id, [seg], _estimate_tokens(seg.text))
+            for seg in transcript.segments
         ]
+
+    def _split_group(self, group: Iterable[Segment]) -> Iterator[tuple[list[Segment], int]]:
+        """Keep complete segments and count each text once, even for very long turns."""
+        batch: list[Segment] = []
+        words = 0
+        for segment in group:
+            count = len(segment.text.split())
+            if batch and _estimate_tokens_for_words(words + count) > self.config.max_chunk_tokens:
+                yield batch, _estimate_tokens_for_words(words)
+                batch = []
+                words = 0
+            batch.append(segment)
+            words += count
+        if batch:
+            yield batch, _estimate_tokens_for_words(words)
+
+    def _chunk_groups(self, source: str, groups: Iterable[Iterable[Segment]]) -> list[RAGChunk]:
+        chunks: list[RAGChunk] = []
+        for group in groups:
+            for batch, tokens in self._split_group(group):
+                chunks.append(self._make_chunk(source, len(chunks), batch, tokens))
+        return chunks
 
     def _chunk_by_speaker_turn(self, transcript: Transcript) -> list[RAGChunk]:
         """Group consecutive segments with the same speaker."""
         groups = groupby(transcript.segments, key=self._get_speaker_id)
-        return [
-            self._make_chunk(transcript.file_name, i, list(group))
-            for i, (_, group) in enumerate(groups)
-        ]
+        return self._chunk_groups(transcript.file_name, (group for _, group in groups))
 
     def _chunk_by_time(self, transcript: Transcript) -> list[RAGChunk]:
         """Group starts into half-open windows without visiting silent intervals."""
@@ -296,10 +331,7 @@ class RAGExporter:
 
         ordered = sorted(transcript.segments, key=lambda segment: segment.start)
         groups = groupby(ordered, key=window_index)
-        return [
-            self._make_chunk(transcript.file_name, i, list(group))
-            for i, (_, group) in enumerate(groups)
-        ]
+        return self._chunk_groups(transcript.file_name, (group for _, group in groups))
 
     def _chunk_by_topic(self, transcript: Transcript) -> list[RAGChunk]:
         """Group segments contained in each annotated topic."""
@@ -308,9 +340,9 @@ class RAGExporter:
         for topic in (transcript.annotations or {}).get("topics") or []:
             start = topic.get("start", 0.0)
             end = topic.get("end", duration)
-            segments = [s for s in transcript.segments if s.start >= start and s.end <= end]
-            if segments:
-                chunk = self._make_chunk(transcript.file_name, len(chunks), segments)
+            segments = (s for s in transcript.segments if s.start >= start and s.end <= end)
+            for batch, tokens in self._split_group(segments):
+                chunk = self._make_chunk(transcript.file_name, len(chunks), batch, tokens)
                 chunk.metadata["topic"] = topic.get("name", "unknown")
                 chunks.append(chunk)
         return chunks
@@ -378,6 +410,9 @@ class RAGExporter:
             RAGBundle ready for ingestion.
         """
         # Generate chunks based on strategy
+        limit = self.config.max_chunk_tokens
+        if type(limit) is not int or limit < 1:
+            raise ValueError("max_chunk_tokens must be a positive integer")
         requested = ChunkingStrategy(self.config.chunking_strategy)
         strategy = requested
         if strategy == ChunkingStrategy.BY_TOPIC and not (transcript.annotations or {}).get(
@@ -409,6 +444,7 @@ class RAGExporter:
             "language": transcript.language,
             "speakers": transcript.speaker_ids(),
             "chunking_strategy": strategy.value,
+            "max_chunk_tokens": limit,
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "export_version": "1.0.0",
         }
@@ -440,6 +476,8 @@ def export_transcript_to_rag(
     strategy: ChunkingStrategy | str = ChunkingStrategy.BY_SPEAKER_TURN,
     include_embeddings: bool = False,
     embedding_model: str = "all-MiniLM-L6-v2",
+    *,
+    max_chunk_tokens: int = 512,
 ) -> RAGBundle:
     """
     Convenience function to export transcript to RAG bundle.
@@ -450,6 +488,7 @@ def export_transcript_to_rag(
         strategy: Chunking strategy.
         include_embeddings: Whether to generate embeddings.
         embedding_model: Sentence-transformers model name.
+        max_chunk_tokens: Soft token limit for groups of whole segments.
 
     Returns:
         The exported RAGBundle.
@@ -461,6 +500,7 @@ def export_transcript_to_rag(
         chunking_strategy=strategy,
         include_embeddings=include_embeddings,
         embedding_model=embedding_model,
+        max_chunk_tokens=max_chunk_tokens,
     )
     exporter = RAGExporter(config)
     bundle = exporter.export(transcript)
