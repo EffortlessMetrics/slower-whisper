@@ -178,6 +178,20 @@ def test_editing_preserves_sparse_ids_in_source_order(tmp_path):
     assert [row["id"] for row in json.loads(source.read_bytes())["segments"]] == order
 
 
+@pytest.mark.parametrize("key", [1, 7, 2**128, 2**128 + 1])
+def test_repeated_ids_after_filling_a_gap(tmp_path, key):
+    order = [2**128, 1, 0, 7, 2, 4, 3, 6, 5, 2**128 + 1, key]
+    data = document()
+    data["segments"] = [
+        {"id": i, "start": j, "end": j + 1, "text": "line"} for j, i in enumerate(order)
+    ]
+    path = tmp_path / "edited.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    ok, errors = validate_transcript_json(path)
+    assert not ok and "$.segments[10].id" in errors[0]
+    assert "duplicate segment ID" in errors[0]
+
+
 def test_custom_schema_does_not_inherit_transcript_constraints(tmp_path):
     spec = tmp_path / "transcript-v2.schema.json"
     spec.write_text('{"type": "object"}', encoding="utf-8")

@@ -272,11 +272,16 @@ class SQLiteConversationStore:
         options: IngestOptions | None = None,
     ) -> IngestResult:
         """Import an in-memory transcript without mutating it or writing a temporary file."""
+        from .._segment_ids import SegmentIdError
         from ..writers import transcript_to_dict
 
         start_ns = time.perf_counter_ns()
+        try:
+            document = transcript_to_dict(transcript)
+        except SegmentIdError as exc:
+            raise IngestError(f"Invalid transcript data in {transcript.file_name}: {exc}") from exc
         return self._insert(
-            transcript_to_dict(transcript),
+            document,
             transcript.file_name,
             options or IngestOptions(),
             start_ns,
