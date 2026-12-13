@@ -127,13 +127,35 @@ def test_only_identical_public_bytes_allow_a_retry(pair, tmp_path, monkeypatch, 
 @pytest.mark.parametrize("status", [404, 403, 429, 503])
 def test_only_a_missing_public_version_permits_a_fresh_upload(pair, monkeypatch, status):
     _, _, document = pair
-    error = urllib.error.HTTPError("https://pypi.org/", status, "HTTP", {}, None)
-    monkeypatch.setattr(publication.urllib.request, "urlopen", Mock(side_effect=error))
-    if status == 404:
-        assert publication.check_available("pypi", document)
-    else:
-        with pytest.raises(urllib.error.HTTPError):
-            publication.check_available("pypi", document)
+    body = io.BytesIO(b"index error")
+    with urllib.error.HTTPError("https://pypi.org/", status, "HTTP", {}, body) as error:
+        monkeypatch.setattr(publication.urllib.request, "urlopen", Mock(side_effect=error))
+        if status == 404:
+            assert publication.check_available("pypi", document)
+        else:
+            with pytest.raises(urllib.error.HTTPError) as caught:
+                publication.check_available("pypi", document)
+            assert caught.value is error
+        assert body.closed
+
+
+@pytest.mark.parametrize("status", [404, 503])
+def test_download_closes_http_errors_without_accepting_missing_files(
+    pair, monkeypatch, tmp_path, status
+):
+    dist, sha, document = pair
+    public = public_document(document)
+    monkeypatch.setattr(publication, "metadata", lambda *_: public)
+    output = tmp_path / "download"
+    body = io.BytesIO(b"download error")
+    url = public["urls"][0]["url"]
+    with urllib.error.HTTPError(url, status, "HTTP", {}, body) as error:
+        monkeypatch.setattr(publication.urllib.request, "urlopen", Mock(side_effect=error))
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            publication.download("testpypi", document, dist, output, sha)
+        assert caught.value is error
+        assert body.closed
+    assert not (output / "input-receipt.json").exists()
 
 
 @pytest.mark.parametrize("change", ["duplicate", "yanked", "other", "digest", "partial", "host"])

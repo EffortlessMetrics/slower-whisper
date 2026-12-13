@@ -23,12 +23,21 @@ INDEXES = {
 }
 
 
+def _fetch(url: str, *, timeout: int, limit: int | None = None) -> bytes:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            return response.read() if limit is None else response.read(limit)
+    except urllib.error.HTTPError as exc:
+        # urlopen raises before the response context manager can take ownership.
+        exc.close()
+        raise
+
+
 def metadata(index: str, version: str) -> dict | None:
     host, _ = INDEXES[index]
     url = f"https://{host}/pypi/slower-whisper/{version}/json"
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            public = json.load(response)
+        public = json.loads(_fetch(url, timeout=30))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
@@ -95,8 +104,7 @@ def download(
     output.mkdir(parents=True, exist_ok=False)
     for name, url in urls.items():
         expected_size = (dist / name).stat().st_size
-        with urllib.request.urlopen(url, timeout=60) as response:
-            content = response.read(expected_size + 1)
+        content = _fetch(url, timeout=60, limit=expected_size + 1)
         if (
             len(content) != expected_size
             or hashlib.sha256(content).hexdigest() != document["artifacts"][name]
