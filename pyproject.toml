@@ -117,7 +117,7 @@ semantic-local = [
     "accelerate",
 ]
 semantic-openai = [
-    "openai>=1,<3",
+    "openai>=1,<4",
 ]
 semantic-anthropic = [
     "anthropic>=0.40,<1",
